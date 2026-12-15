@@ -7,7 +7,7 @@
   <link rel="icon" type="image/jpeg" href="/favicon.jpeg" />
   <link rel="apple-touch-icon" href="/favicon.jpeg" />
   <link rel="stylesheet" href="/styles.css" />
-</head>
+<script src="/theme.js"></script></head>
 <body>
   <!-- Floating banner shown when user is selecting a target bar in connection mode. -->
   <div id="gantt-conn-banner" class="gantt-conn-banner hidden">
@@ -37,6 +37,10 @@
 
   <main class="layout">
     <aside class="sidebar">
+      <div class="layout-tools">
+        <button class="btn" id="find-btn">검색 ⌘K</button><button class="btn" id="theme-btn">테마</button>
+        <input type="range" aria-label="사이드바 너비" id="side-width" min="210" max="440" step="10" />
+      </div>
       <a id="work-link" class="all-view-btn hidden" href="/work.html" style="text-decoration:none">프로젝트 분석 ↗</a>
       <button id="collab-btn" class="all-view-btn" title="Teams 등에서 공유된 링크를 설명과 함께 모아 두는 곳">공동작업</button>
       <button id="all-view-btn" class="all-view-btn">전체 간트</button>
@@ -159,11 +163,21 @@
               <button type="button" class="btn view-btn active" data-view="list">리스트</button>
               <button type="button" class="btn view-btn" data-view="gantt">간트</button>
             </div>
+            <select class="btn" id="gantt-zoom" aria-label="간트 눈금">
+              <option value="32">일간</option><option value="10">주간</option><option value="4">월간</option>
+            </select>
             <button type="button" id="gantt-today-btn" class="btn hidden" title="오늘이 보이도록 가로 스크롤">오늘</button>
             <button id="add-schedule-btn" class="btn btn-primary cat-only">+ 스케줄 추가</button>
           </div>
         </div>
 
+        <div id="batch-tools" class="hidden">
+          <label><input type="checkbox" id="multi-select"> 표시된 내 일정 전체</label>
+          <select id="multi-status" class="btn" aria-label="일괄 변경 상태">
+            <option value="in_progress">진행 중</option><option value="done">완료</option>
+            <option value="pending">대기</option><option value="blocked">차단</option><option value="not_started">미시작</option>
+          </select><button class="btn" id="multi">일괄 변경</button>
+        </div>
         <table id="schedule-table" class="schedules resizable">
           <thead>
             <tr>
@@ -944,6 +958,9 @@
     </div>
   </div>
 
+  <dialog id="finder" aria-label="통합 검색"><form method="dialog">
+    <input id="find-text" class="btn" placeholder="일정, 카테고리, 리포트, 첨부파일 검색" autofocus>
+    <button type="submit" class="btn">닫기</button></form><div id="find-results"></div></dialog>
   <script src="/format.js"></script>
   <script src="/scheduleTracking.js"></script>
   <dialog id="impact-dialog" aria-labelledby="impact-title">
@@ -955,6 +972,23 @@
     </form>
   </dialog>
   <script src="/impact.js"></script>
-  <script src="/app.js"></script>
+  <script defer src="/app.js"></script>
+  <script defer src="/planner/gantt.js"></script>
+  <script defer src="/planner/timeline.js"></script>
+  <script defer src="/planner/gestures.js"></script>
+  <script defer src="/planner/data.js"></script>
+  <script defer src="/planner/collaboration.js"></script>
+  <script defer src="/planner/editing.js"></script>
+  <script defer src="/planner/dependencies.js"></script>
+  <script defer src="/planner/reports.js"></script>
+  <script defer src="/planner/views.js"></script>
+  <script defer src="/planner/review.js"></script>
+  <script defer src="/planner/preferences-store.js"></script>
+  <script defer src="/planner/team.js"></script>
+  <script defer src="/planner/members.js"></script>
+  <script defer src="/planner/tasks.js"></script>
+  <script defer src="/planner/inbox.js"></script>
+  <script defer src="/planner/preferences.js"></script>
+  <script defer src="/planner/boot.js"></script>
 </body>
 </html>

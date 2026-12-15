@@ -48,6 +48,21 @@ const STATUSES = new Set([
   'done',
 ]);
 
+router.post('/batch-status',(req,res)=>{
+  const {items,status}=req.body||{};
+  if(!STATUSES.has(status)||!Array.isArray(items)||!items.length||items.some(m=>!Number.isInteger(m?.id)))return res.status(400).json({error:'invalid_status'});
+  const change=db.prepare(`UPDATE schedules SET status=?,priority=CASE WHEN ?='done' THEN NULL ELSE priority END,updated_at=datetime('now') WHERE id=?`);
+  const ok=db.scheduleTransaction('edit',()=>{
+    if(items.some(m=>{
+      const row=getTracking.get(m.id);
+      return !row||(req.isOwner&&m.history_version!==undefined&&m.history_version!==row.history_version);
+    }))return false;
+    for(const m of items)change.run(status,status,m.id);
+    return true;
+  })();
+  if(!ok)return res.status(409).json({error:'schedule_changed'});
+  res.json({updated:items.length});
+});
 const listAllStmt = db.prepare(
   `SELECT * FROM schedules ORDER BY planned_start ASC, id ASC`
 );
