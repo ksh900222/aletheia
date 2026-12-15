@@ -1,6 +1,6 @@
 {
   "name": "project-planner",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Category-based scheduler with DAG dependencies and daily reports",
   "main": "src/server.js",
@@ -15,6 +15,8 @@
     "dev": "node --watch src/server.js",
     "update-on-start": "node tools/windows/update.cjs",
     "test:ui": "node tools/checks/work.cjs && node tools/checks/gantt.cjs && node tools/checks/projects.cjs",
+    "source:build": "node tools/windows/build.cjs",
+    "desktop:release": "npm run desktop:build && node tools/desktop/release.cjs",
     "desktop:build": "python3 tools/desktop/build.py"
   },
   "dependencies": {

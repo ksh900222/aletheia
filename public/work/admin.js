@@ -1,10 +1,17 @@
 import { api, box, esc, view, table, msg } from './base.js';
 export async function admin() {
-  const { accounts, backups, trash, peers } = await api('work/admin');
+  const { accounts, backups, trash, peers, autoUpdate } = await api('work/admin');
   const roles = { read: '열람', comment: '댓글', edit: '댓글 (기존 편집 계정)' };
   const action = (code, id, label) =>
     `<button type="button" data-op="${code}" data-id="${esc(id)}">${label}</button>`;
   view.innerHTML =
+    (typeof autoUpdate === 'boolean'
+      ? box(
+          '앱 자동 업데이트',
+          `<p>앱 시작 시 GitHub에서 새 버전을 확인하고 서명을 검증한 뒤 설치합니다. 연결되지 않으면 설치된 버전으로 시작합니다.</p>
+      <div class="tools"><strong>${autoUpdate ? '켜짐' : '꺼짐'}</strong>${action('updates', autoUpdate ? 'off' : 'on', autoUpdate ? '자동 업데이트 끄기' : '자동 업데이트 켜기')}</div>`
+        )
+      : '') +
     box(
       '통합 백업 · 서버 PC',
       `

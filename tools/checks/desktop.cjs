@@ -61,6 +61,11 @@ const wait = require('node:timers/promises').setTimeout;
       planned_start: '2026-12-16',
       planned_end: '2026-12-17',
     });
+    assert.equal((await (await call('work/admin')).json()).autoUpdate, true);
+    await call('work/admin/updates', { id: 'off' });
+    assert.ok(fs.existsSync(path.join(home, '.updates-disabled')));
+    await call('work/admin/updates', { id: 'on' });
+    assert.ok(!fs.existsSync(path.join(home, '.updates-disabled')));
     await call('work/admin/backup', {});
     assert.equal((await (await call('work/excel')).arrayBuffer()).byteLength > 200, true);
     await launch();

@@ -330,6 +330,8 @@ function startServer(listener) {
   // The desktop launcher has already reserved a loopback port before opening SQLite.
   if (listener) return listener;
   return app.listen(PORT, HOST, () => {
+    if (process.env.ALETHEIA_OPEN_BROWSER === '1' && HOST === '127.0.0.1')
+      require('./desktop').openBrowser('http://127.0.0.1:' + PORT).catch(err => console.warn(err.message));
     console.log(`project_planner listening on http://${HOST}:${PORT}`);
     if (HOST === '0.0.0.0' && process.env.ALETHEIA_LEGACY_TEAM === '1') {
       console.log(`  (also reachable from other devices on this network)`);

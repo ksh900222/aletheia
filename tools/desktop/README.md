@@ -28,6 +28,26 @@ Ubuntu 대상 패키지를 Linux에서 만들 때는 ImageMagick의 convert가 �
   실행 파일을 교체하기 전에 기존 앱을 종료합니다. `data/`와 `uploads/`는 유지됩니다.
   소스 설치용 Git 자동 업데이트는 패키지에 적용되지 않습니다.
 
+## 업데이트 배포
+
+1. 새 정식 버전에 맞춰 package.json과 package-lock.json의 버전을 함께 올립니다. 세 부분이 모두 정수인 버전을 사용하세요.
+2. `npm run source:build`는 기존 Git 설치용 독립 실행 스크립트 3개를 `dist/`에 생성합니다. Git 설치는 공식 main을 확인합니다.
+3. `npm run desktop:release`는 세 OS의 앱을 빌드하고 `dist/updates/`에 플랫폼별 JSON과 ZIP을 만듭니다.
+   앱은 `tools/desktop/update-key.hex`의 공개 키로 대상과 버전, SHA-256에 대한 Ed25519 서명을 확인합니다.
+   서명에 필요한 개인 키는 기본적으로 `~/.config/aletheia-release/signing.pem`에 있으며
+   `ALETHEIA_SIGNING_KEY`로 별도 경로를 지정할 수 있습니다. 개인 키는 안전한 외부 장소에 백업하고 저장소와 릴리스에 넣지 마세요.
+   기존 앱은 다른 공개 키로 서명한 업데이트를 수락하지 않습니다. 키 또는 Go 실행기의 교체에는 신규 설치 파일이 필요합니다.
+4. 테스트 후 main과 릴리스를 배포합니다. 최신 정식 GitHub Release에 `dist/updates/`의 여섯 파일을
+   원래 이름 그대로 개별 첨부합니다. 새 설치용 앱과 첫 업데이트 스크립트도 함께 제공합니다.
+   빌드만으로 GitHub에 공개되지 않습니다. 새 버전이 확인되면 사용자 폴더에 설치하고 임시 데이터로 먼저 검사합니다.
+   DB 오류로 이전 앱이 복구되면 해당 업데이트의 재시도는 24시간 유예됩니다.
+
+Mac에서 서명 검사와 실제 패키지의 시험 실행은 릴리스 빌드 후 다음 명령으로 확인합니다.
+
+```sh
+(cd .desktop-build/darwin-arm64 && GO111MODULE=off TEST_TARGET=darwin-arm64 go test -count=1 -v .)
+```
+
 ## 검증
 
 `npm test`로 포트 충돌, 중복 실행, 재시작과 저장 유지 검사를 실행합니다. 브라우저 검사에는 Playwright Chromium이 필요합니다.

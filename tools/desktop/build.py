@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -102,7 +103,10 @@ def executable(target, common):
     env = {**os.environ, 'CGO_ENABLED':'0', 'GO111MODULE':'off',
            'GOOS':'windows' if platform == 'win32' else platform,
            'GOARCH':'amd64' if arch == 'x64' else arch}
-    flags = '-s -w' + (' -H=windowsgui' if platform == 'win32' else '')
+    key = (ROOT / 'tools/desktop/update-key.hex').read_text().strip()
+    if not re.fullmatch('[a-f0-9]{64}', key):
+        raise ValueError('Invalid release public key')
+    flags = f'-s -w -X main.updateKey={key} -X main.target={target}' + (' -H=windowsgui' if platform == 'win32' else '')
     run('go', 'build', '-trimpath', '-ldflags', flags, '-o', 'launcher', '.', env=env, cwd=work)
     return work / 'launcher'
 

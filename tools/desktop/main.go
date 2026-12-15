@@ -74,7 +74,7 @@ func unpack(root string, f *zip.File) error {
 	return closeErr
 }
 
-func install(base string) (string, error) {
+func install(base string, payload []byte) (string, error) {
 	id := sha256.Sum256(payload)
 	dir := filepath.Join(base, "runtime", fmt.Sprintf("%x", id[:10]))
 	ready := func() bool {
@@ -116,7 +116,7 @@ func launch() error {
 	if err != nil {
 		return err
 	}
-	dir, err := install(base)
+	dir, err := install(base, payload)
 	if err != nil {
 		return err
 	}
@@ -126,6 +126,7 @@ func launch() error {
 		return err
 	}
 	defer log.Close()
+	dir = chooseRuntime(base, dir, log)
 	ack, err := os.CreateTemp(base, ".launch-")
 	if err != nil {
 		return err

@@ -95,6 +95,11 @@ async function recover(root, error) {
     JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version !== error.previousRelease
   )
     throw error;
+  try {
+    fs.writeFileSync(path.join(root, 'runtime', current, '.rejected'), String(Date.now()));
+  } catch (err) {
+    console.warn('[upgrade]', err.message);
+  }
   console.error(error);
   console.warn('[upgrade] 이전 버전으로 복구합니다.', error.previousRelease);
   const child = spawn(path.join(dir, path.basename(process.execPath)), ['src/desktop.js'], {
@@ -168,7 +173,12 @@ async function launch() {
     }
     app.startServer(server);
     const id = runtimeId(root);
-    if (id) fs.writeFileSync(path.join(root, '.last-good'), id, { mode: 0o600 });
+    if (id) {
+      const marker = path.join(root, '.last-good');
+      const tmp = marker + '.' + process.pid;
+      fs.writeFileSync(tmp, id, { mode: 0o600 });
+      fs.renameSync(tmp, marker);
+    }
     console.log('READY ' + url);
     await ready(root, url);
     return;
@@ -180,4 +190,4 @@ if (require.main === module)
     console.error(err);
     process.exit(1);
   });
-module.exports = { bind };
+module.exports = { bind, openBrowser };

@@ -1,4 +1,6 @@
 const db = require('../db');
+const fs = require('node:fs');
+const disabled = require('node:path').join(require('../storageRoot'), '.updates-disabled');
 const router = require('express').Router();
 const access = require('./access'),
   vault = require('./vault')();
@@ -13,6 +15,7 @@ const run = (work) => async (req, res) => {
 };
 router.get('/', (req, res) =>
   res.json({
+    autoUpdate: req.desktop ? !fs.existsSync(disabled) : undefined,
     accounts: db.prepare('SELECT name,role FROM work_users').all(),
     trash: db.prepare('SELECT id,label,kind,created FROM work_trash ORDER BY id DESC').all(),
     backups: db.memory ? { items: [] } : vault.list(),
@@ -21,6 +24,13 @@ router.get('/', (req, res) =>
       .map(({ name, status, lastSuccessAt, lastError }) => ({ name, status, lastSuccessAt, lastError })),
   })
 );
+router.post('/updates', (req, res) => {
+  if (!req.desktop || !req.isOwner) return res.sendStatus(403);
+  if (req.body?.id === 'on') fs.rmSync(disabled, { force: true });
+  else if (req.body?.id === 'off') fs.writeFileSync(disabled, '', { mode: 0o600 });
+  else return res.sendStatus(400);
+  res.json({ ok: true });
+});
 router.post(
   '/account',
   run(({ name, password, role }) => access.upsert(name, password, role))

@@ -91,3 +91,73 @@ test(
     assert.equal(read('app'), 'mine');
   }
 );
+
+test(
+  'first-run backup protects Git-tracked data on both rollback and successful promotion',
+  { skip: spawnSync('git', ['--version']).status !== 0 },
+  (t) => {
+    const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'first upgrade '));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const src = path.join(base, 'source'),
+      local = path.join(base, 'local');
+    const savedHome = process.env.ALETHEIA_HOME;
+    process.env.ALETHEIA_HOME = local;
+    t.after(() => {
+      if (savedHome === undefined) delete process.env.ALETHEIA_HOME;
+      else process.env.ALETHEIA_HOME = savedHome;
+    });
+    const git = (cwd, ...args) =>
+      execFileSync(
+        'git',
+        [
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.invalid',
+          '-c',
+          'commit.gpgsign=false',
+          ...args,
+        ],
+        { cwd, stdio: 'pipe' }
+      );
+    git(base, 'init', '-b', 'main', src);
+    const put = (dir, rel, value) => {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), value);
+    };
+    const csv = 'data/team_peers.csv',
+      archive = 'backup/20260506_140025/planner.db';
+    put(src, '.gitignore', 'node_modules/\ndata/\nbackup/\nuploads/\n');
+    put(src, csv, 'team');
+    put(src, archive, 'old');
+    git(src, 'add', '-f', '.');
+    git(src, 'commit', '-m', 'legacy');
+    git(base, 'clone', src, local);
+    put(local, 'data/planner.db', 'sqlite');
+    put(local, 'uploads/한글', 'sample');
+    put(local, 'Update-Aletheia.command', 'script');
+    git(src, 'rm', csv, archive);
+    put(src, 'src/upgrade.js', '// upgrade');
+    put(src, 'src/db.js', 'process.exit(1)');
+    git(src, 'add', '.');
+    git(src, 'commit', '-m', 'broken');
+    const perform = () => update(local, (dir) => put(dir, 'node_modules/new', '1'), /source$/, true);
+    assert.equal(perform(), false);
+    assert.ok(!fs.existsSync(path.join(local, 'src/upgrade.js')));
+    assert.equal(fs.readFileSync(path.join(local, csv), 'utf8'), 'team');
+    put(src, 'src/db.js', 'process.exit(0)');
+    git(src, 'commit', '-am', 'fixed');
+    assert.equal(perform(), true);
+    const copies = fs.readdirSync(base).filter((f) => f.startsWith('Aletheia-backup-'));
+    assert.equal(copies.length, 2);
+    for (const folder of [local, ...copies.map((f) => path.join(base, f))]) {
+      for (const [file, value] of [
+        [csv, 'team'],
+        [archive, 'old'],
+        ['uploads/한글', 'sample'],
+        ['data/planner.db', 'sqlite'],
+      ])
+        assert.equal(fs.readFileSync(path.join(folder, file), 'utf8'), value);
+    }
+  }
+);
