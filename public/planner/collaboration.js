@@ -151,7 +151,7 @@ function openCollabModal(link) {
   projects.replaceChildren();
   const selected = new Set(link ? link.project_ids : [state.projectId]);
   for (const option of $('#home-project').options) {
-    if (!option.value) continue;
+    if (!option.value || option.dataset.frozen) continue;
     const label = document.createElement('label');
     const input = document.createElement('input');
     input.type = 'checkbox';

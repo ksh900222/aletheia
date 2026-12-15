@@ -18,6 +18,23 @@ function project(id) {
   check(result, '프로젝트를 찾을 수 없습니다.');
   return result;
 }
+function frozen(id) {
+  return db.prepare('SELECT captured FROM project_freezes WHERE project=?').pluck().get(id);
+}
+function snapshot(id) {
+  const json = db.prepare('SELECT snapshot FROM project_freezes WHERE project=?').pluck().get(id);
+  return json && JSON.parse(json);
+}
+// Polling and publishing must not deserialize reports and private link text.
+function overview(id) {
+  const json = db.prepare('SELECT overview FROM project_freezes WHERE project=?').pluck().get(id);
+  return json && JSON.parse(json);
+}
+function editable(id) {
+  const p = project(id);
+  if (frozen(id)) throw Object.assign(Error('동결한 프로젝트는 읽기 전용입니다.'), { status: 423 });
+  return p;
+}
 function save({ id, title, alias, ids, rev, privateIds = [] }) {
   return db.transaction(() => {
     const label = name(title),
@@ -29,7 +46,7 @@ function save({ id, title, alias, ids, rev, privateIds = [] }) {
         new Set(ids).size === ids.length
     );
     if (id) {
-      check(project(id).rev === rev, '다른 화면에서 공유 범위가 바뀌었습니다. 새로고침하세요.');
+      check(editable(id).rev === rev, '다른 화면에서 공유 범위가 바뀌었습니다. 새로고침하세요.');
       db.prepare('UPDATE projects SET name=?,alias=?,rev=rev+1 WHERE id=?').run(label, owner, id);
     } else
       id = db
@@ -62,7 +79,7 @@ function own(id, privateOnly = false) {
   return { source: p.uid, alias: p.alias, rows };
 }
 function share({ id, device, rev }) {
-  const p = project(id);
+  const p = editable(id);
   check(p.rev === rev && own(id).rows.length, '저장된 공개 범위를 다시 확인하세요.');
   check(
     typeof device === 'string' &&
@@ -84,13 +101,15 @@ function publish(device, uid) {
       'SELECT g.project FROM device_shares g JOIN projects p ON g.project=p.id WHERE g.device=? AND p.uid=?'
     )
     .get(device, uid);
-  return grant ? own(grant.project) : null;
+  if (!grant) return null;
+  const saved = overview(grant.project);
+  return saved ? { source: uid, alias: saved.alias, rows: saved.rows } : own(grant.project);
 }
 const peers = () => db.prepare('SELECT * FROM project_sources').all();
 const source = (id) => db.prepare('SELECT * FROM project_sources WHERE id=?').get(id);
 const live = new Map();
 function connect(id, code, data) {
-  project(id);
+  editable(id);
   check(
     !db.prepare('SELECT 1 FROM projects WHERE uid=?').get(data.source),
     '내 프로젝트 코드는 연결할 수 없습니다.'
@@ -123,7 +142,7 @@ function connect(id, code, data) {
 }
 function update(peer, data, error) {
   const current = source(peer.id);
-  if (!current || current.code !== peer.code) return;
+  if (!current || current.code !== peer.code || frozen(current.project)) return;
   if (error === 'withdrawn') {
     db.prepare("UPDATE project_sources SET cache='[]' WHERE id=?").run(peer.id);
     live.set(peer.id, 'withdrawn');
@@ -152,6 +171,7 @@ function link({ peer, remote, local, relation, lag }) {
       ['SS', 'FS', 'FF'].includes(relation)
   );
   const p = source(peer);
+  if (p) editable(p.project);
   check(
     p && status(p) === 'online' && JSON.parse(p.cache).some((r) => r.id === remote),
     '연결된 팀원의 현재 일정을 선택하세요.'
@@ -208,6 +228,7 @@ function decide({ id, key, action, version }) {
   const e = edge(id);
   check(e, '연결이 해제되었습니다.');
   const p = source(e.peer);
+  editable(p.project);
   const r = proposal(
     e,
     p,
@@ -224,6 +245,8 @@ function decide({ id, key, action, version }) {
   return result;
 }
 function disconnect(id) {
+  const p = source(id);
+  if (p) editable(p.project);
   db.prepare('DELETE FROM project_sources WHERE id=?').run(id);
   live.delete(id);
 }
@@ -234,33 +257,51 @@ function list() {
     .prepare('SELECT id,name,alias,rev FROM projects ORDER BY id')
     .all()
     .map((p) => {
-      const members = sources
-        .filter((s) => s.project === p.id)
-        .map((s) => {
-          const rows = JSON.parse(s.cache),
-            map = new Map(rows.map((r) => [r.id, r]));
-          return {
-            id: s.id,
-            device: s.code,
-            uid: s.uid,
-            alias: s.alias,
-            state: status(s),
-            updated: s.updated,
-            rows,
-            links: allEdges.filter((e) => e.peer === s.id).map((e) => proposal(e, s, map.get(e.remote))),
-          };
-        });
+      const saved = overview(p.id);
+      const members = saved
+        ? saved.members.map((m) => ({ ...m, state: 'frozen', links: [] }))
+        : sources
+            .filter((s) => s.project === p.id)
+            .map((s) => {
+              const rows = JSON.parse(s.cache),
+                map = new Map(rows.map((r) => [r.id, r]));
+              return {
+                id: s.id,
+                device: s.code,
+                uid: s.uid,
+                alias: s.alias,
+                state: status(s),
+                updated: s.updated,
+                rows,
+                links: allEdges
+                  .filter((e) => e.peer === s.id)
+                  .map((e) => proposal(e, s, map.get(e.remote))),
+              };
+            });
       const grants = db
         .prepare(
           'SELECT g.id,d.label,g.device,g.title FROM device_shares g JOIN devices d ON d.id=g.device WHERE g.project=?'
         )
         .all(p.id);
+      if (saved)
+        return {
+          ...p,
+          grants,
+          members,
+          frozenAt: saved.captured,
+          teamSize: saved.teamSize,
+          privateRows: saved.privateRows,
+          rows: saved.rows,
+        };
       return { ...p, grants, members, privateRows: own(p.id, true).rows, rows: own(p.id).rows };
     });
 }
 module.exports = {
   check,
   project,
+  editable,
+  frozen,
+  snapshot,
   save,
   own,
   publish,

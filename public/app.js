@@ -152,7 +152,7 @@ async function api(method, url, body) {
     throw err;
   }
   const opts = { method, headers: {} };
-  if(state.projectId && /^\/api\/(categories|schedules|dependencies|reports|collab-links|sprint-groups)(?:\?|$)/.test(url))
+  if(state.projectId && /^\/api\/(categories|schedules|dependencies|reports|collab-links|sprint-groups|attachments)(?:\/|\?|$)/.test(url))
     opts.headers['X-Aletheia-Project']=String(state.projectId);
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
@@ -240,6 +240,8 @@ const plannerAuth = (async () => {
       document.querySelector('.topbar').append(logout);
     }
     state.isOwner = !!me.isOwner;
+    state.legacyTeam = !!me.legacyTeam;
+    if (!me.isOwner) for (const id of ['archive-manage-btn','freeze-btn']) document.getElementById(id).classList.add('hidden');
     if (!me.legacyTeam) document.body.classList.add('personal-planner');
     const projectLink = document.querySelector('#projects-link');
     const deviceLink = document.querySelector('#devices-link');

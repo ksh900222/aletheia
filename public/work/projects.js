@@ -28,7 +28,9 @@ const statusLabel = { online: '연결됨', offline: '연결 끊김', withdrawn: 
 export function projectRows(p) {
   return [
     ...[...p.rows, ...p.privateRows].map((t) => ({ ...t, person: p.alias + ' · 나' })),
-    ...online(p).flatMap((m) => m.rows.map((r) => ({ ...r, person: label(m), owner: label(m) }))),
+    ...(p.frozenAt ? p.members : online(p)).flatMap((m) =>
+      m.rows.map((r) => ({ ...r, person: label(m), owner: label(m) }))
+    ),
   ];
 }
 export function summary(p) {
@@ -37,6 +39,8 @@ export function summary(p) {
   const done = rows.length - active.length;
   const review = links(p).filter((e) => e.state === 'review');
   const due = active.filter((t) => t.planned_end < today || t.actual_end > t.planned_end);
+  if (p.frozenAt)
+    return `<p>동결 기록 · ${esc(new Date(p.frozenAt).toLocaleString('ko-KR'))} · 팀원 ${p.teamSize}명 · 업무 ${rows.length}건 중 ${done}건 완료</p>`;
   const count = online(p).length;
   return `<div class="network-summary"><div><small>연결된 팀원</small><b>${count} / ${p.members.length}명</b></div>
  <div><small>완료 · 공유 범위</small><b>${done} / ${rows.length}건</b></div>
@@ -134,8 +138,8 @@ export function projects() {
   let p = all.find((r) => r.id === chosen()) || all[0];
   function draw() {
     stopProjects();
-    view.innerHTML = `<div class="tools"><select aria-label="연결 프로젝트" id="project-choice">${opts([...all.map((r) => [r.id, r.name]), ['', '＋ 새 프로젝트']], p?.id || '')}</select>
- ${p ? '<a href="/">홈에서 보기 →</a><button id="update-links">지금 동기화</button><button id="goto-share">공유 설정</button><a href="#dashboard" id="analyze">분석 보기 →</a>' : ''}</div>`;
+    view.innerHTML = `<div class="tools"><select aria-label="연결 프로젝트" id="project-choice">${opts([...all.map((r) => [r.id, r.name + (r.frozenAt ? ' · 동결' : '')]), ['', '＋ 새 프로젝트']], p?.id || '')}</select>
+ ${p?.frozenAt ? '<a href="/">동결 기록 열기 →</a>' : p ? '<a href="/">홈에서 보기 →</a><button id="update-links">지금 동기화</button><button id="goto-share">공유 설정</button><a href="#dashboard" id="analyze">분석 보기 →</a>' : ''}</div>`;
     $('#project-choice').onchange = (e) => {
       p = all.find((r) => r.id === +e.target.value);
       if (p) select(p.id);
@@ -155,6 +159,27 @@ export function projects() {
     }
     select(p.id);
     const id = p.id;
+    if (p.frozenAt) {
+      view.insertAdjacentHTML(
+        'beforeend',
+        box(
+          p.name,
+          summary(p) +
+            '<p>동결한 시점의 내용이 유지됩니다. 기존 공유는 언제든 중지할 수 있습니다.</p>' +
+            p.grants
+              .map((g) => `<p>${esc(g.label)} <button data-stop="${g.id}">공유 중지</button></p>`)
+              .join('')
+        )
+      );
+      for (const b of view.querySelectorAll('[data-stop]'))
+        listen('[data-stop="' + b.dataset.stop + '"]', 'click', async () => {
+          if (confirm('이 기기에 대한 공유를 중지할까요?')) {
+            await post('stop', { id: b.dataset.stop });
+            await state.reload();
+          }
+        });
+      return;
+    }
     const approved = devices.filter((d) => d.state === 'approved');
     const target = approved.filter((d) => !p.grants.some((g) => g.device === d.id));
     const person = (d) => d.label + ' · ' + d.number;

@@ -55,6 +55,22 @@ function mount(req, res, next) {
   const id = Number(header);
   if (!Number.isSafeInteger(id) || !db.prepare('SELECT 1 FROM projects WHERE id=?').get(id))
     return res.status(409).json({ error: '프로젝트가 변경되었습니다. 새로고침하세요.' });
+  const model = require('./model');
+  if (model.frozen(id)) {
+    if (req.method === 'GET') {
+      const names = new Map([
+        ['/categories', 'categories'],
+        ['/schedules', 'schedules'],
+        ['/dependencies', 'dependencies'],
+        ['/reports', 'reports'],
+        ['/collab-links', 'links'],
+        ['/sprint-groups', 'groups'],
+      ]);
+      const field = names.get(req.path.replace(/\/$/, ''));
+      if (field) return res.json(model.snapshot(id)[field]);
+    }
+    return res.status(423).json({ error: '동결한 프로젝트는 읽기 전용입니다.' });
+  }
   req.home = scope(id);
   next();
 }

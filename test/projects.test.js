@@ -204,6 +204,14 @@ test('remote web accounts cannot edit local schedules or see private project set
   assert.equal((await fetch(base + '/api/schedules', { headers })).status, 200);
   assert.equal((await (await fetch(base + '/api/auth/me', { headers })).json()).canWrite, false);
   assert.equal((await fetch(base + '/api/work/projects', { headers })).status, 403);
+  assert.equal((await fetch(base + '/api/work/projects/1/record/', { headers })).status, 403);
+  assert.equal((await fetch(base + '/api/archive/export', { headers })).status, 403);
+  for (const url of ['admin/freeze', 'work/projects/check-record', 'work/projects/archive']) {
+    assert.equal(
+      (await fetch(base + '/api/' + url, { headers, method: 'POST', body: '{"id":1}' })).status,
+      403
+    );
+  }
   assert.equal(
     (await fetch(base + '/api/schedules/1', { headers, method: 'PUT', body: '{"status":"done"}' }))
       .status,

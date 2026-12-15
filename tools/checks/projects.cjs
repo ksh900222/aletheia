@@ -223,6 +223,28 @@ if (process.argv[2] === 'member') {
     await home.uncheck('#collab-project-list input[value="1"]');
     await home.click('#collab-form [type=submit]');
     await otherLink.waitFor({ state: 'detached' });
+    // A second project receives the same teammate. Freeze only that project.
+    const second = await create('work/projects/save', { title: '동결 검증', alias: '설계', ids: [1] });
+    const network = await (await home.request.get(a.base + '/api/work/projects')).json();
+    const received = network.projects[0].members[0];
+    await create('work/projects/receive', { id: second.id, device: received.device, uid: received.uid });
+    home.on('dialog', (d) => d.accept());
+    await home.click('#freeze-btn');
+    await home.selectOption('#record-project', String(second.id));
+    await home.waitForSelector('#record-submit:enabled');
+    assert.match(await home.innerText('#record-summary'), /1 \/ 1/);
+    await home.click('#record-submit');
+    await home.waitForSelector('#frozen-record');
+    await home.frameLocator('#frozen-record').getByText('시제품 시험', { exact: true }).waitFor();
+    assert.equal(await home.inputValue('#home-project'), String(second.id));
+    assert.equal(await home.isVisible('#add-category-btn'), false);
+    await home.click('#archive-manage-btn');
+    await home.waitForSelector('#record-submit:enabled');
+    const [download] = await Promise.all([home.waitForEvent('download'), home.click('#record-submit')]);
+    assert.match(download.suggestedFilename(), /동결 검증/);
+    assert.ok(fs.statSync(await download.path()).size > 0);
+    await home.selectOption('#home-project', '1');
+    await home.waitForSelector('body.project-scope');
     await home.close();
     await p.click('#update-links');
     await p.waitForSelector('#net-people .ok');
@@ -234,6 +256,17 @@ if (process.argv[2] === 'member') {
     await p.click('#update-links');
     await p.waitForSelector('#net-people .warn');
     assert.equal(await p.locator('#net-timeline tbody tr').count(), 1);
+    const blocked = await p.context().newPage();
+    blocked.setDefaultTimeout(4500);
+    await blocked.goto(b.base);
+    await blocked.waitForSelector('#home-project');
+    for (const action of ['#archive-manage-btn', '#freeze-btn']) {
+      await blocked.click(action);
+      await blocked.waitForSelector('#record-people .record-blocked');
+      assert.ok(await blocked.isDisabled('#record-submit'));
+      await blocked.click('#record-close');
+    }
+    await blocked.close();
     await p.click('[data-disconnect]');
     await p.waitForFunction(
       () => document.querySelector('#net-people') && !document.querySelector('[data-disconnect]')

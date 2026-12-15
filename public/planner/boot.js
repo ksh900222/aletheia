@@ -1,5 +1,6 @@
 // ---------- Init ----------
-initHomeProject().then(refreshAll).then(() => {
+initHomeProject().then(() => state.frozen ? null : refreshAll()).then(() => {
+  if (state.frozen) return;
   const linked = findScheduleById(Number(new URLSearchParams(location.search).get('schedule')));
   if (linked) {
     selectCategory(linked.category_id);

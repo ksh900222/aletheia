@@ -1,6 +1,12 @@
 module.exports = function installProjects(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS projects(
  id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE NOT NULL, name TEXT NOT NULL UNIQUE, alias TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS project_freezes(
+ project INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE RESTRICT,
+ captured TEXT NOT NULL, snapshot TEXT NOT NULL, overview TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_freeze_files(
+ project INTEGER NOT NULL REFERENCES project_freezes(project), attachment INTEGER NOT NULL,
+ content BLOB NOT NULL, PRIMARY KEY(project,attachment));
 CREATE TABLE IF NOT EXISTS project_tasks(
  project INTEGER REFERENCES projects ON DELETE CASCADE, schedule INTEGER REFERENCES schedules ON DELETE CASCADE,
  PRIMARY KEY(project,schedule));

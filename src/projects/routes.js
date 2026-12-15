@@ -55,7 +55,7 @@ async function refresh(id) {
     ...devices.rows().map(devices.poll),
     ...model
       .peers()
-      .filter((p) => p.code && (id === undefined || p.project === id))
+      .filter((p) => p.code && !model.frozen(p.project) && (id === undefined || p.project === id))
       .map(sync),
   ]);
   closeUnused();
@@ -81,7 +81,10 @@ const network = () => ({
 router.get('/devices', (req, res) => res.json(network()));
 router.get('/', (req, res) => res.json({ projects: model.list(), ...network() }));
 router.get('/summary', (req, res) => {
-  const people = model.list().flatMap((p) => p.members);
+  const people = model
+    .list()
+    .filter((p) => !p.frozenAt)
+    .flatMap((p) => p.members);
   res.json({
     pending: devices.info().devices.filter((d) => d.state === 'incoming').length,
     total: people.length,
@@ -101,7 +104,7 @@ const post = (route, fn) =>
           : e.code
             ? '프로젝트와 일정을 다시 확인하세요.'
             : e.message;
-      res.status(400).json({ error: reason });
+      res.status(e.status || 400).json({ error: reason });
     }
   });
 post('save', model.save);
@@ -137,7 +140,7 @@ post('stop', ({ id }) => {
   db.prepare('DELETE FROM device_shares WHERE id=?').run(id);
 });
 post('receive', async ({ id, device, uid }) => {
-  model.project(id);
+  model.editable(id);
   const data = await devices.read(device, uid);
   model.connect(id, device, data);
 });
@@ -150,7 +153,7 @@ post('disconnect', ({ id }) => {
   model.disconnect(id);
 });
 post('remove', ({ id }) => {
-  model.project(id);
+  model.editable(id);
   db.transaction(() => {
     for (const peer of model.peers()) if (peer.project === id) model.disconnect(peer.id);
     db.prepare('DELETE FROM projects WHERE id=?').run(id);
@@ -160,6 +163,8 @@ post('remove', ({ id }) => {
 post('link', model.link);
 post('unlink', ({ id }) => {
   check(Number.isSafeInteger(id));
+  const edge = model.edge(id);
+  if (edge) model.editable(model.source(edge.peer).project);
   db.prepare('DELETE FROM project_edges WHERE id=?').run(id);
 });
 post('decision', async (body) => {
@@ -167,7 +172,9 @@ post('decision', async (body) => {
   const edge = model.edge(body.id);
   check(edge, '업무 연결을 확인하세요.');
   const peer = model.source(edge.peer);
+  model.editable(peer.project);
   await sync(peer);
   return model.decide(body);
 });
+router.use(require('./records').router);
 module.exports = { router, start };

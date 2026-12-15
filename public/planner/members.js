@@ -387,10 +387,6 @@ function closeArchiveModal() {
   if (archiveEls.modal) archiveEls.modal.classList.add('hidden');
 }
 
-if (archiveEls.openBtn) {
-  archiveEls.openBtn.addEventListener('click', openArchiveModal);
-}
-
 if (archiveEls.modal) {
   archiveEls.modal.addEventListener('click', (e) => {
     if (e.target === archiveEls.modal) closeArchiveModal();
@@ -464,46 +460,14 @@ if (archiveEls.importFileBtn) {
   });
 }
 
-// ───── Project freeze ─────
-
-async function loadFreezeStatus() {
-  try {
-    const r = await fetch('/api/admin/freeze-status');
-    const d = await r.json();
-    state.frozen = !!d.frozen;
-    state.frozenAt = d.frozenAt;
-  } catch { state.frozen = false; }
-  applyFrozenUI();
-}
-
-function applyFrozenUI() {
-  document.body.classList.toggle('project-frozen', state.frozen);
-  if (archiveEls.freezeBtn) archiveEls.freezeBtn.classList.toggle('hidden', state.frozen);
-  if (archiveEls.frozenBanner) {
-    archiveEls.frozenBanner.classList.toggle('hidden', !state.frozen);
-    if (state.frozen && state.frozenAt) {
-      const d = new Date(state.frozenAt);
-      archiveEls.frozenBanner.title = `프로젝트 동결: ${d.toLocaleString('ko-KR')}`;
-    }
+plannerAuth.then(async () => {
+  if (!state.isOwner) return;
+  await loadArchivedPeers();
+  const old = await api('GET','/api/admin/freeze-status');
+  if (old.legacy) {
+    document.body.classList.add('project-frozen');
+    archiveEls.frozenBanner.textContent = '이전 설치 전체 동결';
+    archiveEls.frozenBanner.classList.remove('hidden');
+    archiveEls.freezeBtn.classList.add('hidden');
   }
-}
-
-if (archiveEls.freezeBtn) {
-  archiveEls.freezeBtn.addEventListener('click', async () => {
-    if (!confirm('프로젝트를 동결하면 모든 편집 (추가/수정/삭제) 이 차단됩니다.\n\n해제하려면 data/team_settings.json 의 frozen 을 false 로 직접 수정해야 합니다.\n\n진행할까요?')) return;
-    try {
-      const r = await fetch('/api/admin/freeze', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
-      state.frozen = true;
-      state.frozenAt = d.frozenAt;
-      applyFrozenUI();
-      showToast('프로젝트가 동결되었습니다.', 'success', 5000);
-    } catch (e) {
-      showToast('동결 실패: ' + e.message, 'error');
-    }
-  });
-}
-
-loadFreezeStatus();
-loadArchivedPeers();
+}).catch(() => {});

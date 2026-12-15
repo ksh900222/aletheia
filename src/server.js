@@ -185,15 +185,10 @@ app.use((req, res, next) => {
   res.status(403).json({ error: 'forbidden_write_from_ip', ip: clientIp(req) });
 });
 
-// Project-freeze guard — when team_settings.frozen=true, refuse all mutating
-// requests with 423 Locked. Read paths stay fully open so the frozen folder
-// can be browsed as a read-only project archive. Exception: the freeze
-// endpoint itself remains reachable (one-way toggle, so a frozen project
-// would still allow setting frozen=true a second time — harmless).
+// Preserve the read-only flag of installations frozen before 0.2.4.
 app.use((req, res, next) => {
   const m = req.method;
   if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return next();
-  if (req.path === '/api/admin/freeze') return next();
   // Owners can always withdraw access, including after closing a project.
   if (req.isOwner && ['/api/work/projects/stop','/api/work/projects/disconnect','/api/work/projects/forget','/api/work/projects/cancel'].includes(req.path)) return next();
   if (teamSettings.isFrozen()) {
@@ -205,14 +200,13 @@ app.use((req, res, next) => {
   next();
 });
 
-// Admin freeze endpoint — one-way toggle. Once frozen, the UI button is
-// hidden; reset requires manual edit of team_settings.json.
-app.post('/api/admin/freeze', express.json(), (req, res) => {
-  const result = teamSettings.freeze();
-  res.json(result);
-});
-app.get('/api/admin/freeze-status', (req, res) => {
-  res.json({ frozen: teamSettings.isFrozen(), frozenAt: teamSettings.get().frozenAt });
+// Old clients must never lock the whole installation.
+app.post('/api/admin/freeze', require('./projects/records').freeze);
+app.get('/api/admin/freeze-status', (req,res)=>{
+  if(!req.isOwner) return res.sendStatus(403);
+  const id=Number(req.query.project);
+  const frozenAt=Number.isSafeInteger(id) && require('./projects/model').frozen(id);
+  res.json({frozen:teamSettings.isFrozen() || !!frozenAt, frozenAt:frozenAt || teamSettings.get().frozenAt, legacy:teamSettings.isFrozen()});
 });
 
 app.use('/api/work', require('./work/routes'));
@@ -230,7 +224,12 @@ app.use('/api/tasks', (req, res, next) => {
   return res.status(403).json({ error: 'forbidden_tasks_from_ip', ip: clientIp(req) });
 }, tasksRouter);
 app.use('/api/sprint-groups', sprintGroupsRouter);
-app.use('/api/archive', archiveRouter);
+app.use('/api/archive', (req,res,next)=>{
+  if(!req.isOwner) return res.sendStatus(403);
+  if(!/^\/peers(?:\/|$)/.test(req.path) && (req.desktop || process.env.ALETHEIA_LEGACY_TEAM !== '1'))
+    return res.status(410).json({error:'데이터 보관에서 프로젝트를 선택하세요.'});
+  next();
+}, archiveRouter);
 // 공동작업 링크 (Teams 채팅 링크 등) 도 개인 메모 성격 → canWrite 만 접근 (GET 포함).
 app.use('/api/collab-links', (req, res, next) => {
   if (req.isOwner) return next();

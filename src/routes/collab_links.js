@@ -19,7 +19,7 @@ const SELECT_COLS = `
 
 const memberships = db.prepare('SELECT item,project FROM local_collab_links ORDER BY project');
 const forLink = db.prepare('SELECT project FROM local_collab_links WHERE item=? ORDER BY project').pluck();
-const projectExists = db.prepare('SELECT 1 FROM projects WHERE id=?');
+const projectExists = db.prepare('SELECT 1 FROM projects WHERE id=? AND id NOT IN (SELECT project FROM project_freezes)');
 const listStmt = db.prepare(`${SELECT_COLS} ORDER BY l.created_at DESC, l.id DESC`);
 const getStmt = db.prepare(`${SELECT_COLS} WHERE l.id = ?`);
 const categoryExists = db.prepare(`SELECT 1 FROM categories WHERE id = ?`);
@@ -132,7 +132,7 @@ const save = db.transaction((req, existing) => {
   const id = existing ? existing.id : insertStmt.run(...fields).lastInsertRowid;
   if (existing) updateStmt.run(...fields, v.hidden, id);
   if (ids !== undefined) {
-    db.prepare('DELETE FROM local_collab_links WHERE item=?').run(id);
+    db.prepare('DELETE FROM local_collab_links WHERE item=? AND project NOT IN (SELECT project FROM project_freezes)').run(id);
     const attach = db.prepare('INSERT INTO local_collab_links(item,project) VALUES(?,?)');
     for (const project of ids) attach.run(id, project);
   } else if (!existing) req.home?.attach('collab_links', id);

@@ -5,7 +5,11 @@ async function initHomeProject() {
   if (!state.isOwner) return;
   const selector = $('#home-project');
   const network = await api('GET', '/api/work/projects');
-  for (const project of network.projects) selector.add(new Option(project.name, String(project.id)));
+  for (const project of network.projects) {
+    const option = new Option(project.name + (project.frozenAt ? ' · 동결' : ''), String(project.id));
+    if (project.frozenAt) option.dataset.frozen = '1';
+    selector.add(option);
+  }
   const requested = Number(localStorage.getItem('home-project'));
   const current = network.projects.find((p) => p.id === requested);
   selector.value = current ? String(current.id) : '';
@@ -21,6 +25,21 @@ async function initHomeProject() {
   state.projectId = current.id;
   localStorage.setItem('project-id', String(current.id));
   $('#work-link').onclick = () => sessionStorage.setItem('analysis-scope', 'project-' + current.id);
+  if (current.frozenAt) {
+    document.body.classList.add('frozen-view');
+    state.frozen = true;
+    state.canWrite = false;
+    state.canComment = false;
+    $('#frozen-banner').classList.remove('hidden');
+    $('#home-note').textContent = '동결된 기록입니다. 데이터 보관에서 ZIP을 받을 수 있습니다.';
+    const frame = document.createElement('iframe');
+    frame.title = current.name + ' 동결 기록';
+    frame.id = 'frozen-record';
+    frame.src = '/api/work/projects/' + current.id + '/record/';
+    frame.setAttribute('sandbox','allow-downloads');
+    $('.content').append(frame);
+    return;
+  }
   document.body.classList.add('project-scope');
   els.allViewBtn.textContent = '프로젝트 간트';
   els.allReportsBtn.textContent = '프로젝트 리포트';
@@ -51,7 +70,7 @@ async function initHomeProject() {
     if (document.hidden || document.querySelector('.modal:not(.hidden),dialog[open]')) return;
     try {
       const next = (await api('GET', '/api/work/projects')).projects.find((p) => p.id === current.id);
-      if (!next) {
+      if (!next || next.frozenAt) {
         location.reload();
         return;
       }

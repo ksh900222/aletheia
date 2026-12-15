@@ -127,6 +127,7 @@ router.get('/snapshot', tokenAuth, (req, res) => {
 // permanently snapshot their data. Sprint review tables are intentionally
 // excluded — those replicate by themselves.
 router.get('/full-archive', tokenAuth, (req, res) => {
+  if (req.desktop || process.env.ALETHEIA_LEGACY_TEAM !== '1') return res.sendStatus(403);
   const cfg = settings.get();
   const owner = cfg.self.name || 'unknown';
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
