@@ -1,0 +1,14 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aletheia 로그인</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/work/style.css">
+<main style="max-width:480px;margin:10vh auto"><h1>Aletheia</h1>
+<form class="box"><h2>팀 계정 로그인</h2>
+<label>계정 이름<input name="name" autocomplete="username" required></label>
+<p><label>비밀번호<input type="password" autocomplete="current-password" name="password" required></label></p>
+<button class="main">로그인</button><p role="alert"></p></form></main>
+<script>
+document.querySelector('form').onsubmit=async e=>{
+ e.preventDefault();
+ const res=await fetch('/session/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(e.target)))});
+ if(res.ok)location.replace('/');else document.querySelector('[role=alert]').textContent=res.status===429?'잠시 후 다시 시도해주세요.':'계정과 비밀번호를 확인해주세요.';
+};
+</script></html>

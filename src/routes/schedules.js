@@ -322,6 +322,7 @@ router.delete('/:id', (req, res) => {
   // transaction. Otherwise a process kill between delete and recompute would
   // leave neighbors with stale actual_* tied to the deleted schedule.
   db.scheduleTransaction('edit', () => {
+    require('../work/trash').capture('schedules',id);
     deleteDepsBySchedule.run(id, id);
     deleteStmt.run(id);
     for (const nid of neighborIds) {

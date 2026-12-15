@@ -1,6 +1,7 @@
 import {$,state,api,listen,msg,view,today} from './base.js';
 import {dashboard} from './dashboard.js';
-const pages = { dashboard:['프로젝트 분석', dashboard] };
+import {admin} from './admin.js';
+const pages = { dashboard:['프로젝트 분석', dashboard], admin:['관리·복원',admin] };
 let epoch=0;
 export async function reload(){
   const id=++epoch;

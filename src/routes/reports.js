@@ -307,22 +307,12 @@ function removeReportFromOwnGroups(reportId) {
 
 router.delete('/:id', (req, res) => {
   const id = Number(req.params.id);
-  // Collect uploaded attachment files so we can clean them off disk after the row delete cascades.
-  const uploads = db
-    .prepare(`SELECT path FROM attachments WHERE report_id = ? AND kind = 'upload'`)
-    .all(id);
-  // 본인 own 스프린트 그룹의 멤버 행에서 이 리포트를 먼저 제거 (그룹의
-  // updated_at 도 bump). 이후 reports 행을 지우면 FK CASCADE 가
-  // report_categories / report_schedules / attachments / report_comments 를
-  // 정리. peer 가 만든 그룹은 본인이 건드릴 수 없지만 다음 polling 에서
-  // 우리 exporter 가 더 이상 이 리포트를 내보내지 않으므로 peer 측은 live
-  // 데이터에서 사라지고 snapshot fallback 으로 처리됨.
-  removeReportFromOwnGroups(id);
-  const info = deleteReport.run(id);
-  if (info.changes === 0) return res.status(404).json({ error: 'not_found' });
-  // Delegate file cleanup to attachments module to keep paths in one place.
-  const { cleanupUploadedFiles } = require('./attachments');
-  cleanupUploadedFiles(uploads.map((u) => u.path));
+  const info = db.transaction(() => {
+    require('../work/trash').capture('reports',id);
+    removeReportFromOwnGroups(id);
+    return deleteReport.run(id);
+  })();
+  if (!info.changes) return res.status(404).json({error:'not_found'});
   res.status(204).end();
 });
 

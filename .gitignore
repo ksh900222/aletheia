@@ -49,3 +49,5 @@ output/
 .github/
 
 /backup/
+/data/vault/
+/data/credentials/

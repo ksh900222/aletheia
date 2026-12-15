@@ -1,6 +1,8 @@
 const path = require('path');
 const express = require('express');
 
+if (require.main === module && process.env.ALETHEIA_TEST_MEMORY!=='1' &&
+    !process.env.TEAM_PEERS_DB && !process.env.TEAM_SETTINGS_JSON) require('./work/vault')().apply();
 const db = require('./db');
 
 const categoriesRouter = require('./routes/categories');
@@ -116,9 +118,12 @@ app.use((req, res, next) => {
   next();
 });
 
+require('./work/access').mount(app);
+
 // 첨부 다운로드 권한: canWrite 또는 COMMENT_ALLOWLIST 또는 READ_ALLOWLIST
 // 등록된 team peer 도 다운로드 가능.
 function canRead(req) {
+  if(req.account)return true;
   if (canComment(req)) return true;
   const ip = clientIp(req);
   if (READ_ALLOWLIST.has(ip)) return true;
@@ -133,9 +138,10 @@ app.get('/api/auth/me', (req, res) => {
   res.json({
     ip: clientIp(req),
     isOwner: req.isOwner,
-    canWrite: canWrite(req),
-    canComment: canComment(req),
-    commenterName: commentAuthor(req),
+    account: req.account?.name,
+    canWrite: req.canWrite,
+    canComment: req.canComment,
+    commenterName: req.commentAuthor,
   });
 });
 
@@ -160,7 +166,7 @@ const COMMENT_OUT_PATHS = new Set([
 app.use((req, res, next) => {
   if (req.method !== 'POST') return next();
   if (!COMMENT_OUT_PATHS.has(req.path)) return next();
-  if (canComment(req)) return next();
+  if (req.canComment) return next();
   return res.status(403).json({ error: 'forbidden_comment_from_ip', ip: clientIp(req) });
 });
 
@@ -172,7 +178,7 @@ app.use('/api/team', teamRouter);
 app.use((req, res, next) => {
   const m = req.method;
   if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return next();
-  if (canWrite(req)) return next();
+  if (req.canWrite) return next();
   res.status(403).json({ error: 'forbidden_write_from_ip', ip: clientIp(req) });
 });
 

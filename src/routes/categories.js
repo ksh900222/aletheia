@@ -117,6 +117,7 @@ router.delete('/:id', (req, res) => {
       .all(id, id, id, id, id)
       .map((r) => r.id);
 
+    require('../work/trash').capture('categories',id);
     deleteDepsByCategory.run(id, id, id, id);
     const info = deleteStmt.run(id);
     if (info.changes === 0) return false;

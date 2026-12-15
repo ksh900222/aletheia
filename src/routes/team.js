@@ -23,7 +23,7 @@ function clientIp(req) {
 // Use the same write policy as the other routes.
 function localOnly(req, res, next) {
   const ip = clientIp(req);
-  if (req.canWrite) return next();
+  if (req.canWrite && !req.account) return next();
   return res.status(403).json({ error: 'forbidden_local_only', ip });
 }
 
@@ -329,7 +329,7 @@ router.get('/merged', (req, res) => {
     return res.json({ mode: 'OFF', lastSyncAt: cache.getLastSyncAt(), ...merged });
   }
   for (const peer of cache.getAllPeerStates()) {
-    if (peer.status !== 'ok' || !peer.data) continue;
+    if (!peer.data || (peer.status !== 'ok' && !req.isOwner)) continue;
     const owner = peer.name;
     const peerHost = peer.host;
     const peerPort = peer.port;

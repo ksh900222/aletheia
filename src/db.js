@@ -648,6 +648,10 @@ db.exec(`CREATE TABLE IF NOT EXISTS work_info (
   schedule_id INTEGER PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
   person TEXT NOT NULL, hours REAL NOT NULL, target TEXT, milestone INTEGER NOT NULL DEFAULT 0
 );`);
+db.exec(`CREATE TABLE IF NOT EXISTS work_users(name TEXT PRIMARY KEY,role TEXT NOT NULL,salt TEXT NOT NULL,hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS work_trash(id INTEGER PRIMARY KEY,kind TEXT,label TEXT,payload TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS peer_journal(name TEXT PRIMARY KEY,endpoint TEXT,version TEXT,data TEXT,updated TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS work_docs(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,title TEXT,data TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);`);
 require('./scheduleTracking').install(db);
 module.exports = db;
 module.exports.DB_PATH = DB_PATH;

@@ -207,6 +207,12 @@ function applyReadOnlyMode(ip, opts) {
 (async () => {
   try {
     const me = await fetch('/api/auth/me').then((r) => r.json());
+    if(me.account){
+      const logout=document.createElement('button');
+      logout.className='btn';logout.textContent=me.account+' 로그아웃';
+      logout.onclick=async()=>{await fetch('/session/logout',{method:'POST'});location.reload();};
+      document.querySelector('.topbar').append(logout);
+    }
     state.isOwner = !!me.isOwner;
     document.querySelector('#work-link').classList.toggle('hidden',!state.isOwner);
     state.clientIp = me.ip || null;

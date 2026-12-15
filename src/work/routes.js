@@ -14,4 +14,5 @@ router.get('/data',(req,res)=>{
   res.json({info,activity});
 });
 router.get('/excel',require('./excel'));
+router.use('/admin',require('./admin'));
 module.exports=router;

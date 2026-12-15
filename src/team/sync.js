@@ -98,16 +98,21 @@ async function fetchWithTimeout(url, opts, timeoutMs) {
 // Polling and a manual refresh can overlap. Serialize fetches per peer
 // so that an older response can never replace a newer snapshot.
 const inFlight = new Map();
-function syncPeer(peer) {
+function syncPeer(peer, accept=false) {
   const previous = inFlight.get(peer.name) || Promise.resolve();
-  const current = previous.catch(() => {}).then(() => fetchPeer(peer)).finally(() => {
+  const current = previous.catch(() => {}).then(() => fetchPeer(peer,accept===true)).finally(() => {
     if (inFlight.get(peer.name) === current) inFlight.delete(peer.name);
   });
   inFlight.set(peer.name, current);
   return current;
 }
 
-async function fetchPeer(peer) {
+async function fetchPeer(peer,accept) {
+  const endpoint=JSON.stringify([peer.host,peer.port]);
+  const prior=db.prepare('SELECT * FROM peer_journal WHERE name=?').get(peer.name);
+  if(prior && prior.endpoint===endpoint && !cache.getPeerState(peer.name)?.data) {
+    cache.setPeerState(peer.name,{data:JSON.parse(prior.data),version:prior.version,lastSuccessAt:prior.updated});
+  }else if(prior && prior.endpoint!==endpoint)cache.removePeer(peer.name);
   const cfg = settings.get();
   const headers = { 'X-Team-Token': cfg.sharedToken };
   const baseUrl = `http://${peer.host}:${peer.port}`;
@@ -122,7 +127,8 @@ async function fetchPeer(peer) {
     const newVersion = verJson.version;
 
     const prev = cache.getPeerState(peer.name);
-    if (prev && prev.version === newVersion && prev.data) {
+    if(verJson.owner!==peer.name)throw Error('owner_mismatch');
+    if (!accept && prev && prev.version === newVersion && prev.data) {
       cache.setPeerState(peer.name, { status: 'ok', lastSuccessAt: new Date().toISOString() });
       return;
     }
@@ -137,7 +143,18 @@ async function fetchPeer(peer) {
         !data.reports.every(r => Number.isSafeInteger(r?.id) && r.id > 0)) {
       throw new Error('invalid_peer_snapshot');
     }
-    replicatePeerSprintData(peer.name, data);
+    if (prior && !accept) {
+      const a=prior.version.split(':'), b=String(version).split(':');
+      if(prior.endpoint!==endpoint || (a.length===2 && (a[0]!==b[0] || Number(b[1])<Number(a[1])))) {
+        cache.setPeerState(peer.name,{status:'conflict',lastError:'원본 주소 또는 버전이 변경됐습니다. 원본을 확인하세요.'});
+        return;
+      }
+    }
+    db.transaction(()=>{
+      replicatePeerSprintData(peer.name,data);
+      db.prepare('INSERT OR REPLACE INTO peer_journal(name,endpoint,version,data,updated) VALUES (?,?,?,?,?)')
+        .run(peer.name,endpoint,version,JSON.stringify(data),new Date().toISOString());
+    })();
     cache.setPeerState(peer.name, {
       status: 'ok', lastSuccessAt: new Date().toISOString(), version, data,
     });
@@ -174,7 +191,9 @@ async function syncAll() {
     }
   }
 
-  await Promise.all(valid.map(syncPeer));
+  if(validNames.size)db.prepare(`DELETE FROM peer_journal WHERE name NOT IN (${[...validNames].map(()=>'?').join(',')})`).run(...validNames);
+  else db.exec('DELETE FROM peer_journal');
+  await Promise.all(valid.map(peer=>syncPeer(peer)));
 
   // After every full pass, drop replicated sprint_groups rows whose creator
   // is no longer in the peer list. This handles the cold-start case where

@@ -97,5 +97,5 @@ function count() {
 
 module.exports = {
   list, get, upsert, remove, bulkUpsert, replaceAll, count, onChange,
-  DB_PATH,
+  DB_PATH, db,
 };
