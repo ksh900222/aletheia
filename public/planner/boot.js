@@ -1,5 +1,5 @@
 // ---------- Init ----------
-refreshAll().then(() => {
+initHomeProject().then(refreshAll).then(() => {
   const linked = findScheduleById(Number(new URLSearchParams(location.search).get('schedule')));
   if (linked) {
     selectCategory(linked.category_id);
@@ -25,10 +25,11 @@ refreshAll().then(() => {
     }
   }
   // 저장된 게 없거나 무효 → 기본 동작 (첫 카테고리)
+  if(state.projectId){selectAllView();return;}
   if (!state.selectedCategoryId && state.categories.length > 0) {
     selectCategory(state.categories[0].id);
   }
-});
+ }).catch(err=>{els.emptyState.textContent='홈을 불러올 수 없습니다. '+err.message;});
 
 // Make all resizable tables actually resizable (idempotent — runs once).
 document.querySelectorAll('table.schedules.resizable').forEach(makeTableResizable);

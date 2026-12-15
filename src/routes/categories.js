@@ -26,7 +26,8 @@ const deleteDepsByCategory = db.prepare(
 );
 
 router.get('/', (req, res) => {
-  res.json(listStmt.all());
+  const rows=listStmt.all();
+  res.json(req.home ? rows.filter(req.home.category) : rows);
 });
 
 router.get('/:id', (req, res) => {
@@ -50,6 +51,7 @@ router.post('/', (req, res) => {
       name.trim(), description, color,
       hide_from_all_gantt ? 1 : 0,
     );
+    req.home?.attach('categories',info.lastInsertRowid);
     res.status(201).json(getStmt.get(info.lastInsertRowid));
   } catch (e) {
     if (e.code === 'SQLITE_CONSTRAINT_UNIQUE') {

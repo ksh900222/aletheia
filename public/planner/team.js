@@ -17,6 +17,7 @@ state.allReportsOwner = ''; // '' = all, '__self' = own only, '<peerName>' = tha
 // at least one imported peer exists — imported peers are visible regardless
 // of team mode so the archive survives even when team mode is off.
 function teamOn() {
+  if(state.projectId)return !!state.team.merged.schedules.length;
   if (state.team.mode === 'ON') return true;
   if (state.archivedPeers && state.archivedPeers.length > 0) return true;
   return false;
@@ -34,6 +35,7 @@ async function loadTeamMerged() {
     const res = await fetch('/api/team/merged');
     if (!res.ok) return;
     const d = await res.json();
+    if(state.projectId)return;
     state.team.merged = {
       categories: d.categories || [],
       schedules: d.schedules || [],
@@ -94,6 +96,7 @@ async function loadTeamState() {
 function applyTeamState(data) {
   state.team.mode = data.mode;
   if (data.self) state.team.self = data.self;
+  if(state.projectId)return;
   state.team.peers = data.peers || [];
   state.team.lastSyncAt = data.lastSyncAt;
 
@@ -248,7 +251,7 @@ function syncAllReportsOwnerOptions() {
   const wrap = els.allReportsOwnerWrap;
   const sel = els.allReportsOwner;
   if (!wrap || !sel) return;
-  if (!teamOn()) {
+  if (state.projectId || !teamOn()) {
     wrap.classList.add('hidden');
     if (state.allReportsOwner) state.allReportsOwner = '';
     return;

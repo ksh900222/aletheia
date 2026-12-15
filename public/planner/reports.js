@@ -51,6 +51,7 @@ function renderReports() {
 
 function renderReportCategoryChecks(checked) {
   els.reportCategoryChecks.innerHTML = '';
+  state.preservedTags = checked.filter(id=>!state.categories.some(c=>c.id===id));
   if (state.categories.length === 0) {
     const span = document.createElement('span');
     span.className = 'muted';
@@ -78,7 +79,7 @@ function renderReportCategoryChecks(checked) {
 function selectedCategoryIdsFromForm() {
   return Array.from(
     els.reportCategoryChecks.querySelectorAll('input[type="checkbox"]:checked')
-  ).map((el) => Number(el.value));
+  ).map((el) => Number(el.value)).concat(state.preservedTags||[]);
 }
 
 function isHtmlFileName(name) {
@@ -276,7 +277,7 @@ function openReportModal(report) {
   if (report) {
     els.reportForm.report_date.value = report.report_date;
     els.reportForm.body.value = report.body || '';
-    renderReportCategoryChecks(report.categories.map((c) => c.id));
+    renderReportCategoryChecks(report.categories.map((c) => c.id).concat(report.outsideCategories||[]));
     renderAttachmentList(report.attachments);
     if (els.reportExcludeFromTeam) {
       els.reportExcludeFromTeam.checked = !!report.exclude_from_team;

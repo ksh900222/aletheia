@@ -1,5 +1,5 @@
-// This listener serves only read-only projections. The planner, DB and peer
-// administration endpoints are never mounted on this socket.
+// This listener handles pairing and read-only projections. The planner
+// and personal editing APIs are never mounted on this socket.
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { isIPv4 } = require('node:net');
@@ -20,12 +20,6 @@ function addresses() {
         .map((a) => a.address)
     ),
   ];
-}
-function parse(code) {
-  if (typeof code !== 'string' || code.length > 160) throw Error('연결 코드를 확인하세요.');
-  const m = /^AL1:(\d+\.\d+\.\d+\.\d+):([a-f0-9]{32}):([a-f0-9]{64})$/.exec(code.trim());
-  if (!m || !lan(m[1])) throw Error('사설망 연결 코드를 확인하세요.');
-  return { ip: m[1], id: m[2], secret: m[3] };
 }
 function validate(data) {
   if (
@@ -60,53 +54,101 @@ function validate(data) {
   });
   return { source: data.source, alias: data.alias, rows };
 }
-function serve(find) {
-  return http.createServer({ requestTimeout: 6000, headersTimeout: 5000 }, (req, res) => {
-    const match = /^\/project\/([a-f0-9]{32})\/([a-f0-9]{32})$/.exec(req.url);
-    if (!lan(req.socket.remoteAddress?.replace(/^::ffff:/, '') || '') || req.method !== 'GET' || !match)
+// Only encrypted pairing and read requests reach the LAN listener.
+const validId = (id) => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
+function parse(code) {
+  const m =
+    typeof code === 'string' &&
+    code.length < 200 &&
+    /^AL2:([\d.]+):([a-f0-9]{32}):([\w-]{43}):([a-f0-9]{64})$/.exec(code.trim());
+  if (!m || !lan(m[1])) throw Error('연결 관리에서 새로 발급한 AL2 코드를 입력하세요.');
+  return { ip: m[1], id: m[2], public_key: m[3], token: m[4] };
+}
+function identity(path) {
+  const fs = require('node:fs');
+  if (!fs.existsSync(path)) {
+    fs.mkdirSync(require('node:path').dirname(path), { recursive: true, mode: 0o700 });
+    const { privateKey } = crypto.generateKeyPairSync('x25519');
+    fs.writeFileSync(path, privateKey.export({ type: 'pkcs8', format: 'pem' }), {
+      mode: 0o600,
+      flag: 'wx',
+    });
+  }
+  const key = crypto.createPrivateKey(fs.readFileSync(path));
+  const pub = crypto.createPublicKey(key).export({ format: 'jwk' }).x;
+  function derive(id, other) {
+    if (!validId(id) || typeof other !== 'string' || !/^[\w-]{43}$/.test(other))
+      throw Error('기기 정보 오류');
+    const publicKey = crypto.createPublicKey({
+      key: { kty: 'OKP', crv: 'X25519', x: other },
+      format: 'jwk',
+    });
+    const x = Buffer.from(other, 'base64url');
+    if (other === pub || x[31] >= 128 || x.toString('base64url') !== other)
+      throw Error('다른 기기의 코드를 사용하세요.');
+    const shared = crypto.diffieHellman({ privateKey: key, publicKey });
+    const context = ['aletheia-v2', ...[pub, other].sort()].join('/');
+    return Buffer.from(crypto.hkdfSync('sha256', shared, id, context, 32));
+  }
+  return { pub, derive };
+}
+function seal(key, context, data) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(context));
+  const body = Buffer.concat([cipher.update(JSON.stringify(data)), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), body]);
+}
+function unseal(key, context, buf) {
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
+  decipher.setAAD(Buffer.from(context));
+  decipher.setAuthTag(buf.subarray(12, 28));
+  return JSON.parse(Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString());
+}
+async function bytes(stream, limit) {
+  const list = [];
+  let n = 0;
+  for await (const b of stream) {
+    if ((n += b.length) > limit) throw Error('크기 초과');
+    list.push(b);
+  }
+  return Buffer.concat(list);
+}
+function serve(keys, lookup, handle) {
+  return http.createServer({ requestTimeout: 6000, headersTimeout: 5000 }, async (req, res) => {
+    const ip = req.socket.remoteAddress?.replace(/^::ffff:/, '') || '';
+    const match = /^\/device\/([a-f0-9]{32})\/([\w-]{43})\/([a-f0-9]{32})$/.exec(req.url);
+    if (!lan(ip) || !match || req.method !== 'POST' || req.headers.origin)
       return res.writeHead(404).end();
     try {
-      const grant = find(match[1]);
-      if (!grant) return res.writeHead(410).end();
-      const iv = crypto.randomBytes(12);
-      const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(grant.secret, 'hex'), iv);
-      cipher.setAAD(Buffer.from(req.url));
-      const data = Buffer.concat([cipher.update(JSON.stringify(validate(grant.data))), cipher.final()]);
-      const packet = Buffer.concat([iv, cipher.getAuthTag(), data]);
-      if (packet.length > maxBytes) return res.writeHead(413).end();
+      const [, id, other] = match;
+      const packet = await bytes(req, 2048);
+      if (!lookup(id, other)) throw Error();
+      const key = keys.derive(id, other);
+      const body = unseal(key, 'request' + req.url, packet);
+      const data = handle(id, other, ip, body);
+      const result = seal(key, 'response' + req.url, data);
+      if (result.length > maxBytes) throw Error();
       res
         .writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' })
-        .end(packet);
+        .end(result);
     } catch {
-      res.writeHead(422).end();
+      res.writeHead(403).end();
     }
   });
 }
-async function read(code, listenPort = port) {
-  const { ip, id, secret } = parse(code);
-  const path = '/project/' + id + '/' + hex(16);
+async function request(keys, device, data, listenPort = port) {
+  const { id, ip, public_key } = device;
+  if (!lan(ip)) throw Error('사설망 주소를 확인하세요.');
+  const key = keys.derive(id, public_key);
+  const path = '/device/' + id + '/' + keys.pub + '/' + hex(16);
   const res = await fetch('http://' + ip + ':' + listenPort + path, {
+    method: 'POST',
+    body: seal(key, 'request' + path, data),
     redirect: 'error',
     signal: AbortSignal.timeout(5000),
   });
-  if (res.status === 410) throw Error('withdrawn');
-  if (!res.ok) throw Error('offline');
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of res.body) {
-    size += chunk.length;
-    if (size > maxBytes) throw Error('size');
-    chunks.push(chunk);
-  }
-  const packet = Buffer.concat(chunks);
-  const decipher = crypto.createDecipheriv(
-    'aes-256-gcm',
-    Buffer.from(secret, 'hex'),
-    packet.subarray(0, 12)
-  );
-  decipher.setAuthTag(packet.subarray(12, 28));
-  decipher.setAAD(Buffer.from(path));
-  const bytes = Buffer.concat([decipher.update(packet.subarray(28)), decipher.final()]);
-  return validate(JSON.parse(bytes.toString()));
+  if (!res.ok) throw Error('연결 요청 실패');
+  return unseal(key, 'response' + path, await bytes(res.body, maxBytes));
 }
-module.exports = { hex, port, serve, read, addresses, parse };
+module.exports = { hex, port, lan, addresses, parse, validate, validId, identity, serve, request };

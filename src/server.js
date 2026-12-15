@@ -193,7 +193,7 @@ app.use((req, res, next) => {
   if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return next();
   if (req.path === '/api/admin/freeze') return next();
   // Owners can always withdraw access, including after closing a project.
-  if (req.isOwner && ['/api/work/projects/stop','/api/work/projects/disconnect'].includes(req.path)) return next();
+  if (req.isOwner && ['/api/work/projects/stop','/api/work/projects/disconnect','/api/work/projects/forget','/api/work/projects/cancel'].includes(req.path)) return next();
   if (teamSettings.isFrozen()) {
     return res.status(423).json({
       error: 'project_frozen',
@@ -214,6 +214,7 @@ app.get('/api/admin/freeze-status', (req, res) => {
 });
 
 app.use('/api/work', require('./work/routes'));
+app.use('/api', require('./projects/home').mount);
 app.use('/api/categories', categoriesRouter);
 app.use('/api/schedules', schedulesRouter);
 app.use('/api/dependencies', dependenciesRouter);

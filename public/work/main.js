@@ -6,8 +6,10 @@ import { knowledge } from './knowledge.js';
 import { assistant } from './assistant.js';
 import { connectors } from './connectors.js';
 import { projects, stopProjects } from './projects.js';
+import { devices, stopDevices } from './devices.js';
 const pages = {
-  projects: ['프로젝트 연결', projects],
+  devices: ['연결 관리', devices],
+  projects: ['프로젝트', projects],
   dashboard: ['프로젝트 분석', dashboard],
   planning: ['자원·시나리오', planning],
   knowledge: ['관계·기록', knowledge],
@@ -18,6 +20,7 @@ const pages = {
 let epoch = 0;
 export async function reload() {
   stopProjects();
+  stopDevices();
   const id = ++epoch;
   const key = Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
   document

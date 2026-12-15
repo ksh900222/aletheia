@@ -97,7 +97,7 @@ function parseBody(body, existing) {
 
 // GET /api/collab-links — 숨김 포함 전체. ?hidden=0 이면 숨기지 않은 것만, ?hidden=1 이면 숨긴 것만.
 router.get('/', (req, res) => {
-  const rows = listStmt.all();
+  const rows = req.home ? listStmt.all().filter(req.home.link) : listStmt.all();
   const h = req.query.hidden;
   if (h === '0' || h === '1') {
     const want = Number(h);
@@ -118,6 +118,7 @@ router.post('/', (req, res) => {
   if (parsed.error) return res.status(400).json({ error: parsed.error });
   const v = parsed.value;
   const info = insertStmt.run(v.url, v.title, v.description, v.category_id, v.tag);
+  req.home?.attach('collab_links',info.lastInsertRowid);
   res.status(201).json(getStmt.get(info.lastInsertRowid));
 });
 

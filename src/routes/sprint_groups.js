@@ -74,6 +74,10 @@ function decorateGroup(g, creatorOverride) {
 router.get('/', (req, res) => {
   const me = selfName();
   const rows = listAllGroups.all();
+  if(req.home) {
+    const groups=req.home.groups(rows.filter(g=>!g.creator).map(g=>decorateGroup(g)));
+    return res.json(groups.map(g=>({...g,creator:me})));
+  }
   res.json(rows.map((g) => decorateGroup(g, g.creator === '' ? me : g.creator)));
 });
 

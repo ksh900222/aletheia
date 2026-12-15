@@ -16,10 +16,10 @@ if (process.argv[2] === 'member') {
   fs.writeFileSync(process.env.TEAM_SETTINGS_JSON, '{}');
   const net = require('../../src/projects/transport');
   const original = net.serve,
-    read = net.read;
+    request = net.request;
   net.addresses = () => ['127.0.0.1'];
-  net.serve = (fn) => {
-    const s = original(fn),
+  net.serve = (...args) => {
+    const s = original(...args),
       listen = s.listen.bind(s);
     s.listen = (port, ip, cb) =>
       listen(0, '127.0.0.1', () => {
@@ -28,10 +28,13 @@ if (process.argv[2] === 'member') {
       });
     return s;
   };
-  const peerPort = +process.argv[4];
-  net.read = (code) => {
+  let peerPort = +process.argv[4];
+  process.on('message', (port) => {
+    peerPort = port;
+  });
+  net.request = (keys, d, body) => {
     assert.ok(peerPort);
-    return read(code, peerPort);
+    return request(keys, d, body, peerPort);
   };
   const app = require('../../src/server');
   const server = app.listen(0, '127.0.0.1', () => process.send(server.address().port));
@@ -49,7 +52,7 @@ if (process.argv[2] === 'member') {
     child.stderr.pipe(process.stderr);
     children.push(child);
     const base = 'http://127.0.0.1:' + (await once(child, 'message'))[0];
-    const p = await browser.newPage({ viewport: { width: 1440, height: 980 } });
+    const p = await (await browser.newContext({ viewport: { width: 1440, height: 980 } })).newPage();
     p.setDefaultTimeout(5500);
     p.on('pageerror', (e) => {
       errors.push(e.message);
@@ -72,6 +75,8 @@ if (process.argv[2] === 'member') {
     await p.fill('#project-editor [name=alias]', name);
     await p.check('#project-editor [name=items][value="1"]');
     await p.click('#project-editor button');
+    await p.waitForSelector('#update-links');
+    await p.click('[data-key=devices]');
     await p.waitForSelector('#issue');
     return { child, p, base };
   }
@@ -79,13 +84,41 @@ if (process.argv[2] === 'member') {
     browser = await chromium.launch();
     const a = await member('설계');
     const opened = once(a.child, 'message');
-    await a.p.fill('#issue [name=label]', '시험 담당');
+    await a.p.fill('#issue [name=name]', '설계');
     await a.p.click('#issue button');
     await a.p.waitForSelector('#grant-code input');
     const b = await member('검증', (await opened)[0]);
     const p = b.p;
-    await p.fill('#join input', await a.p.inputValue('#grant-code input'));
+    const listening = once(b.child, 'message');
+    await p.fill('#join [name=name]', '검증');
+    await p.fill('#join [name=code]', await a.p.inputValue('#grant-code input'));
     await p.click('#join button');
+    a.child.send((await listening)[0]);
+    await a.p.waitForSelector('[data-approve]');
+    await p.waitForSelector('[data-forget]');
+    assert.equal(await a.p.innerText('#device-list b'), await p.innerText('#device-list b'));
+    await a.p.click('[data-approve]');
+    for (const x of [a, b]) {
+      await x.p.waitForFunction(
+        () =>
+          !document.querySelector('[data-approve]') &&
+          document.querySelector('#device-list')?.innerText.includes('연결된 기기 · 1')
+      );
+      await x.p.click('[data-key=projects]');
+      await x.p.waitForSelector('#share');
+      assert.equal(await x.p.locator('[data-stop],#receive').count(), 0);
+    }
+    for (const x of [a, b]) {
+      await x.p.selectOption('#share select', { index: 1 });
+      await x.p.click('#share button');
+      await x.p.waitForSelector('[data-stop]');
+    }
+    for (const x of [a, b]) {
+      await x.p.click('#update-links');
+      await x.p.selectOption('#receive select', { index: 1 });
+      await x.p.click('#receive button');
+      await x.p.waitForSelector('#net-people .ok');
+    }
     await p.waitForSelector('#net-people .ok');
     assert.equal(await p.locator('#net-timeline tbody tr').count(), 2);
     assert.doesNotMatch(await p.innerText('#net-timeline'), /공유하지/);
@@ -115,9 +148,73 @@ if (process.argv[2] === 'member') {
     await p.setViewportSize({ width: 390, height: 810 });
     await p.waitForSelector('#net-people .ok');
     assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth + 1));
+    const home = await a.p.context().newPage();
+    home.setDefaultTimeout(4500);
+    home.on('pageerror', (e) => errors.push(e.message));
+    const create = async (route, data, scoped = false) => {
+      const result = await home.request.post(a.base + '/api/' + route, {
+        data,
+        headers: scoped ? { 'X-Aletheia-Project': '1' } : {},
+      });
+      assert.ok(result.ok(), await result.text());
+      return result.json();
+    };
+    const outside = await create('categories', { name: '다른 카테고리' });
+    for (const [i, title] of ['현재 범위', '다른 범위'].entries()) {
+      await create('collab-links', {
+        title,
+        url: 'https://example.org/' + i,
+        category_id: i ? outside.id : 1,
+      });
+      await create('reports', {
+        body: title,
+        report_date: new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10),
+        category_ids: [1],
+        schedule_ids: [i + 1],
+      });
+    }
+    await create('sprint-groups', {
+      name: '혼합 리뷰',
+      members: [{ report_id: 1 }, { report_id: 2, snapshot_body: '다른 범위' }],
+    });
+    await create('collab-links', { title: '프로젝트 전용', url: 'https://example.org/test' }, true);
+    const cat = await create('categories', { name: '프로젝트 비공개' }, true);
+    await create(
+      'schedules',
+      { title: '홈에서 생성', category_id: cat.id, planned_start: old, planned_end: old },
+      true
+    );
+    await home.goto(a.base);
+    await home.waitForSelector('#home-project');
+    assert.equal(await home.inputValue('#home-project'), '1');
+    await home.click('#all-view-btn');
+    await home.waitForSelector('#schedule-gantt [data-owner]');
+    assert.equal(await home.locator('#schedule-gantt .gantt-bar').count(), 3);
+    assert.doesNotMatch(await home.innerText('#category-list'), /다른 카테고리/);
+    assert.match(await home.innerText('#category-list'), /프로젝트 비공개/);
+    await home.click('#collab-btn');
+    await home.waitForSelector('#collab-rows a');
+    assert.match(await home.innerText('#collab-rows'), /프로젝트 전용/);
+    assert.doesNotMatch(await home.innerText('#collab-rows'), /다른 범위/);
+    await home.click('#all-reports-btn');
+    await home.getByText('현재 범위', { exact: true }).filter({ visible: true }).first().waitFor();
+    assert.doesNotMatch(await home.innerText('#all-reports-content'), /다른 범위/);
+    await home.click('#sprint-review-btn');
+    await home.waitForSelector('.sprint-group-chip');
+    assert.match(await home.innerText('#all-reports-content'), /현재 범위/);
+    assert.doesNotMatch(await home.innerText('#all-reports-content'), /다른 범위/);
+    assert.equal(await home.locator('.sprint-group-chip .delete').count(), 0);
+    await home.selectOption('#home-project', '');
+    await home.waitForFunction(() =>
+      document.querySelector('#category-list')?.innerText.includes('다른 카테고리')
+    );
+    await home.close();
+    await p.click('#update-links');
+    await p.waitForSelector('#net-people .ok');
+    assert.doesNotMatch(await p.innerText('#net-timeline'), /홈에서 생성/);
     await a.p.click('[data-stop]');
     await a.p.waitForFunction(
-      () => document.querySelector('#issue') && !document.querySelector('[data-stop]')
+      () => document.querySelector('#share') && !document.querySelector('[data-stop]')
     );
     await p.click('#update-links');
     await p.waitForSelector('#net-people .warn');
@@ -126,9 +223,20 @@ if (process.argv[2] === 'member') {
     await p.waitForFunction(
       () => document.querySelector('#net-people') && !document.querySelector('[data-disconnect]')
     );
+    await a.p.click('#update-links');
+    await a.p.waitForSelector('#net-people .ok');
+    await a.p.click('[data-key=devices]');
+    await a.p.click('[data-forget]');
+    await a.p.waitForFunction(() =>
+      document.querySelector('#device-list')?.innerText.includes('연결된 기기 · 0')
+    );
+    await p.click('[data-key=devices]');
+    await p.waitForFunction(() =>
+      document.querySelector('#device-list')?.innerText.includes('연결된 기기 · 0')
+    );
     assert.deepEqual(errors, []);
     console.log(
-      'Two desktops passed: sharing scope, member timeline, preview, keep, reopen, consent, owner isolation, dashboard, mobile, stop and disconnect'
+      'Two desktops passed: one approval, bidirectional sharing, home scope, private tasks, reports, sprint, collaboration, timeline, consent, mobile, revocation and disconnect'
     );
   })()
     .catch((e) => {

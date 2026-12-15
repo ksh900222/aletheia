@@ -135,7 +135,7 @@ router.get('/', (req, res) => {
   } else {
     rows = listAllStmt.all();
   }
-  res.json(rows.map(row => withSlack(row, req.isOwner)));
+  res.json((req.home ? rows.filter(req.home.schedule) : rows).map(row => withSlack(row, req.isOwner)));
 });
 
 router.get('/:id', (req, res) => {
@@ -190,6 +190,7 @@ router.post('/', (req, res) => {
       prio
     );
     const newId = info.lastInsertRowid;
+    req.home?.attach('schedules',newId);
     if (performed.dates) setDates.run(...performed.dates, newId);
     return { newId, cascade: scheduler.recomputeFromScheduleChange(newId) };
   })();

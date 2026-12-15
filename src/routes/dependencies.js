@@ -111,7 +111,7 @@ function decorate(row) {
 
 router.get('/', (req, res) => {
   const rows = listStmt.all().map(decorate);
-  res.json(rows);
+  res.json(req.home ? rows.filter(req.home.dependency) : rows);
 });
 
 router.get('/:id', (req, res) => {

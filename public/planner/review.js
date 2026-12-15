@@ -40,7 +40,7 @@ function syncSprintReviewToolbar() {
   const toggleBtn = els.sprintReviewToggleBtn;
   if (els.allReportsTitle) {
     els.allReportsTitle.textContent =
-      state.scope === 'sprint-review' ? '스프린트 리뷰' : '전체 리포트';
+      state.scope === 'sprint-review' ? '스프린트 리뷰' : state.projectId ? state.projectName+' · 리포트' : '전체 리포트';
   }
   if (!toggleBtn) return;
   toggleBtn.classList.toggle('active', state.sprintReview.mode);
@@ -52,7 +52,7 @@ function syncSprintReviewToolbar() {
     const grp = state.activeSprintGroupKey
       ? state.sprintGroups.find((g) => `${g.creator}:${g.id}` === state.activeSprintGroupKey)
       : null;
-    const editable = !!grp && grp.creator === me;
+    const editable = !!grp && !grp.partial && grp.creator === me;
     toggleBtn.classList.toggle('hidden', !editable);
   } else {
     toggleBtn.classList.remove('hidden');
@@ -87,7 +87,7 @@ function renderSprintReviewGroupChips() {
     const key = `${g.creator}:${g.id}`;
     if (key === state.activeSprintGroupKey) chip.classList.add('active');
     chip.dataset.groupKey = key;
-    const isOwn = g.creator === me;
+    const isOwn = !g.partial && g.creator === me;
     // 이름 뒤에 만든 사람을 접미사로 붙여 chip 하나에서 출처 식별 가능.
     // creator 가 비어 있으면 (self.name 미설정 등) suffix 생략.
     const creatorName = g.creator || '';

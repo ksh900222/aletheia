@@ -391,3 +391,6 @@ summary {
     display: none;
   }
 }
+.task-scope { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; border-bottom:1px solid var(--border); }
+.task-scope span { overflow-wrap:anywhere; }
+.task-scope label { border:0; white-space:nowrap; }

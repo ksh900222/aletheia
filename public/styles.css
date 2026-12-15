@@ -2859,3 +2859,8 @@ body.readonly [data-collab-action] { display: none !important; }
 .remote-account :is(#team-manage-btn,#team-toggle-btn,#archive-manage-btn,#freeze-btn,
  #task-request-launcher,#collab-btn,#team-refresh-topbar-btn){display:none!important}
 .personal-planner :is(#team-toggle-btn,#team-manage-btn,#team-status-btn,#team-refresh-topbar-btn){display:none!important}
+
+#home-scope { padding:12px 0; margin:6px 0; border-block:1px solid var(--border); }
+#home-scope label, #home-note { display:block; font-size:12px; color:var(--muted); }
+#home-project { width:100%; margin:6px 0; padding:8px; border:1px solid var(--primary); color:var(--text); background:var(--panel-2); border-radius:7px; }
+body.project-scope #delete-category-btn, body.project-scope #edit-category-btn { display:none; }

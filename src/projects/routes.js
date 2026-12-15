@@ -3,13 +3,17 @@ const net = require('./transport');
 const model = require('./model');
 const router = require('express').Router();
 const { check } = model;
-let server, opening, timer;
+const devices = require('./devices');
+let server,
+  opening,
+  timer,
+  pairingCount = 0;
 const active = new Map();
 function open() {
   if (server?.listening) return Promise.resolve();
   if (opening) return opening;
   opening = new Promise((resolve, reject) => {
-    const s = net.serve(model.publish);
+    const s = net.serve(devices.keys(), devices.allowed, devices.handle);
     s.on('error', () =>
       reject(Error('공유 포트 3177을 열지 못했습니다. 다른 Aletheia 인스턴스를 확인하세요.'))
     );
@@ -24,7 +28,7 @@ function open() {
   return opening;
 }
 function closeUnused() {
-  if (!db.prepare('SELECT 1 FROM project_grants').get() && server) {
+  if (!pairingCount && !devices.needed() && server) {
     server.close();
     server.closeAllConnections();
     server = null;
@@ -36,7 +40,7 @@ function sync(peer) {
       peer.id,
       (async () => {
         try {
-          model.update(peer, await net.read(peer.code));
+          model.update(peer, await devices.read(peer.code, peer.uid));
         } catch (error) {
           model.update(peer, null, error.message);
         }
@@ -45,26 +49,41 @@ function sync(peer) {
   }
   return active.get(peer.id);
 }
-const refresh = (id) =>
-  Promise.all(
-    model
+async function refresh(id) {
+  if (devices.needed() && !server) await open().catch((err) => console.warn(err.message));
+  await Promise.all([
+    ...devices.rows().map(devices.poll),
+    ...model
       .peers()
-      .filter((p) => id === undefined || p.project === id)
-      .map(sync)
-  );
+      .filter((p) => p.code && (id === undefined || p.project === id))
+      .map(sync),
+  ]);
+  closeUnused();
+}
 function start() {
   if (timer) return;
-  if (db.prepare('SELECT 1 FROM project_grants').get()) open().catch((err) => console.warn(err.message));
   refresh().catch(console.error);
-  timer = setInterval(() => refresh().catch(console.error), 30000);
+  let ticks = 0;
+  timer = setInterval(() => {
+    if (++ticks % 10 === 0) refresh().catch(console.error);
+    else {
+      closeUnused();
+      for (const d of devices.rows()) if (d.state === 'waiting') devices.poll(d).catch(console.error);
+    }
+  }, 3000);
   timer.unref();
 }
-router.get('/', (req, res) =>
-  res.json({ projects: model.list(), addresses: net.addresses(), listening: !!server?.listening })
-);
+const network = () => ({
+  ...devices.info(),
+  addresses: net.addresses(),
+  listening: !!server?.listening,
+});
+router.get('/devices', (req, res) => res.json(network()));
+router.get('/', (req, res) => res.json({ projects: model.list(), ...network() }));
 router.get('/summary', (req, res) => {
   const people = model.list().flatMap((p) => p.members);
   res.json({
+    pending: devices.info().devices.filter((d) => d.state === 'incoming').length,
     total: people.length,
     online: people.filter((p) => p.state === 'online').length,
     review: people.flatMap((m) => m.links).filter((e) => e.state === 'review').length,
@@ -86,34 +105,41 @@ const post = (route, fn) =>
     }
   });
 post('save', model.save);
-post('invite', async ({ id, ip, label, rev }) => {
-  check(net.addresses().includes(ip), '사용 가능한 사설망 주소를 선택하세요.');
-  await open();
+async function pairing(work) {
+  pairingCount++;
   try {
-    check(model.project(id).rev === rev, '공유 항목을 다시 확인하세요.');
-    check(model.own(id).rows.length, '먼저 공유할 내 업무를 선택하세요.');
-    const key = model.grant(id, label);
-    const { secret } = model.publish(key);
-    return { code: `AL1:${ip}:${key}:${secret}` };
+    await open();
+    return await work();
   } finally {
+    pairingCount--;
     closeUnused();
   }
-});
-post('stop', ({ id }) => {
-  check(typeof id === 'string');
-  db.prepare('DELETE FROM project_grants WHERE id=?').run(id);
+}
+post('invite', (body) => pairing(() => devices.issue(body)));
+post('join', (body) => pairing(() => devices.join(body)));
+post('cancel', () => {
+  devices.cancel();
   closeUnused();
 });
-post('join', async ({ id, code }) => {
+post('approve', async ({ id }) => {
+  devices.approve(id);
+  await refresh();
+});
+post('forget', async ({ id }) => {
+  const result = await devices.forget(id);
+  closeUnused();
+  return result;
+});
+post('poll', () => refresh());
+post('share', model.share);
+post('stop', ({ id }) => {
+  check(net.validId(id));
+  db.prepare('DELETE FROM device_shares WHERE id=?').run(id);
+});
+post('receive', async ({ id, device, uid }) => {
   model.project(id);
-  net.parse(code);
-  let data;
-  try {
-    data = await net.read(code);
-  } catch {
-    throw Error('코드와 공유 PC의 연결 상태를 확인하세요.');
-  }
-  model.connect(id, code.trim(), data);
+  const data = await devices.read(device, uid);
+  model.connect(id, device, data);
 });
 post('refresh', async ({ id }) => {
   model.project(id);

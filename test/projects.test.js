@@ -44,45 +44,99 @@ db.exec(`INSERT INTO categories(name) VALUES('local');
  UPDATE schedule_tracking SET performed_start='2026-12-02' WHERE schedule_id=1;`);
 const local = () => db.prepare('SELECT planned_start FROM schedules WHERE id=1').get().planned_start;
 
-test('read-only LAN projection excludes personal content, other sources and withdrawn rows', async (t) => {
-  const id = create('기구'),
-    key = model.grant(id, 'partner');
-  const secret = model.publish(key).secret;
-  const code = 'AL1:127.0.0.1:' + key + ':' + secret;
-  const feed = net.serve(model.publish);
+test('one-use device invitation, approval, private projection and independent revocation', async (t) => {
+  const devices = require('../src/projects/devices');
+  t.mock.method(net, 'addresses', () => ['127.0.0.1']);
+  const a = devices.keys(),
+    b = net.identity(path.join(home, 'b.pem')),
+    c = net.identity(path.join(home, 'c.pem'));
+  assert.equal(net.identity(path.join(home, 'b.pem')).pub, b.pub);
+  const id = create('기구');
+  const uid = model.project(id).uid;
+  const invite = () => devices.issue({ name: 'a', ip: '127.0.0.1' }).code;
+  const old = net.parse(invite());
+  const code = invite(),
+    d = net.parse(code);
+  assert.throws(() => net.parse('AL1:127.0.0.1:' + d.id + ':' + d.token));
+  assert.throws(() => net.parse(code.replace('127.0.0.1', 'example.com')));
+  assert.throws(() => a.derive(d.id, a.pub));
+  const feed = net.serve(a, devices.allowed, devices.handle);
   feed.listen(0, '127.0.0.1');
   await once(feed, 'listening');
-  const port = feed.address().port;
   t.after(() => {
     feed.closeAllConnections();
     feed.close();
   });
+  const port = feed.address().port;
+  const send = (key, op, device = d) => net.request(key, device, op, port);
+  const join = { op: 'join', token: d.token, name: 'b' };
+  const read = { op: 'read', uid };
+  await assert.rejects(send(b, { ...join, token: old.token }, old));
+  await assert.rejects(send(c, { ...join, token: net.hex(32) }));
+  assert.deepEqual(await send(b, join), { name: 'a' });
+  await assert.rejects(send(c, join));
+  await assert.rejects(send(b, join));
+  assert.deepEqual(await send(b, { op: 'approved' }), { pending: true });
+  assert.deepEqual(await send(b, read), { pending: true });
+  const share = () => model.share({ id, device: d.id, rev: model.project(id).rev });
+  assert.throws(share);
+  devices.approve(d.id);
+  assert.deepEqual(await send(b, read), { project: null });
+  share();
+  const original = net.request;
+  t.mock.method(net, 'request', async (_keys, device, body) => {
+    assert.equal(body.op, 'probe');
+    return { confirmed: device.ip === '192.168.0.10' };
+  });
+  devices.handle(d.id, b.pub, '192.168.0.11', { op: 'approved' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(devices.rows()[0].ip, '127.0.0.1');
+  devices.handle(d.id, b.pub, '192.168.0.10', { op: 'approved' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(devices.rows()[0].ip, '192.168.0.10');
+  net.request.mock.restore();
+  assert.equal(net.request, original);
+  assert.throws(() => model.save({ id, rev: 0, alias: '나', title: '기구', ids: [] }), /바뀌었습니다/);
+  const other = net.parse(invite());
+  await send(c, { ...join, token: other.token }, other);
+  devices.approve(other.id);
+  assert.deepEqual(await send(c, read, other), { project: null });
+  await assert.rejects(send(c, read));
+  assert.deepEqual((await send(b, { op: 'list' })).offers, [{ source: uid, title: '기구' }]);
   model.connect(id, 'sample', remote);
-  const view = await net.read(code, port);
+  const view = (await send(b, read)).project;
   assert.deepEqual(
     view.rows.map((r) => r.title),
     ['공개 검증']
   );
-  assert.equal(view.rows[0].description, undefined);
-  assert.equal(view.rows[0].performed_start, undefined);
-  assert.doesNotMatch(JSON.stringify(view), /private|외부 설계|비공개|baseline/);
-  const url = 'http://127.0.0.1:' + port + '/project/' + key + '/' + net.hex(16);
-  assert.equal((await fetch(url, { method: 'POST' })).status, 404);
-  assert.equal((await fetch('http://127.0.0.1:' + port + '/api/schedules')).status, 404);
-  assert.doesNotMatch(await (await fetch(url)).text(), /공개 검증/);
-  await assert.rejects(net.read(code.replace(secret, net.hex(32)), port));
-  assert.throws(() => net.parse(code.replace('127.0.0.1', 'example.com')));
-  assert.throws(() => model.connect(id, code, view), /내 프로젝트/);
-  assert.throws(
-    () => model.save({ id, rev: -1, alias: '본인', title: '기구', ids: [] }),
-    /바뀌었습니다/
-  );
-  model.save({ id, rev: model.project(id).rev, alias: '본인', title: '기구', ids: [] });
-  assert.deepEqual((await net.read(code, port)).rows, []);
-  db.prepare('DELETE FROM project_grants WHERE id=?').run(key);
-  await assert.rejects(net.read(code, port), /withdrawn/);
+  assert.doesNotMatch(JSON.stringify(view), /private|외부 설계|비공개|baseline|performed_start/);
+  assert.throws(() => model.connect(id, d.id, view), /내 프로젝트/);
+  const base = 'http://127.0.0.1:' + port;
+  assert.equal((await fetch(base + '/api/schedules')).status, 404);
+  assert.equal((await fetch(base + '/project/' + d.id + '/' + net.hex(16))).status, 404);
+  model.save({ id, rev: model.project(id).rev, title: '기구', alias: '본인', ids: [], privateIds: [1] });
+  assert.deepEqual((await send(b, read)).project.rows, []);
+  await send(b, { op: 'forget' });
+  await assert.rejects(send(b, read));
+  assert.equal(model.offers(d.id).length, 0);
+  await send(c, { op: 'forget' }, other);
+  assert.equal(devices.needed(), false);
 });
-
+test('unclaimed invitations and pending requests expire', (t) => {
+  const devices = require('../src/projects/devices');
+  t.mock.method(net, 'addresses', () => ['127.0.0.1']);
+  const code = net.parse(devices.issue({ name: 'a', ip: '127.0.0.1' }).code);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 600001);
+  assert.equal(devices.needed(), false);
+  assert.equal(devices.allowed(code.id, code.public_key), false);
+  const second = net.parse(devices.issue({ name: 'a', ip: '127.0.0.1' }).code);
+  const b = net.identity(path.join(home, 'b.pem'));
+  devices.handle(second.id, b.pub, '127.0.0.1', { op: 'join', name: 'b', token: second.token });
+  db.prepare('UPDATE devices SET expires=? WHERE id=?').run(now, second.id);
+  assert.throws(() => devices.approve(second.id));
+  assert.equal(devices.needed(), false);
+});
 test('a foreign schedule can only propose changes; keep, preview, offline and stale decisions cannot move local work', () => {
   const id = create('제어'),
     peer = model.connect(id, 'second', remote);

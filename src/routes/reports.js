@@ -129,7 +129,13 @@ router.get('/', (req, res) => {
   sql += ` ORDER BY r.report_date DESC, r.id DESC`;
 
   const rows = db.prepare(sql).all(...params);
-  res.json(rows.map(decorate));
+  const result=(req.home ? rows.filter(req.home.report) : rows).map(decorate);
+  if(req.home) for(const r of result) {
+    r.schedules=r.schedules.filter(req.home.schedule);
+    r.outsideCategories=r.categories.filter(c=>!req.home.category(c)).map(c=>c.id);
+    r.categories=r.categories.filter(req.home.category);
+  }
+  res.json(result);
 });
 
 router.get('/:id', (req, res) => {
@@ -170,6 +176,7 @@ router.post('/', (req, res) => {
   const id = db.transaction(() => {
     const info = insertReport.run(report_date, body, excludeFlag);
     const newId = info.lastInsertRowid;
+    req.home?.attach('reports',newId);
     for (const cid of cv.ok) insertReportCategory.run(newId, cid);
     for (const sid of sv.ok) insertReportSchedule.run(newId, sid);
     return newId;

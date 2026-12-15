@@ -152,6 +152,8 @@ async function api(method, url, body) {
     throw err;
   }
   const opts = { method, headers: {} };
+  if(state.projectId && /^\/api\/(categories|schedules|dependencies|reports|collab-links|sprint-groups)(?:\?|$)/.test(url))
+    opts.headers['X-Aletheia-Project']=String(state.projectId);
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -204,7 +206,7 @@ function applyReadOnlyMode(ip, opts) {
 // Boot-time IP check. The server is the source of truth; we just mirror its
 // answer into the UI so write affordances can be hidden up front. Any error
 // here is non-fatal — the server will still enforce 403 on actual writes.
-(async () => {
+const plannerAuth = (async () => {
   try {
     const me = await fetch('/api/auth/me').then((r) => r.json());
     if (me.desktop) {
@@ -235,14 +237,17 @@ function applyReadOnlyMode(ip, opts) {
     state.isOwner = !!me.isOwner;
     if (!me.legacyTeam) document.body.classList.add('personal-planner');
     const projectLink = document.querySelector('#projects-link');
+    const deviceLink = document.querySelector('#devices-link');
+    deviceLink.classList.toggle('hidden',!state.isOwner);
     projectLink.classList.toggle('hidden',!state.isOwner);
     if (state.isOwner) {
       const syncBadge=async()=>{
         if(document.hidden)return;
         try{
           const info=await api('GET','/api/work/projects/summary');
-          projectLink.textContent=info.total?'프로젝트 연결 · '+info.online+'/'+info.total+'명'+(info.review?' · 검토 '+info.review:''):'프로젝트 연결 ↗';
-        }catch{projectLink.textContent='프로젝트 연결 · 확인 필요';}
+          deviceLink.textContent=info.pending?'연결 관리 · 요청 '+info.pending:'연결 관리 ↗';
+          projectLink.textContent=info.review?'프로젝트 · 검토 '+info.review:'프로젝트 ↗';
+        }catch{projectLink.textContent='프로젝트 · 확인 필요';}
       };
       syncBadge();
       setInterval(syncBadge,15000);
@@ -264,7 +269,7 @@ function renderCategories() {
   if (els.sprintReviewBtn) {
     els.sprintReviewBtn.classList.toggle('active', state.scope === 'sprint-review');
   }
-  if (state.categories.length === 0) {
+  if (state.categories.length === 0 && !state.projectId) {
     const li = document.createElement('li');
     li.className = 'muted';
     li.textContent = '아직 카테고리가 없습니다';
@@ -357,8 +362,10 @@ function renderCategoryView() {
     els.emptyState.classList.add('hidden');
     els.categoryView.classList.remove('hidden');
     document.body.classList.add('scope-all');
-    els.catTitle.textContent = '전체 간트';
-    els.catDesc.textContent = `모든 카테고리의 스케줄 (${state.allSchedules.length}건)`;
+    els.catTitle.textContent = state.projectId ? state.projectName+' · 간트' : '전체 간트';
+    els.catDesc.textContent = state.projectId ?
+      `내 업무 ${state.allSchedules.length}건 · 팀원 공유 업무 ${state.team.merged.schedules.length}건` :
+      `모든 카테고리의 스케줄 (${state.allSchedules.length}건)`;
     els.scheduleSectionTitle.textContent = '전체 스케줄';
     renderSchedules();
     return;
@@ -379,7 +386,7 @@ function renderCategoryView() {
   // 「전체 간트/리포트에서 숨기기」 토글은 팀 모드 (혹은 보관된 팀원) 가 있을
   // 때만 의미가 있으므로 단독 사용 시엔 토글 자체를 숨긴다.
   if (els.catHideToggleWrap) {
-    els.catHideToggleWrap.classList.toggle('hidden', !teamOn());
+    els.catHideToggleWrap.classList.toggle('hidden', !!state.projectId || !teamOn());
   }
   els.scheduleSectionTitle.textContent = '스케줄';
   renderSchedules();
