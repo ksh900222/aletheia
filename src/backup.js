@@ -24,6 +24,7 @@ async function runBackup(reason = 'periodic') {
   ensureBackupDir();
   const dest = path.join(BACKUP_DIR, `planner-${timestamp()}-${reason}.db`);
   try {
+    require('./work/vault')().integrity(db);
     await db.backup(dest);
     console.log(`[backup] ${reason} 백업 완료 → ${path.basename(dest)}`);
     pruneOld();
@@ -54,6 +55,8 @@ function pruneOld() {
 
 function start() {
   if (timer) return;
+  try { require('./work/vault')().integrity(db); }
+  catch (err) { console.error('[backup] 시작 시 무결성 점검 실패',err.message); return; }
   ensureBackupDir();
   pruneOld();
   // 부팅 시 1회 보관 정책만 적용 (즉시 백업은 안 함 — 운영자 의도 부담 회피).
