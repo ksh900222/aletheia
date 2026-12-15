@@ -1,0 +1,28 @@
+import {$,state,api,listen,msg,view,today} from './base.js';
+import {dashboard} from './dashboard.js';
+const pages = { dashboard:['프로젝트 분석', dashboard] };
+let epoch=0;
+export async function reload(){
+  const id=++epoch;
+  const key=Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'dashboard';
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.key===key));
+  $('h1').textContent=pages[key][0];
+  $('#clock').textContent=today+' · 한국 시간';
+  view.innerHTML='불러오는 중…';
+  msg('');
+  try {
+    const [user,rows,cats,edges,team,extra,holidays]=await Promise.all(['auth/me','schedules','categories','dependencies','team/merged','work/data','holidays'].map(p=>api(p)));
+    if(id!==epoch)return;
+    const all=rows.map(r=>({...r,...extra.info[r.id],person:extra.info[r.id]?.person||'나'}));
+    Object.assign(state,{user,rows:all,cats,edges,team,extra,holidays:holidays.dates||[],reload});
+    await pages[key][1]();
+  }catch(err){if(id===epoch)view.textContent=err.message;}
+}
+for(const [key,[name]] of Object.entries(pages)){
+  const btn=document.createElement('button');
+  btn.textContent=name;btn.dataset.key=key;btn.onclick=()=>{location.hash=key;};$('#nav').append(btn);
+}
+listen('#reload','click',reload);
+window.addEventListener('hashchange',reload);
+window.addEventListener('unhandledrejection',e=>msg(e.reason.message));
+reload();

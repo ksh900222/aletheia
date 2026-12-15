@@ -644,6 +644,10 @@ db.transaction(() => {
     }
   }
 })();
+db.exec(`CREATE TABLE IF NOT EXISTS work_info (
+  schedule_id INTEGER PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
+  person TEXT NOT NULL, hours REAL NOT NULL, target TEXT, milestone INTEGER NOT NULL DEFAULT 0
+);`);
 require('./scheduleTracking').install(db);
 module.exports = db;
 module.exports.DB_PATH = DB_PATH;

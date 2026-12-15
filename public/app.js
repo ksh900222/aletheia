@@ -208,6 +208,7 @@ function applyReadOnlyMode(ip, opts) {
   try {
     const me = await fetch('/api/auth/me').then((r) => r.json());
     state.isOwner = !!me.isOwner;
+    document.querySelector('#work-link').classList.toggle('hidden',!state.isOwner);
     state.clientIp = me.ip || null;
     state.commenterName = me.commenterName || '';
     if (!me.canWrite) applyReadOnlyMode(me.ip, { canComment: !!me.canComment });
@@ -5736,6 +5737,13 @@ function queueSaveLastView() {
 
 // ---------- Init ----------
 refreshAll().then(() => {
+  const linked = findScheduleById(Number(new URLSearchParams(location.search).get('schedule')));
+  if (linked) {
+    selectCategory(linked.category_id);
+    openScheduleModal(linked,{readOnly:!state.canWrite});
+    history.replaceState(null,'',location.pathname);
+    return;
+  }
   const saved = readLastView();
   if (saved) {
     if (saved.scope === 'category' && saved.categoryId) {

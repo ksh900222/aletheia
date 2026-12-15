@@ -204,6 +204,7 @@ app.get('/api/admin/freeze-status', (req, res) => {
   res.json({ frozen: teamSettings.isFrozen(), frozenAt: teamSettings.get().frozenAt });
 });
 
+app.use('/api/work', require('./work/routes'));
 app.use('/api/categories', categoriesRouter);
 app.use('/api/schedules', schedulesRouter);
 app.use('/api/dependencies', dependenciesRouter);
