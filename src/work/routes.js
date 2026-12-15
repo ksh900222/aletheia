@@ -17,4 +17,5 @@ router.get('/excel',require('./excel'));
 router.use('/admin',require('./admin'));
 router.use('/planning',require('./planning'));
 router.use('/knowledge',require('./knowledge').router);
+router.use('/assistant',require('./assistant').router);
 module.exports=router;

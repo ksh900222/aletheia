@@ -39,3 +39,22 @@ test('time travel survives deletion, template keeps relative dates and internal 
  assert.equal(at(db,'2026-01-02').schedules.length,2);
  assert.equal(at(db,'9999').schedules.length,3);
 });
+const {extract,generate,validate}=require('../src/work/assistant');
+test('meeting tasks use explicit dates, Korean weekdays and inclusive duration',()=>{
+ const now='2026-12-15';
+ const tasks=extract('회의 진행\nTODO: 다음 주 월요일부터 3일간 설계 검토\n- [ ] 내일 발표',true,now);
+ assert.deepEqual(tasks.map(t=>[t.title,t.start,t.end]),[['설계 검토','2026-12-21','2026-12-23'],['발표','2026-12-16','2026-12-16']]);
+ assert.throws(()=>extract('2027-02-29 시험',false,now));
+ assert.throws(()=>validate([{title:'x',start:'2026-12-15',end:'2026-12-01'}]));
+});
+test('Ollama requests stay on loopback and only use model output as text',async t=>{
+ const prev=process.env.ALETHEIA_OLLAMA_MODEL;
+ t.after(()=>{if(prev===undefined)delete process.env.ALETHEIA_OLLAMA_MODEL;else process.env.ALETHEIA_OLLAMA_MODEL=prev;});
+ process.env.ALETHEIA_OLLAMA_MODEL='demo';
+ t.mock.method(global,'fetch',async(url,options)=>{
+   assert.equal(url,'http://127.0.0.1:11434/api/chat');
+   assert.equal(JSON.parse(options.body).stream,false);
+   return Response.json({message:{content:'요약'}});
+ });
+ assert.equal(await generate('질문','자료'),'요약');
+});
