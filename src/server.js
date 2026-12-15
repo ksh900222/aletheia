@@ -66,22 +66,13 @@ app.use((req, res, next) => {
 //   READ_ALLOWLIST     — 다운로드 (/uploads) + read 만. 코멘트도 불가.
 //
 // 등록된 team peer 의 host 도 자동으로 read+download 권한 (canRead) 부여.
-// API GET 은 별도 가드 없이 LAN 누구나. /uploads 는 canRead 로 가드하며
-// 10.115.* 는 다운로드까지 허용한다.
-const WRITE_ALLOWLIST = new Set([
-  // 추가 IP 가 필요하면 여기에 적고 재시작.
-  '10.115.41.59',   // Thor (SH K)
-  '10.115.33.155',  // 관리 권한 복구 요청
-]);
-const COMMENT_ALLOWLIST = new Set([
-    // '10.115.33.155' 은 WRITE_ALLOWLIST 로 승격 (canWrite ⊃ canComment)
-    '10.115.34.204',
-    '10.115.35.86',
-  // 코멘트 + 다운로드만 허용할 IP. 예: 외부 협력자 PC.
-]);
-const READ_ALLOWLIST = new Set([
-  // 읽기 + 다운로드만 허용할 IP (코멘트도 불가).
-]);
+// Read access to uploads is limited to trusted addresses and registered peers.
+function addresses(name) {
+  return new Set((process.env[name] || '').split(',').map(ip => ip.trim()).filter(Boolean));
+}
+const WRITE_ALLOWLIST = addresses('WRITE_ALLOWLIST');
+const COMMENT_ALLOWLIST = addresses('COMMENT_ALLOWLIST');
+const READ_ALLOWLIST = addresses('READ_ALLOWLIST');
 
 function clientIp(req) {
   // No proxy is configured, so trust the direct peer address. Strip the
@@ -89,10 +80,6 @@ function clientIp(req) {
   let ip = (req.socket && req.socket.remoteAddress) || '';
   if (ip.startsWith('::ffff:')) ip = ip.slice(7);
   return ip;
-}
-
-function isOfficeLan(ip) {
-  return String(ip || '').startsWith('10.115.');
 }
 
 function canWrite(req) {
@@ -122,6 +109,7 @@ function commentAuthor(req) {
 // canWrite/canComment 를 자기들 모듈에서 다시 계산할 필요 없이 req 만 보면 됨.
 app.use((req, res, next) => {
   req.clientIp = clientIp(req);
+  req.isOwner = peerWatcher.getLocalIPs().has(req.clientIp);
   req.canWrite = canWrite(req);
   req.canComment = canComment(req);
   req.commentAuthor = commentAuthor(req);
@@ -129,12 +117,11 @@ app.use((req, res, next) => {
 });
 
 // 첨부 다운로드 권한: canWrite 또는 COMMENT_ALLOWLIST 또는 READ_ALLOWLIST
-// 또는 10.115.* 또는 등록된 team peer. 그 외 LAN 은 차단.
+// 등록된 team peer 도 다운로드 가능.
 function canRead(req) {
   if (canComment(req)) return true;
   const ip = clientIp(req);
   if (READ_ALLOWLIST.has(ip)) return true;
-  if (isOfficeLan(ip)) return true;
   return peerWatcher.getPeers().some((p) => p.host === ip);
 }
 
@@ -153,9 +140,7 @@ app.get('/api/auth/me', (req, res) => {
 
 // 본인 DB 변경 감지용 fingerprint endpoint. 프론트엔드가 탭 복귀·폴링 시
 // 이 값과 lastSeenVersion 을 비교해 다를 때만 본인 데이터를 다시 fetch.
-// exporter.computeVersion() 은 categories/schedules/dependencies/reports/
-// report_comments/sprint_groups 의 COUNT + MAX(updated_at) 조합이라
-// row 추가·수정·삭제를 모두 잡는다 (~100 바이트 응답).
+// 공유 테이블 변경 시 같은 트랜잭션에서 revision 이 증가한다.
 // 공동작업 링크는 팀원에게 공유되지 않으므로 peer 용 /api/team/version 이 아닌
 // 이 본인 탭 전용 fingerprint 에만 덧붙인다.
 app.get('/api/version', (req, res) => {
@@ -267,6 +252,9 @@ app.use('/uploads', (req, res, next) => {
 app.use(express.static(path.resolve(__dirname, '..', 'public')));
 
 app.use((err, req, res, next) => {
+  if (err.message === 'schedule_constraints_unstable') {
+    return res.status(409).json({ error: err.message });
+  }
   console.error(err);
   res.status(500).json({ error: 'internal_error' });
 });

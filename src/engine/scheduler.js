@@ -126,28 +126,6 @@ function strongPredecessorsOf(type, id) {
     )
     .all(type, id);
 }
-function strongSuccessorsOf(type, id) {
-  return db
-    .prepare(
-      `SELECT succ_type, succ_id, on_delay
-         FROM dependencies
-        WHERE link_type = 'strong' AND pred_type = ? AND pred_id = ?`
-    )
-    .all(type, id);
-}
-
-// Required minimum start for an entity given its strong predecessors.
-// SS semantics: succ.start ≥ MAX(pred.start) over all strong preds.
-function requiredMinStart(type, id) {
-  const preds = strongPredecessorsOf(type, id);
-  let bestStart = null;
-  for (const p of preds) {
-    const ps = entityStart(p.pred_type, p.pred_id);
-    if (ps && (!bestStart || ps > bestStart)) bestStart = ps;
-  }
-  return bestStart;
-}
-
 // Shift a single schedule by N days (preserve duration).
 function shiftScheduleBy(scheduleId, deltaDays) {
   const s = getSchedule(scheduleId);
@@ -208,72 +186,51 @@ function backwardPass(initial, result) {
           const ps = getSchedule(p.pred_id);
           if (ps) queue.push({ type: 'category', id: ps.category_id });
         }
-      } else {
-        result.conflicts.push({
-          type: node.type,
-          id: node.id,
-          label: entityLabel(node.type, node.id),
-          current_start: current,
-          required_min_start: current,
-          predecessor_label: entityLabel(p.pred_type, p.pred_id),
-        });
       }
     }
   }
 }
 
-// Forward BFS pass: from initial nodes, walk OUT and push binding succs later
-// so succ.start == MAX(pred.start) (SS). Each pushed succ is enqueued.
-function forwardPass(initial, result) {
-  const visited = new Set();
-  const queue = [...initial];
-  while (queue.length) {
-    const node = queue.shift();
-    const key = `${node.type}:${node.id}`;
-    if (visited.has(key)) continue;
-    visited.add(key);
-
-    const successors = strongSuccessorsOf(node.type, node.id);
-    for (const s of successors) {
-      const succType = s.succ_type;
-      const succId = s.succ_id;
-      const required = requiredMinStart(succType, succId);
-      if (!required) continue;
-      const current = entityStart(succType, succId);
-      if (!current) continue;
-      if (required <= current) continue;
-
-      const delta = diffDays(current, required);
-      if (s.on_delay === 'auto_shift') {
-        const ids = expandToScheduleIds(succType, succId);
-        for (const sid of ids) shiftScheduleBy(sid, delta);
-        const newStart = entityStart(succType, succId);
-        const newEnd = entityEnd(succType, succId);
-        result.shifted.push({
-          type: succType,
-          id: succId,
-          label: entityLabel(succType, succId),
-          delta_days: delta,
-          new_start: newStart,
-          new_end: newEnd,
-        });
-        queue.push({ type: succType, id: succId });
-        if (succType === 'schedule') {
-          const sc = getSchedule(succId);
-          if (sc) queue.push({ type: 'category', id: sc.category_id });
-        }
-      } else {
-        result.conflicts.push({
-          type: succType,
-          id: succId,
-          label: entityLabel(succType, succId),
-          current_start: current,
-          required_min_start: required,
-          predecessor_label: entityLabel(node.type, node.id),
-        });
-      }
+// A category shift also changes its members' outgoing constraints. Revisit
+// every affected edge until stable, including branches not reached from the
+// edited node. A warning never moves a schedule, even with mixed predecessors.
+function settle(ids, result) {
+  const scope = new Set(ids);
+  const edges = db.prepare(`SELECT * FROM dependencies
+    WHERE link_type='strong' ORDER BY id`).all().filter(e =>
+      expandToScheduleIds(e.pred_type, e.pred_id).some(id => scope.has(id)));
+  const violation = e => {
+    const required = entityStart(e.pred_type, e.pred_id);
+    const current = entityStart(e.succ_type, e.succ_id);
+    return current && required && current < required ? { current, required } : null;
+  };
+  // Overlapping category and schedule edges can imply impossible constraints.
+  // Abort the transaction instead of committing a partially shifted result.
+  for (let pass = 0; ; pass++) {
+    let changed = false;
+    for (const e of edges) {
+      if (e.on_delay !== 'auto_shift') continue;
+      const v = violation(e);
+      if (!v) continue;
+      if (pass >= ids.length + edges.length) throw new Error('schedule_constraints_unstable');
+      const { succ_type: type, succ_id: id } = e;
+      const delta = diffDays(v.current, v.required);
+      for (const sid of expandToScheduleIds(type, id)) shiftScheduleBy(sid, delta);
+      result.shifted.push({ type, id, label: entityLabel(type, id), delta_days: delta,
+        new_start: entityStart(type, id), new_end: entityEnd(type, id) });
+      changed = true;
     }
+    if (!changed) break;
   }
+  for (const e of edges) {
+    const v = violation(e);
+    if (!v) continue;
+    const { succ_type: type, succ_id: id } = e;
+    result.conflicts.push({ type, id, label: entityLabel(type, id),
+      current_start: v.current, required_min_start: v.required,
+      predecessor_label: entityLabel(e.pred_type, e.pred_id) });
+  }
+  return result;
 }
 
 // Walk the strong-edge graph (both directions) from a starting schedule and
@@ -290,7 +247,7 @@ function collectStrongComponentSchedules(startScheduleId) {
     // Out-edges where this schedule is pred (directly or via its category).
     const outEdges = db
       .prepare(
-        `SELECT succ_type, succ_id FROM dependencies
+        `SELECT pred_type, succ_type, succ_id FROM dependencies
           WHERE link_type = 'strong'
             AND ((pred_type = 'schedule' AND pred_id = ?)
               OR (pred_type = 'category' AND pred_id = ?))`
@@ -299,13 +256,16 @@ function collectStrongComponentSchedules(startScheduleId) {
     // In-edges where this schedule is succ.
     const inEdges = db
       .prepare(
-        `SELECT pred_type, pred_id FROM dependencies
+        `SELECT succ_type, pred_type, pred_id FROM dependencies
           WHERE link_type = 'strong'
             AND ((succ_type = 'schedule' AND succ_id = ?)
               OR (succ_type = 'category' AND succ_id = ?))`
       )
       .all(sid, s.category_id);
-    const neighbors = [];
+    // A category endpoint covers siblings even when the other endpoint is empty.
+    const neighbors = outEdges.some(e => e.pred_type === 'category') ||
+      inEdges.some(e => e.succ_type === 'category')
+      ? expandToScheduleIds('category', s.category_id) : [];
     for (const e of outEdges) {
       for (const n of expandToScheduleIds(e.succ_type, e.succ_id)) {
         neighbors.push(n);
@@ -326,42 +286,20 @@ function collectStrongComponentSchedules(startScheduleId) {
   return [...visited];
 }
 
-// Recompute cascade triggered by a single schedule change.
-//
-// Strategy (solution Z):
-//   1) Snap actual = planned for every schedule in the strong-connected
-//      component of the changed schedule. This wipes any stale cascade state
-//      from prior moves so legitimate "moved-back" cases stop showing orange.
-//   2) Run backward + forward passes rooted at the changed entity to
-//      re-derive cascade for the current planned positions.
-//
-// Schedules outside this component are untouched.
-function recomputeFromScheduleChange(changedScheduleId) {
-  const result = { shifted: [], conflicts: [] };
-  const sched = getSchedule(changedScheduleId);
-  if (!sched) return result;
-
-  db.transaction(() => {
-    const componentIds = collectStrongComponentSchedules(changedScheduleId);
-    if (componentIds.length) {
-      const placeholders = componentIds.map(() => '?').join(',');
-      db.prepare(
-        `UPDATE schedules
-            SET actual_start = planned_start,
-                actual_end   = planned_end,
-                updated_at   = datetime('now')
-          WHERE id IN (${placeholders})`
-      ).run(...componentIds);
-    }
+// Preserve the edited schedule as an anchor before validating its whole component.
+function recomputeFromScheduleChange(id) {
+  return db.transaction(() => {
+    const result = { shifted: [], conflicts: [] };
+    const sched = getSchedule(id);
+    if (!sched) return result;
+    const ids = collectStrongComponentSchedules(id);
+    db.prepare(`UPDATE schedules SET actual_start = planned_start,
+      actual_end = planned_end, updated_at = datetime('now')
+      WHERE id IN (${ids.map(() => '?').join(',')})`).run(...ids);
+    backwardPass([{ type: 'schedule', id },
+      { type: 'category', id: sched.category_id }], result);
+    return settle(ids, result);
   })();
-
-  const initial = [
-    { type: 'schedule', id: changedScheduleId },
-    { type: 'category', id: sched.category_id },
-  ];
-  backwardPass(initial, result);
-  forwardPass(initial, result);
-  return result;
 }
 
 // Slack for a given schedule via weak edges (schedule ↔ schedule only for now).
@@ -394,11 +332,9 @@ function slackDaysFor(scheduleId) {
 // fully pull). This avoids the order-dependency where a forward push would
 // pre-empt a later backward pull.
 function recomputeAll() {
-  const shiftedMap = new Map();    // key = `${type}:${id}` → last shift entry
-  const conflictMap = new Map();   // key = `${type}:${id}|${predLabel}` → conflict entry
   const result = { shifted: [], conflicts: [] };
 
-  db.transaction(() => {
+  return db.transaction(() => {
     db.prepare(
       `UPDATE schedules
           SET actual_start = planned_start,
@@ -424,29 +360,8 @@ function recomputeAll() {
       );
     }
 
-    // Pass 2: all forward (resolve any remaining violations by pushing succs).
-    for (const id of ids) {
-      const sched = getSchedule(id);
-      if (!sched) continue;
-      forwardPass(
-        [
-          { type: 'schedule', id },
-          { type: 'category', id: sched.category_id },
-        ],
-        result
-      );
-    }
+    return settle(ids, result);
   })();
-
-  // Dedupe: keep the most recent shift entry per entity, dedupe conflicts by node+pred.
-  for (const sh of result.shifted) shiftedMap.set(`${sh.type}:${sh.id}`, sh);
-  for (const cf of result.conflicts)
-    conflictMap.set(`${cf.type}:${cf.id}|${cf.predecessor_label}`, cf);
-
-  return {
-    shifted: Array.from(shiftedMap.values()),
-    conflicts: Array.from(conflictMap.values()),
-  };
 }
 
 module.exports = {

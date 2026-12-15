@@ -4,7 +4,7 @@ const scheduler = require('../engine/scheduler');
 
 const router = express.Router();
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const isIsoDate = require('../isoDate');
 const STATUSES = new Set([
   'not_started',
   'in_progress',
@@ -53,8 +53,8 @@ const deleteDepsBySchedule = db.prepare(
 );
 
 function validateDates(start, end) {
-  if (!ISO_DATE.test(start)) return 'planned_start_invalid';
-  if (!ISO_DATE.test(end)) return 'planned_end_invalid';
+  if (!isIsoDate(start)) return 'planned_start_invalid';
+  if (!isIsoDate(end)) return 'planned_end_invalid';
   if (start > end) return 'end_before_start';
   return null;
 }
@@ -122,7 +122,7 @@ router.post('/', (req, res) => {
   }
   if (status === 'done') prio = null; // done 은 우선순위를 가질 수 없음
 
-  const newId = db.transaction(() => {
+  const { newId, cascade } = db.transaction(() => {
     if (prio !== null) clearPriorityStmt.run(prio, -1);
     const info = insertStmt.run(
       cid,
@@ -135,10 +135,9 @@ router.post('/', (req, res) => {
       status,
       prio
     );
-    return info.lastInsertRowid;
+    const newId = info.lastInsertRowid;
+    return { newId, cascade: scheduler.recomputeFromScheduleChange(newId) };
   })();
-
-  const cascade = scheduler.recomputeFromScheduleChange(newId);
   res.status(201).json({
     schedule: withSlack(getStmt.get(newId)),
     cascade,
@@ -189,7 +188,7 @@ router.put('/:id', (req, res) => {
   }
   if (newStatus === 'done') newPriority = null; // done 이 되면 우선순위 해제
 
-  db.transaction(() => {
+  const cascade = db.transaction(() => {
     if (newPriority !== null) clearPriorityStmt.run(newPriority, id);
     updateStmt.run(
       cid,
@@ -203,9 +202,17 @@ router.put('/:id', (req, res) => {
       newPriority,
       id
     );
+    if (!plannedChanged && cid === existing.category_id &&
+        newActualStart === existing.actual_start && newActualEnd === existing.actual_end) {
+      return { shifted: [], conflicts: [] };
+    }
+    if (cid !== existing.category_id) {
+      for (const neighbor of strongNeighborScheduleIds(existing)) {
+        scheduler.recomputeFromScheduleChange(neighbor);
+      }
+    }
+    return scheduler.recomputeFromScheduleChange(id);
   })();
-
-  const cascade = scheduler.recomputeFromScheduleChange(id);
   res.json({
     schedule: withSlack(getStmt.get(id)),
     cascade,

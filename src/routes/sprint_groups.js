@@ -50,9 +50,14 @@ function selfName() {
 // Query members using the row's actual stored creator (always '' for own
 // rows, peer name for replicated rows); only the returned creator is
 // optionally substituted so the frontend sees a uniform owner label.
+const privateReport = db.prepare('SELECT 1 FROM reports WHERE id=? AND exclude_from_team=1');
 function decorateGroup(g, creatorOverride) {
   const storedCreator = g.creator !== undefined ? g.creator : '';
-  const members = listMembersFor.all(storedCreator, g.id);
+  const me = selfName();
+  const members = listMembersFor.all(storedCreator, g.id).filter(m => {
+    const owner = m.report_owner || storedCreator;
+    return (owner && owner !== me) || !privateReport.get(m.report_id);
+  });
   return {
     creator: creatorOverride !== undefined ? creatorOverride : storedCreator,
     id: g.id,
@@ -99,6 +104,9 @@ router.post('/', (req, res) => {
     const rid = Number(m && m.report_id);
     if (!Number.isInteger(rid)) {
       return res.status(400).json({ error: 'member_invalid', detail: m });
+    }
+    if ((!m.owner || m.owner === selfName()) && privateReport.get(rid)) {
+      return res.status(400).json({ error: 'private_report' });
     }
     norm.push({
       report_id: rid,

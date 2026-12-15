@@ -3,7 +3,7 @@ const db = require('../db');
 
 const router = express.Router();
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const isIsoDate = require('../isoDate');
 
 const insertReport = db.prepare(
   `INSERT INTO reports (report_date, body, exclude_from_team) VALUES (?, ?, ?)`
@@ -96,7 +96,7 @@ function normalizeIdArray(arr, existsStmt, arrayErr, itemErr) {
 // GET /api/reports?category_id=N&schedule_id=N&date=YYYY-MM-DD
 router.get('/', (req, res) => {
   const { category_id, schedule_id, date } = req.query;
-  const where = [];
+  const where = req.isOwner ? [] : ['r.exclude_from_team = 0'];
   const params = [];
 
   let sql = `SELECT DISTINCT r.* FROM reports r`;
@@ -119,7 +119,7 @@ router.get('/', (req, res) => {
     params.push(sid);
   }
   if (date !== undefined) {
-    if (!ISO_DATE.test(date)) {
+    if (!isIsoDate(date)) {
       return res.status(400).json({ error: 'invalid_date' });
     }
     where.push(`r.report_date = ?`);
@@ -134,8 +134,16 @@ router.get('/', (req, res) => {
 
 router.get('/:id', (req, res) => {
   const r = getReport.get(Number(req.params.id));
-  if (!r) return res.status(404).json({ error: 'not_found' });
+  if (!r || (!req.isOwner && r.exclude_from_team)) return res.status(404).json({ error: 'not_found' });
   res.json(decorate(r));
+});
+
+// A remote editor must not recover hidden content through a mutation response.
+router.use('/:id', (req, res, next) => {
+  if (!req.isOwner && getReport.get(Number(req.params.id))?.exclude_from_team) {
+    return res.status(404).json({ error: 'not_found' });
+  }
+  next();
 });
 
 router.post('/', (req, res) => {
@@ -146,7 +154,7 @@ router.post('/', (req, res) => {
     schedule_ids = [],
     exclude_from_team = 0,
   } = req.body || {};
-  if (!ISO_DATE.test(report_date)) {
+  if (!isIsoDate(report_date)) {
     return res.status(400).json({ error: 'invalid_date' });
   }
   const bodyErr = validateBody(body);
@@ -184,7 +192,7 @@ router.put('/:id', (req, res) => {
   const excludeBecameOn =
     newExclude === 1 && (existing.exclude_from_team ? 1 : 0) === 0;
 
-  if (!ISO_DATE.test(newDate)) {
+  if (!isIsoDate(newDate)) {
     return res.status(400).json({ error: 'invalid_date' });
   }
   const bodyErr = validateBody(newBody);
@@ -242,9 +250,7 @@ router.put('/:id', (req, res) => {
     }
     if (newExclude === 1) {
       // 공유 제외된 리포트는 본인의 스프린트 그룹 멤버에서도 즉시 제거.
-      // peer 가 만든 그룹은 본인이 건드릴 수 없지만, exporter 가 해당 리포트
-      // 를 더 이상 내보내지 않으므로 peer 측 live 데이터에서 사라지고
-      // snapshot fallback 으로 처리된다.
+      // 업데이트된 peer 는 다음 정상 동기화에서 자체 그룹의 복사본을 제거한다.
       removeReportFromOwnGroups(id);
     } else {
       // 본인 리포트가 수정되면, 본인이 만든 스프린트 그룹 중 이 리포트를

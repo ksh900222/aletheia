@@ -9,7 +9,7 @@ if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-const db = new Database(DB_PATH);
+const db = new Database(process.env.ALETHEIA_TEST_MEMORY === '1' ? ':memory:' : DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
@@ -170,32 +170,7 @@ db.exec(`
 // 안전장치: 마이그레이션이 reports 를 wipe 하기 전에 자동으로 DB 백업본을
 // 만든다. 운영자가 옛 백업을 복구한 경우(=마커 없음 + 보고서 다수)에도
 // 이 백업본 덕분에 데이터 손실 직전 상태로 되돌릴 수 있다.
-try {
-  const already = db
-    .prepare(`SELECT 1 FROM schema_migrations WHERE name = ?`)
-    .get('reports_schedule_link_v1');
-  if (!already) {
-    const reportCount = db.prepare(`SELECT COUNT(*) AS n FROM reports`).get().n;
-    if (reportCount > 0) {
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      const backupPath = `${DB_PATH}.backup-${ts}`;
-      try {
-        fs.copyFileSync(DB_PATH, backupPath);
-        console.warn(`[db] reports_schedule_link_v1 마이그레이션 직전 백업 생성: ${backupPath} (보고서 ${reportCount}건)`);
-      } catch (e) {
-        console.error('[db] 마이그레이션 직전 백업 실패 (계속 진행):', e.message);
-      }
-    }
-    console.log('[db] migrating reports: wiping legacy reports for new (date+schedule) model');
-    db.transaction(() => {
-      db.prepare(`DELETE FROM reports`).run();
-      db.prepare(`INSERT INTO schema_migrations (name) VALUES (?)`)
-        .run('reports_schedule_link_v1');
-    })();
-  }
-} catch (e) {
-  console.error('[db] reports wipe migration failed:', e.message);
-}
+require('./migrateReports')(db, DB_PATH);
 
 // Migration: drop the CHECK constraint on schedules.status (the original DDL
 // hardcoded 4 values: pending/in_progress/done/blocked). Validation now lives
@@ -633,5 +608,26 @@ try {
   console.error('[db] fix_attachments_mojibake_v1 migration failed:', e.message);
 }
 
+// Atomically invalidate snapshots even for same-second edits and child rows.
+// Replicated groups are caches and must not cause peer-to-peer update loops.
+db.transaction(() => {
+  db.exec(`CREATE TABLE IF NOT EXISTS sync_revision (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), epoch TEXT NOT NULL, revision INTEGER NOT NULL
+  );
+  INSERT OR IGNORE INTO sync_revision VALUES(1, hex(randomblob(16)), 0);`);
+  for (const table of ['categories', 'schedules', 'dependencies', 'reports',
+    'report_categories', 'report_schedules', 'attachments', 'report_comments',
+    'sprint_groups', 'sprint_group_members']) {
+    const owner = { sprint_groups: 'creator', sprint_group_members: 'group_creator' }[table];
+    for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
+      const refs = op === 'UPDATE' ? ['OLD', 'NEW'] : [op === 'DELETE' ? 'OLD' : 'NEW'];
+      const when = owner ? 'WHEN ' + refs.map(ref => `${ref}.${owner} = ''`).join(' OR ') : '';
+      db.exec(`CREATE TRIGGER IF NOT EXISTS revision_${table}_${op}
+        AFTER ${op} ON ${table} ${when} BEGIN
+          UPDATE sync_revision SET revision = revision + 1 WHERE singleton = 1;
+        END;`);
+    }
+  }
+})();
 module.exports = db;
 module.exports.DB_PATH = DB_PATH;

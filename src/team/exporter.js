@@ -1,17 +1,8 @@
 const db = require('../db');
 
+const version = db.prepare("SELECT epoch || ':' || revision AS value FROM sync_revision");
 function computeVersion() {
-  const row = db.prepare(`
-    SELECT
-      (SELECT COUNT(*) FROM categories) || '|' || COALESCE((SELECT MAX(updated_at) FROM categories), '') AS c,
-      (SELECT COUNT(*) FROM schedules)  || '|' || COALESCE((SELECT MAX(updated_at) FROM schedules), '')  AS s,
-      (SELECT COUNT(*) FROM dependencies) || '|' || COALESCE((SELECT MAX(created_at) FROM dependencies), '') AS d,
-      (SELECT COUNT(*) FROM reports)    || '|' || COALESCE((SELECT MAX(updated_at) FROM reports), '')    AS r,
-      (SELECT COUNT(*) FROM report_comments) || '|' || COALESCE((SELECT MAX(created_at) FROM report_comments), '') AS rc,
-      (SELECT COUNT(*) FROM sprint_groups WHERE creator = '') || '|' ||
-        COALESCE((SELECT MAX(updated_at) FROM sprint_groups WHERE creator = ''), '') AS sg
-  `).get();
-  return [row.c, row.s, row.d, row.r, row.rc, row.sg].join('::');
+  return version.get().value;
 }
 
 // Serve only this peer's OWN sprint groups (creator=''), not cached peer rows.

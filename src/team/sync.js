@@ -24,6 +24,15 @@ function replicatePeerSprintData(peerName, data) {
     // Clear stale cached rows for this peer; CASCADE removes members.
     db.prepare(`DELETE FROM sprint_groups WHERE creator = ?`).run(peerName);
 
+    // Only a complete snapshot is authoritative. Offline peers keep their data.
+    const shared = new Set(reports.map(r => r.id));
+    const remove = db.prepare(`DELETE FROM sprint_group_members
+      WHERE group_creator = '' AND report_owner = ? AND report_id = ?`);
+    for (const row of db.prepare(`SELECT DISTINCT report_id FROM sprint_group_members
+      WHERE group_creator = '' AND report_owner = ?`).all(peerName)) {
+      if (!shared.has(row.report_id)) remove.run(peerName, row.report_id);
+    }
+
     const insGroup = db.prepare(
       `INSERT INTO sprint_groups (creator, id, name, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?)`
@@ -86,7 +95,19 @@ async function fetchWithTimeout(url, opts, timeoutMs) {
   }
 }
 
-async function syncPeer(peer) {
+// Polling and a manual refresh can overlap. Serialize fetches per peer
+// so that an older response can never replace a newer snapshot.
+const inFlight = new Map();
+function syncPeer(peer) {
+  const previous = inFlight.get(peer.name) || Promise.resolve();
+  const current = previous.catch(() => {}).then(() => fetchPeer(peer)).finally(() => {
+    if (inFlight.get(peer.name) === current) inFlight.delete(peer.name);
+  });
+  inFlight.set(peer.name, current);
+  return current;
+}
+
+async function fetchPeer(peer) {
   const cfg = settings.get();
   const headers = { 'X-Team-Token': cfg.sharedToken };
   const baseUrl = `http://${peer.host}:${peer.port}`;
@@ -110,21 +131,16 @@ async function syncPeer(peer) {
     if (!snapRes.ok) throw new Error(`snapshot HTTP ${snapRes.status}`);
     const snapJson = await snapRes.json();
 
-    cache.setPeerState(peer.name, {
-      status: 'ok',
-      lastSuccessAt: new Date().toISOString(),
-      version: newVersion,
-      data: snapJson.data,
-    });
-
-    // Persist peer's sprint groups into our local DB so they survive even
-    // when the peer goes offline. Also refreshes any of our own group
-    // member snapshots that reference this peer's reports.
-    try {
-      replicatePeerSprintData(peer.name, snapJson.data);
-    } catch (e) {
-      console.error('[team] sprint replication failed for', peer.name, e.message);
+    const { data, version, owner } = snapJson;
+    if (owner !== peer.name || !version ||
+        !['reports', 'sprint_groups', 'sprint_group_members'].every(k => Array.isArray(data?.[k])) ||
+        !data.reports.every(r => Number.isSafeInteger(r?.id) && r.id > 0)) {
+      throw new Error('invalid_peer_snapshot');
     }
+    replicatePeerSprintData(peer.name, data);
+    cache.setPeerState(peer.name, {
+      status: 'ok', lastSuccessAt: new Date().toISOString(), version, data,
+    });
   } catch (e) {
     const status = e.name === 'AbortError' ? 'timeout' : 'fail';
     cache.setPeerState(peer.name, { status, lastError: e.message });

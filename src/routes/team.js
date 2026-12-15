@@ -20,21 +20,10 @@ function clientIp(req) {
   return ip;
 }
 
-// Local-UI 전용 엔드포인트 가드 (C-3). server.js 의 WRITE_ALLOWLIST 와 동일
-// 의미. team router 가 IP write-guard 보다 앞에 마운트되어 있으므로 여기서
-// 직접 차단해야 LAN 의 비-사용자가 peer 목록을 조작하지 못함.
-//
-// 자기 PC 의 모든 네트워크 인터페이스 IP 는 peerWatcher.getLocalIPs() 로
-// 자동 허용 (실행 주체가 자기 LAN IP 로 접속해도 읽기 전용이 되지 않도록).
-// 추가로 허용할 IP 가 있으면 아래 set 에 적고 재시작.
-const WRITE_ALLOWLIST = new Set([
-  '10.115.41.59',   // Thor (SH K)
-  '10.115.33.155',  // 관리 PC
-]);
+// Use the same write policy as the other routes.
 function localOnly(req, res, next) {
   const ip = clientIp(req);
-  if (WRITE_ALLOWLIST.has(ip)) return next();
-  if (peerWatcher.getLocalIPs().has(ip)) return next();
+  if (req.canWrite) return next();
   return res.status(403).json({ error: 'forbidden_local_only', ip });
 }
 
@@ -45,12 +34,12 @@ const updateCommentStmt = db.prepare(
   `UPDATE report_comments SET body = ? WHERE id = ? AND author = ?`
 );
 const deleteCommentStmt = db.prepare(
-  `DELETE FROM report_comments WHERE id = ? AND author = ?`
+  `DELETE FROM report_comments WHERE id = ? AND report_id IN (SELECT id FROM reports WHERE exclude_from_team = 0) AND author = ?`
 );
 const getCommentStmt = db.prepare(
   `SELECT id, report_id, author, body, created_at FROM report_comments WHERE id = ?`
 );
-const reportExistsStmt = db.prepare(`SELECT 1 AS x FROM reports WHERE id = ?`);
+const reportExistsStmt = db.prepare(`SELECT 1 AS x FROM reports WHERE id = ? AND exclude_from_team = 0`);
 
 const insertTaskReqStmt = db.prepare(
   `INSERT INTO task_requests (direction, sender, recipient, body, deadline, group_id, status)

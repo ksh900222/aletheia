@@ -1,5 +1,6 @@
 node_modules/
 data/*.db
+data/*.db.backup-*
 data/*.db-journal
 data/*.db-wal
 data/*.db-shm
@@ -46,3 +47,5 @@ output/
 *.yaml
 
 .github/
+
+/backup/

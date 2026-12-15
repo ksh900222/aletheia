@@ -4,7 +4,8 @@ const express = require('express');
 const multer = require('multer');
 const db = require('../db');
 
-const UPLOAD_DIR = path.resolve(__dirname, '..', '..', 'uploads');
+const UPLOAD_DIR = db.memory && process.env.ALETHEIA_TEST_UPLOADS
+  ? process.env.ALETHEIA_TEST_UPLOADS : path.resolve(__dirname, '..', '..', 'uploads');
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const storage = multer.diskStorage({
@@ -42,6 +43,18 @@ function cleanupUploadedFiles(filenames) {
 }
 
 const router = express.Router();
+const hiddenReport = db.prepare('SELECT 1 FROM reports WHERE id = ? AND exclude_from_team = 1');
+const hiddenUpload = db.prepare(`SELECT 1 FROM attachments a JOIN reports r ON r.id=a.report_id
+  WHERE a.kind='upload' AND a.path=? AND r.exclude_from_team=1`);
+router.use('/reports/:id/attachments', (req, res, next) => {
+  if (!req.isOwner && hiddenReport.get(Number(req.params.id))) return res.status(404).end();
+  next();
+});
+router.use('/attachments/:id', (req, res, next) => {
+  const row = db.prepare('SELECT report_id FROM attachments WHERE id=?').get(Number(req.params.id));
+  if (row && !req.isOwner && hiddenReport.get(row.report_id)) return res.status(404).end();
+  next();
+});
 
 // Upload a file as an attachment to a report.
 //   POST /api/reports/:reportId/attachments  (multipart/form-data, field "file")
@@ -50,7 +63,7 @@ router.post(
   upload.single('file'),
   (req, res) => {
     const reportId = Number(req.params.reportId);
-    if (!reportExists.get(reportId)) {
+    if (!reportExists.get(reportId) || (!req.isOwner && hiddenReport.get(reportId))) {
       // Multer already saved the file; clean it up.
       if (req.file) unlinkSilent(req.file.filename);
       return res.status(404).json({ error: 'report_not_found' });
@@ -201,7 +214,9 @@ function serveUploads(req, res, next) {
   if (!resolved) return res.status(400).json({ error: 'bad_filename' });
   fs.stat(resolved.full, (err, st) => {
     if (err || !st.isFile()) return res.status(404).end();
-    const display = lookupDisplayName(resolved.rel) || path.basename(resolved.rel);
+    const registered = lookupDisplayName(resolved.rel);
+    if (!req.isOwner && (!registered || hiddenUpload.get(resolved.rel))) return res.status(404).end();
+    const display = registered || path.basename(resolved.rel);
     if (wantsInlineHtml(display, resolved.rel, req.query)) {
       res.setHeader('Content-Disposition', contentDispositionHeader(display, 'inline'));
       res.setHeader('X-Content-Type-Options', 'nosniff');
