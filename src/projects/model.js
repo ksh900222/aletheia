@@ -5,33 +5,6 @@ const { add } = require('../work/calendar');
 const impact = require('../engine/impact');
 const { createHash } = require('node:crypto');
 
-db.exec(`CREATE TABLE IF NOT EXISTS projects(
- id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE NOT NULL, name TEXT NOT NULL UNIQUE, alias TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS project_tasks(
- project INTEGER REFERENCES projects ON DELETE CASCADE, schedule INTEGER REFERENCES schedules ON DELETE CASCADE,
- PRIMARY KEY(project,schedule));
-CREATE TABLE IF NOT EXISTS project_sources(
- id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER NOT NULL REFERENCES projects ON DELETE CASCADE,
- uid TEXT NOT NULL,alias TEXT NOT NULL,code TEXT NOT NULL,cache TEXT NOT NULL,updated INTEGER NOT NULL,
- UNIQUE(project,uid));
-CREATE TABLE IF NOT EXISTS project_edges(
- id INTEGER PRIMARY KEY AUTOINCREMENT,peer INTEGER NOT NULL REFERENCES project_sources ON DELETE CASCADE,
- remote INTEGER NOT NULL,local INTEGER NOT NULL REFERENCES schedules ON DELETE CASCADE,
- relation TEXT NOT NULL,lag_days INTEGER NOT NULL,kept TEXT, UNIQUE(peer,remote,local));
-CREATE TABLE IF NOT EXISTS devices(
- id TEXT PRIMARY KEY, public_key TEXT UNIQUE NOT NULL, ip TEXT NOT NULL, label TEXT NOT NULL,
- state TEXT NOT NULL CHECK(state IN ('incoming','waiting','approved')), expires INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS device_shares(
- id TEXT PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects ON DELETE CASCADE,
- device TEXT NOT NULL REFERENCES devices ON DELETE CASCADE, title TEXT NOT NULL, UNIQUE(project,device));
-CREATE TRIGGER IF NOT EXISTS share_created AFTER INSERT ON device_shares
- BEGIN UPDATE projects SET rev=rev+1 WHERE id=NEW.project; END;
-CREATE TRIGGER IF NOT EXISTS share_removed AFTER DELETE ON device_shares
- BEGIN UPDATE projects SET rev=rev+1 WHERE id=OLD.project; END;
--- Retire bearer credentials. Preserve local snapshots and advisory links.
-DROP TABLE IF EXISTS project_grants;
-UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
-require('./home');
 function check(ok, reason = '입력 내용을 확인하세요.') {
   if (!ok) throw Error(reason);
 }

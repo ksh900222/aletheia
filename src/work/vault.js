@@ -57,27 +57,49 @@ function vault(base = root) {
     }
     return manifest;
   }
-  function create(db, peer) {
+  function create(db, peer, { upgradeTo } = {}) {
     if (db.memory) throw Error('메모리 DB는 백업할 수 없습니다.');
     const id = crypto.randomBytes(16).toString('hex'),
       target = folder(id);
     fs.mkdirSync(path.join(target, 'data'), { recursive: true, mode: 0o700 });
-    for (const [name, conn] of [
-      ['planner.db', db],
-      ['team_peers.db', peer],
-    ]) {
-      if (!conn) continue;
-      integrity(conn);
-      conn.prepare('VACUUM INTO ?').run(path.join(target, 'data', name));
+    try {
+      for (const [name, conn] of [
+        ['planner.db', db],
+        ['team_peers.db', peer],
+      ]) {
+        if (!conn) continue;
+        integrity(conn);
+        conn.prepare('VACUUM INTO ?').run(path.join(target, 'data', name));
+      }
+      for (const rel of [
+        'uploads',
+        'data/archive_uploads',
+        'data/team_peers.csv',
+        'data/team_settings.json',
+        'data/holidays.json',
+      ]) {
+        if (fs.existsSync(file(rel)))
+          fs.cpSync(file(rel), path.join(target, rel), {
+            recursive: true,
+            filter(src) {
+              const stat = fs.lstatSync(src);
+              if (!stat.isFile() && !stat.isDirectory()) throw Error('백업할 수 없는 파일: ' + src);
+              return true;
+            },
+          });
+      }
+      const items = hashes(target),
+        created = new Date().toISOString();
+      fs.writeFileSync(
+        path.join(target, 'manifest.json'),
+        JSON.stringify({ created, items, upgradeTo })
+      );
+      verify(id);
+      return { id, created };
+    } catch (error) {
+      fs.rmSync(target, { recursive: true, force: true });
+      throw error;
     }
-    for (const rel of ['uploads', 'data/team_settings.json', 'data/holidays.json']) {
-      if (fs.existsSync(file(rel))) fs.cpSync(file(rel), path.join(target, rel), { recursive: true });
-    }
-    const items = hashes(target),
-      created = new Date().toISOString();
-    fs.writeFileSync(path.join(target, 'manifest.json'), JSON.stringify({ created, items }));
-    verify(id);
-    return { id, created };
   }
   function list() {
     const items = [];
@@ -86,7 +108,7 @@ function vault(base = root) {
         if (!/^[a-f0-9]{32}$/.test(id)) continue;
         try {
           const data = JSON.parse(fs.readFileSync(path.join(folder(id), 'manifest.json'), 'utf8'));
-          items.push({ id, created: data.created, count: data.items.length });
+          items.push({ id, created: data.created, count: data.items.length, upgradeTo: data.upgradeTo });
         } catch {}
       }
     return {
@@ -118,6 +140,9 @@ function vault(base = root) {
         'data/team_settings.json',
         'data/holidays.json',
         'uploads',
+        ...['data/archive_uploads', 'data/team_peers.csv'].filter((rel) =>
+          fs.existsSync(path.join(from, rel))
+        ),
       ]) {
         for (const suffix of rel.endsWith('.db') ? ['', '-wal', '-shm', '-journal'] : ['']) {
           const current = file(rel + suffix),
@@ -136,13 +161,20 @@ function vault(base = root) {
       }
       const restored = new Database(file('data/planner.db'));
       try {
-        restored.exec('UPDATE sync_revision SET epoch=hex(randomblob(16))');
+        if (
+          restored
+            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_revision'")
+            .get()
+        )
+          restored.exec('UPDATE sync_revision SET epoch=hex(randomblob(16))');
         // Restoring an old backup must not reactivate previously revoked grants.
         if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='project_grants'").get()) {
           restored.exec('DELETE FROM project_grants');
         }
         if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='devices'").get()) {
-          restored.exec("DELETE FROM device_shares; DELETE FROM devices; UPDATE project_sources SET code='';");
+          restored.exec(
+            "DELETE FROM device_shares; DELETE FROM devices; UPDATE project_sources SET code='';"
+          );
         }
       } finally {
         restored.close();

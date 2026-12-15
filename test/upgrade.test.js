@@ -1,0 +1,150 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const Database = require('better-sqlite3');
+const vault = require('../src/work/vault');
+const { version } = require('../package.json');
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), '플래너 upgrade '));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const file = (...parts) => path.join(root, ...parts);
+  fs.mkdirSync(file('data'));
+  const open = () => new Database(file('data/planner.db'));
+  function boot(expected = 0) {
+    const r = spawnSync(process.execPath, [require.resolve('../src/db')], {
+      env: { ...process.env, ALETHEIA_HOME: root, ALETHEIA_TEST_MEMORY: '0' },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, expected, r.stdout + r.stderr);
+    return r.stderr;
+  }
+  return { root, file, open, boot };
+}
+
+test('upgrade preserves legacy WAL reports, creates a verified restorable backup and assigns only private tasks once', (t) => {
+  const { root, file, open, boot } = fixture(t);
+  const legacy = open();
+  t.after(() => {
+    if (legacy.open) legacy.close();
+  });
+  legacy.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE reports(id INTEGER PRIMARY KEY,report_date TEXT,body TEXT,created_at TEXT,updated_at TEXT);
+    INSERT INTO reports VALUES(1,'2026-01-01','중요',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+    CREATE TABLE categories(id INTEGER PRIMARY KEY,name TEXT,description TEXT,color TEXT,created_at TEXT);
+    INSERT INTO categories VALUES(1,'설계',NULL,NULL,CURRENT_TIMESTAMP);
+    CREATE TABLE schedules(id INTEGER PRIMARY KEY,category_id INTEGER,title TEXT,description TEXT,
+      planned_start TEXT,planned_end TEXT,actual_start TEXT,actual_end TEXT,status TEXT,created_at TEXT,updated_at TEXT);
+    INSERT INTO schedules VALUES(1,1,'일정',NULL,'2026-01-01','2026-01-02',NULL,NULL,'pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);`);
+  fs.mkdirSync(file('uploads'));
+  fs.writeFileSync(file('uploads', '원본.txt'), 'hello');
+  fs.writeFileSync(file('data/team_peers.csv'), 'old');
+  const peer = new Database(file('data/team_peers.db'));
+  peer.exec('CREATE TABLE peers(name); INSERT INTO peers VALUES(1)');
+  peer.close();
+  boot();
+  legacy.close();
+  const v = vault(root);
+  const [item] = v.list().items;
+  assert.equal(item.upgradeTo, version);
+  v.verify(item.id);
+  const saved = path.join(root, 'data/vault', item.id);
+  const copy = new Database(path.join(saved, 'data/planner.db'), { readonly: true });
+  assert.equal(copy.prepare('select body from reports').pluck().get(), '중요');
+  assert.equal(
+    copy.prepare("select count(*) from sqlite_master where name='app_release'").pluck().get(),
+    0
+  );
+  copy.close();
+  assert.equal(fs.readFileSync(path.join(saved, 'uploads/원본.txt'), 'utf8'), 'hello');
+  let db = open();
+  assert.equal(db.prepare('select body from reports').pluck().get(), '중요');
+  assert.equal(
+    db
+      .prepare('select name from projects join local_schedules on project=id where item=1')
+      .pluck()
+      .get(),
+    '기본 개인 프로젝트'
+  );
+  for (const table of ['project_tasks', 'device_shares'])
+    assert.equal(
+      db
+        .prepare('select count(*) from ' + table)
+        .pluck()
+        .get(),
+      0
+    );
+  db.exec('DELETE FROM projects');
+  db.close();
+  boot();
+  db = open();
+  assert.equal(db.prepare('select count(*) from projects').pluck().get(), 0);
+  db.close();
+  assert.equal(v.list().items.length, 1);
+  fs.writeFileSync(file('uploads/원본.txt'), 'new');
+  v.stage(item.id);
+  v.apply();
+  assert.equal(fs.readFileSync(file('uploads/원본.txt'), 'utf8'), 'hello');
+  boot();
+});
+
+test('existing memberships and permissions survive upgrades, even with a name collision', (t) => {
+  const { open, boot } = fixture(t);
+  boot();
+  const db = open();
+  db.exec(`DELETE FROM schema_migrations WHERE name='private_inbox_v1';
+    DROP TABLE app_release;
+    INSERT INTO categories(name) VALUES('테스트');
+    INSERT INTO schedules(category_id,title,planned_start,planned_end) VALUES
+      (1,'공유','2026-01-01','2026-01-02'),(1,'개인','2026-01-01','2026-01-02'),(1,'미분류','2026-01-01','2026-01-02');
+    INSERT INTO projects(uid,name,alias) VALUES('uid','기본 개인 프로젝트','나');
+    INSERT INTO project_tasks VALUES(1,1);
+    INSERT INTO local_schedules VALUES(2,1);
+    INSERT INTO devices VALUES('id','key','127.0.0.1','team','approved',0);
+    INSERT INTO device_shares VALUES('s',1,'id','A');`);
+  db.close();
+  boot();
+  const next = open();
+  assert.deepEqual(next.prepare('SELECT * FROM local_schedules ORDER BY item').raw().all(), [
+    [2, 1],
+    [3, 2],
+  ]);
+  assert.deepEqual(next.prepare('SELECT * FROM project_tasks').raw().all(), [[1, 1]]);
+  assert.deepEqual(next.prepare('SELECT project FROM device_shares').pluck().all(), [1]);
+  next.close();
+});
+
+test('backup failure, lost rows, foreign key errors and downgrades leave the original intact', (t) => {
+  const { open, file, boot } = fixture(t);
+  boot();
+  const db = open();
+  db.exec("UPDATE app_release SET version='0.2.0'; INSERT INTO categories(name) VALUES('original')");
+  db.close();
+  fs.writeFileSync(file('data/vault'), 'blocked');
+  assert.match(boot(1), /업데이트를 중단/);
+  fs.unlinkSync(file('data/vault'));
+  for (const [sql, pattern] of [
+    ['DELETE FROM categories', /건수 불일치/],
+    ['PRAGMA defer_foreign_keys=ON; INSERT INTO local_schedules VALUES(99,99)', /무결성 검사 실패/],
+  ]) {
+    const d = open();
+    assert.throws(
+      () => require('../src/upgrade')(d, () => d.exec('CREATE TABLE scratch(n);' + sql)),
+      pattern
+    );
+    const check = open();
+    assert.equal(check.prepare('SELECT version FROM app_release').pluck().get(), '0.2.0');
+    assert.equal(check.prepare('SELECT name FROM categories').pluck().get(), 'original');
+    assert.equal(
+      check.prepare("SELECT count(*) FROM sqlite_master WHERE name='scratch'").pluck().get(),
+      0
+    );
+    check.close();
+  }
+  const newer = open();
+  newer.exec("UPDATE app_release SET version='99.0.0'");
+  newer.close();
+  assert.match(boot(1), /최신 앱/);
+});

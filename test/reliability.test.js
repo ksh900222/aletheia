@@ -205,25 +205,3 @@ test('file downloads follow report visibility and orphan files stay local', asyn
   db.exec('UPDATE reports SET exclude_from_team=0 WHERE id=2');
   assert.equal(await (await fetch(remote+route)).text(),'test');
 });
-
-test('legacy migration stops on backup failure and preserves WAL records in verified backup', () => {
-  const migrate = require('../src/migrateReports');
-  const Database = require('better-sqlite3');
-  const file = path.join(temp,'legacy.db');
-  const legacy = new Database(file);
-  try {
-    legacy.pragma('journal_mode=WAL');
-    legacy.exec("CREATE TABLE schema_migrations(name TEXT PRIMARY KEY); CREATE TABLE reports(body TEXT); INSERT INTO reports VALUES('legacy')");
-    assert.throws(() => migrate(legacy,path.join(temp,'missing','legacy.db')));
-    assert.equal(legacy.prepare('SELECT body FROM reports').get().body,'legacy');
-    migrate(legacy,file);
-    assert.equal(legacy.prepare('SELECT COUNT(*) n FROM reports').get().n,0);
-    const backup = fs.readdirSync(temp).find(n => n.startsWith('legacy.db.backup-'));
-    const copy = new Database(path.join(temp,backup),{readonly:true});
-    try { assert.equal(copy.prepare('SELECT body FROM reports').get().body,'legacy'); }
-    finally { copy.close(); }
-    legacy.exec("INSERT INTO reports VALUES('new')");
-    migrate(legacy,file);
-    assert.equal(legacy.prepare('SELECT body FROM reports').get().body,'new');
-  } finally { legacy.close(); }
-});

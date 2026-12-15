@@ -11,10 +11,10 @@ export async function admin() {
  <p>일정 DB, 팀원 DB, 팀 설정, 공휴일과 업로드 파일을 함께 복사합니다. 백업 중에는 서버 작업이 잠시 대기합니다.</p>
  <div class="tools">${action('check', '', '무결성 검사')}${action('backup', '', '지금 백업')}${backups.pending ? action('cancel', '', '복원 예약 취소') : ''}</div>
  ${table(
-   ['백업 시각', '파일', '복원'],
+   ['백업 시각', '구분', '파일', '복원'],
    backups.items.map(
      (b) =>
-       `<tr><td>${esc(new Date(b.created).toLocaleString())}</td><td>${b.count}</td><td>${b.id === backups.pending ? '다음 시작 때 복원' : action('restore', b.id, '복원 예약')}</td></tr>`
+       `<tr><td>${esc(new Date(b.created).toLocaleString())}</td><td>${b.upgradeTo ? esc(b.upgradeTo) + ' 업데이트 전' : '수동'}</td><td>${b.count}</td><td>${b.id === backups.pending ? '다음 시작 때 복원' : action('restore', b.id, '복원 예약')}</td></tr>`
    )
  )}`
     ) +

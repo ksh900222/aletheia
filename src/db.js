@@ -13,7 +13,12 @@ const db = new Database(process.env.ALETHEIA_TEST_MEMORY === '1' ? ':memory:' : 
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-db.exec(`
+require('./upgrade')(db, install);
+module.exports = db;
+module.exports.DB_PATH = DB_PATH;
+
+function install() {
+  db.exec(`
   CREATE TABLE IF NOT EXISTS categories (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     name         TEXT NOT NULL UNIQUE,
@@ -161,35 +166,28 @@ db.exec(`
   );
 `);
 
-// Migration: report model overhaul (date+schedule sticky workflow).
-// Old reports lacked a direct schedule link; new flow requires every report to
-// be tied to (date, schedule). Per user decision: wipe existing reports rather
-// than try to back-fill links. Attachment file blobs in uploads/ are kept on
-// disk (no orphan cleanup) — only DB rows are removed via CASCADE.
-//
-// 안전장치: 마이그레이션이 reports 를 wipe 하기 전에 자동으로 DB 백업본을
-// 만든다. 운영자가 옛 백업을 복구한 경우(=마커 없음 + 보고서 다수)에도
-// 이 백업본 덕분에 데이터 손실 직전 상태로 되돌릴 수 있다.
-require('./migrateReports')(db, DB_PATH);
+  // Keep reports without a schedule, including their attachments and comments.
+  // Record the legacy marker so older clients won't reset the restored reports.
+  db.exec("INSERT OR IGNORE INTO schema_migrations(name) VALUES('reports_schedule_link_v1')");
 
-// Migration: drop the CHECK constraint on schedules.status (the original DDL
-// hardcoded 4 values: pending/in_progress/done/blocked). Validation now lives
-// in src/routes/schedules.js so we can add new statuses (예: not_started)
-// without DDL churn. SQLite can't ALTER a CHECK in place — recreate the table.
-try {
-  const row = db
-    .prepare(
-      `SELECT sql FROM sqlite_master WHERE type='table' AND name='schedules'`
-    )
-    .get();
-  if (
-    row &&
-    row.sql &&
-    row.sql.includes("CHECK (status IN ('pending','in_progress','done','blocked'))")
-  ) {
-    console.log('[db] migrating schedules: dropping status CHECK constraint');
-    db.transaction(() => {
-      db.exec(`
+  // Migration: drop the CHECK constraint on schedules.status (the original DDL
+  // hardcoded 4 values: pending/in_progress/done/blocked). Validation now lives
+  // in src/routes/schedules.js so we can add new statuses (예: not_started)
+  // without DDL churn. SQLite can't ALTER a CHECK in place — recreate the table.
+  try {
+    const row = db
+      .prepare(
+        `SELECT sql FROM sqlite_master WHERE type='table' AND name='schedules'`
+      )
+      .get();
+    if (
+      row &&
+      row.sql &&
+      row.sql.includes("CHECK (status IN ('pending','in_progress','done','blocked'))")
+    ) {
+      console.log('[db] migrating schedules: dropping status CHECK constraint');
+      db.transaction(() => {
+        db.exec(`
         CREATE TABLE schedules_new (
           id             INTEGER PRIMARY KEY AUTOINCREMENT,
           category_id    INTEGER NOT NULL,
@@ -209,30 +207,31 @@ try {
         ALTER TABLE schedules_new RENAME TO schedules;
         CREATE INDEX IF NOT EXISTS idx_schedules_category ON schedules(category_id);
       `);
-    })();
+      })();
+    }
+  } catch (e) {
+    console.error('[db] schedules status migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] schedules status migration failed:', e.message);
-}
 
-// Migration: dependencies.link_type — 'copy' 추가 (원본↔사본 관계). 스케줄러는
-// strong/weak 만 보므로 copy 엣지는 일정 계산에 영향을 주지 않고, 간트에서
-// 별도 스타일의 선으로만 표시된다. SQLite 는 CHECK 를 in-place 로 바꿀 수
-// 없어 테이블을 재생성한다.
-try {
-  const row = db
-    .prepare(
-      `SELECT sql FROM sqlite_master WHERE type='table' AND name='dependencies'`
-    )
-    .get();
-  if (
-    row &&
-    row.sql &&
-    row.sql.includes("CHECK (link_type IN ('strong','weak'))")
-  ) {
-    console.log("[db] migrating dependencies: allowing link_type 'copy'");
-    db.transaction(() => {
-      db.exec(`
+  // Migration: dependencies.link_type — 'copy' 추가 (원본↔사본 관계). 스케줄러는
+  // strong/weak 만 보므로 copy 엣지는 일정 계산에 영향을 주지 않고, 간트에서
+  // 별도 스타일의 선으로만 표시된다. SQLite 는 CHECK 를 in-place 로 바꿀 수
+  // 없어 테이블을 재생성한다.
+  try {
+    const row = db
+      .prepare(
+        `SELECT sql FROM sqlite_master WHERE type='table' AND name='dependencies'`
+      )
+      .get();
+    if (
+      row &&
+      row.sql &&
+      row.sql.includes("CHECK (link_type IN ('strong','weak'))")
+    ) {
+      console.log("[db] migrating dependencies: allowing link_type 'copy'");
+      db.transaction(() => {
+        db.exec(`
         CREATE TABLE dependencies_new (
           id           INTEGER PRIMARY KEY AUTOINCREMENT,
           pred_type    TEXT NOT NULL CHECK (pred_type IN ('schedule','category')),
@@ -251,145 +250,150 @@ try {
         CREATE INDEX IF NOT EXISTS idx_deps_pred ON dependencies(pred_type, pred_id);
         CREATE INDEX IF NOT EXISTS idx_deps_succ ON dependencies(succ_type, succ_id);
       `);
-    })();
+      })();
+    }
+  } catch (e) {
+    console.error('[db] dependencies link_type migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] dependencies link_type migration failed:', e.message);
-}
 
-// Migration: schedules.priority — 우선순위 (1~3, nullable). 각 값은 전체
-// 스케줄 중 하나만 가질 수 있고(라우트 계층에서 보장), status 가 done 으로
-// 바뀌면 자동 해제된다. 팀 스냅샷(live)과 아카이브 import 양쪽으로 팀원
-// 화면에도 전파되어 금·은·동 링이 표시된다.
-try {
-  const cols = db.prepare(`PRAGMA table_info(schedules)`).all();
-  if (cols.length > 0 && !cols.some((c) => c.name === 'priority')) {
-    console.log('[db] migrating schedules: adding priority column');
-    db.exec(`ALTER TABLE schedules ADD COLUMN priority INTEGER`);
+  // Migration: schedules.priority — 우선순위 (1~3, nullable). 각 값은 전체
+  // 스케줄 중 하나만 가질 수 있고(라우트 계층에서 보장), status 가 done 으로
+  // 바뀌면 자동 해제된다. 팀 스냅샷(live)과 아카이브 import 양쪽으로 팀원
+  // 화면에도 전파되어 금·은·동 링이 표시된다.
+  try {
+    const cols = db.prepare(`PRAGMA table_info(schedules)`).all();
+    if (cols.length > 0 && !cols.some((c) => c.name === 'priority')) {
+      console.log('[db] migrating schedules: adding priority column');
+      db.exec(`ALTER TABLE schedules ADD COLUMN priority INTEGER`);
+    }
+  } catch (e) {
+    console.error('[db] schedules priority migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] schedules priority migration failed:', e.message);
-}
 
-// Migration: imported_schedules.priority — 아카이브로 보관된 팀원 스케줄도
-// 우선순위를 유지하도록 동일 컬럼 추가.
-try {
-  const cols = db.prepare(`PRAGMA table_info(imported_schedules)`).all();
-  if (cols.length > 0 && !cols.some((c) => c.name === 'priority')) {
-    console.log('[db] migrating imported_schedules: adding priority column');
-    db.exec(`ALTER TABLE imported_schedules ADD COLUMN priority INTEGER`);
+  // Migration: imported_schedules.priority — 아카이브로 보관된 팀원 스케줄도
+  // 우선순위를 유지하도록 동일 컬럼 추가.
+  try {
+    const cols = db.prepare(`PRAGMA table_info(imported_schedules)`).all();
+    if (cols.length > 0 && !cols.some((c) => c.name === 'priority')) {
+      console.log('[db] migrating imported_schedules: adding priority column');
+      db.exec(`ALTER TABLE imported_schedules ADD COLUMN priority INTEGER`);
+    }
+  } catch (e) {
+    console.error('[db] imported_schedules priority migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] imported_schedules priority migration failed:', e.message);
-}
 
-// Migration: report_comments.acknowledged — used by the report owner to
-// mark a received comment as read. Defaults to 0 (unread). Existing rows
-// stay 0 so they appear as unread until the user acknowledges them.
-try {
-  const cols = db.prepare(`PRAGMA table_info(report_comments)`).all();
-  if (cols.length > 0 && !cols.some((c) => c.name === 'acknowledged')) {
-    console.log('[db] migrating report_comments: adding acknowledged column');
-    db.exec(`ALTER TABLE report_comments ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0`);
+  // Migration: report_comments.acknowledged — used by the report owner to
+  // mark a received comment as read. Defaults to 0 (unread). Existing rows
+  // stay 0 so they appear as unread until the user acknowledges them.
+  try {
+    const cols = db.prepare(`PRAGMA table_info(report_comments)`).all();
+    if (cols.length > 0 && !cols.some((c) => c.name === 'acknowledged')) {
+      console.log('[db] migrating report_comments: adding acknowledged column');
+      db.exec(`ALTER TABLE report_comments ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0`);
+    }
+  } catch (e) {
+    console.error('[db] report_comments acknowledged migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] report_comments acknowledged migration failed:', e.message);
-}
 
-// Migration: task_request_comments.proposed_deadline — recipient may suggest
-// a new deadline alongside an adjust/reject comment; sender's "다시 요청"
-// modal can offer a one-click 수락 to copy it into the new request's
-// deadline field. Nullable.
-try {
-  const cols = db.prepare(`PRAGMA table_info(task_request_comments)`).all();
-  if (cols.length > 0 && !cols.some((c) => c.name === 'proposed_deadline')) {
-    console.log('[db] migrating task_request_comments: adding proposed_deadline column');
-    db.exec(`ALTER TABLE task_request_comments ADD COLUMN proposed_deadline TEXT`);
+  // Migration: task_request_comments.proposed_deadline — recipient may suggest
+  // a new deadline alongside an adjust/reject comment; sender's "다시 요청"
+  // modal can offer a one-click 수락 to copy it into the new request's
+  // deadline field. Nullable.
+  try {
+    const cols = db.prepare(`PRAGMA table_info(task_request_comments)`).all();
+    if (cols.length > 0 && !cols.some((c) => c.name === 'proposed_deadline')) {
+      console.log('[db] migrating task_request_comments: adding proposed_deadline column');
+      db.exec(`ALTER TABLE task_request_comments ADD COLUMN proposed_deadline TEXT`);
+    }
+  } catch (e) {
+    console.error('[db] task_request_comments proposed_deadline migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] task_request_comments proposed_deadline migration failed:', e.message);
-}
 
-// Migration: task_requests.schedule_id — recipient may convert an accepted
-// inbound request into a schedule on their own planner. Nullable; once set,
-// the linked schedule can be re-edited via the same UI.
-try {
-  const cols = db.prepare(`PRAGMA table_info(task_requests)`).all();
-  if (cols.length > 0 && !cols.some((c) => c.name === 'schedule_id')) {
-    console.log('[db] migrating task_requests: adding schedule_id column');
-    db.exec(`ALTER TABLE task_requests ADD COLUMN schedule_id INTEGER`);
+  // Migration: task_requests.schedule_id — recipient may convert an accepted
+  // inbound request into a schedule on their own planner. Nullable; once set,
+  // the linked schedule can be re-edited via the same UI.
+  try {
+    const cols = db.prepare(`PRAGMA table_info(task_requests)`).all();
+    if (cols.length > 0 && !cols.some((c) => c.name === 'schedule_id')) {
+      console.log('[db] migrating task_requests: adding schedule_id column');
+      db.exec(`ALTER TABLE task_requests ADD COLUMN schedule_id INTEGER`);
+    }
+  } catch (e) {
+    console.error('[db] task_requests schedule_id migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] task_requests schedule_id migration failed:', e.message);
-}
 
-// Migration: reports.exclude_from_team — per-report flag that excludes the
-// report (and its categories/schedules/attachments/comments) from the snapshot
-// served to peers. 0 = shared (default, preserves prior behavior), 1 = private
-// to the author. Toggling 1 also removes the report from this peer's own
-// sprint_group_members (handled at the route layer).
-try {
-  const cols = db.prepare(`PRAGMA table_info(reports)`).all();
-  if (cols.length > 0 && !cols.some((c) => c.name === 'exclude_from_team')) {
-    console.log('[db] migrating reports: adding exclude_from_team column');
-    db.exec(`ALTER TABLE reports ADD COLUMN exclude_from_team INTEGER NOT NULL DEFAULT 0`);
+  // Migration: reports.exclude_from_team — per-report flag that excludes the
+  // report (and its categories/schedules/attachments/comments) from the snapshot
+  // served to peers. 0 = shared (default, preserves prior behavior), 1 = private
+  // to the author. Toggling 1 also removes the report from this peer's own
+  // sprint_group_members (handled at the route layer).
+  try {
+    const cols = db.prepare(`PRAGMA table_info(reports)`).all();
+    if (cols.length > 0 && !cols.some((c) => c.name === 'exclude_from_team')) {
+      console.log('[db] migrating reports: adding exclude_from_team column');
+      db.exec(`ALTER TABLE reports ADD COLUMN exclude_from_team INTEGER NOT NULL DEFAULT 0`);
+    }
+  } catch (e) {
+    console.error('[db] reports exclude_from_team migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] reports exclude_from_team migration failed:', e.message);
-}
 
-// Migration: categories.hide_from_all_gantt — per-category flag that hides
-// schedules of that category from 「전체 간트/리포트」 when no search/owner
-// filter is active. Useful for personal/admin categories the team doesn't need
-// to see. 0 = visible (default), 1 = hidden in default view. Synced via
-// existing snapshot mechanism so other peers respect the flag too.
-try {
-  const cols = db.prepare(`PRAGMA table_info(categories)`).all();
-  if (cols.length > 0 && !cols.some((c) => c.name === 'hide_from_all_gantt')) {
-    console.log('[db] migrating categories: adding hide_from_all_gantt column');
-    db.exec(`ALTER TABLE categories ADD COLUMN hide_from_all_gantt INTEGER NOT NULL DEFAULT 0`);
+  // Migration: categories.hide_from_all_gantt — per-category flag that hides
+  // schedules of that category from 「전체 간트/리포트」 when no search/owner
+  // filter is active. Useful for personal/admin categories the team doesn't need
+  // to see. 0 = visible (default), 1 = hidden in default view. Synced via
+  // existing snapshot mechanism so other peers respect the flag too.
+  try {
+    const cols = db.prepare(`PRAGMA table_info(categories)`).all();
+    if (cols.length > 0 && !cols.some((c) => c.name === 'hide_from_all_gantt')) {
+      console.log('[db] migrating categories: adding hide_from_all_gantt column');
+      db.exec(`ALTER TABLE categories ADD COLUMN hide_from_all_gantt INTEGER NOT NULL DEFAULT 0`);
+    }
+  } catch (e) {
+    console.error('[db] categories hide_from_all_gantt migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] categories hide_from_all_gantt migration failed:', e.message);
-}
 
-// Migration: categories.updated_at — needed for sync fingerprint. Without it
-// hide_from_all_gantt (and other in-place edits) don't change MAX(created_at)
-// so peers' version check wouldn't detect the change.
-//
-// SQLite ALTER ADD COLUMN 은 non-constant default (datetime('now')) 를 못 받음
-// → 빈 문자열로 추가 후, 기존 row 는 created_at 값으로 backfill (= 만들어진
-// 시점을 마지막 수정 시점으로 간주). 신규 row 는 routes/categories.js 가
-// INSERT 시 datetime('now') 명시.
-try {
-  const cols = db.prepare(`PRAGMA table_info(categories)`).all();
-  if (cols.length > 0 && !cols.some((c) => c.name === 'updated_at')) {
-    console.log('[db] migrating categories: adding updated_at column');
-    db.exec(`ALTER TABLE categories ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`);
-    db.exec(`UPDATE categories SET updated_at = created_at WHERE updated_at = ''`);
+  // Migration: categories.updated_at — needed for sync fingerprint. Without it
+  // hide_from_all_gantt (and other in-place edits) don't change MAX(created_at)
+  // so peers' version check wouldn't detect the change.
+  //
+  // SQLite ALTER ADD COLUMN 은 non-constant default (datetime('now')) 를 못 받음
+  // → 빈 문자열로 추가 후, 기존 row 는 created_at 값으로 backfill (= 만들어진
+  // 시점을 마지막 수정 시점으로 간주). 신규 row 는 routes/categories.js 가
+  // INSERT 시 datetime('now') 명시.
+  try {
+    const cols = db.prepare(`PRAGMA table_info(categories)`).all();
+    if (cols.length > 0 && !cols.some((c) => c.name === 'updated_at')) {
+      console.log('[db] migrating categories: adding updated_at column');
+      db.exec(`ALTER TABLE categories ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`);
+      db.exec(`UPDATE categories SET updated_at = created_at WHERE updated_at = ''`);
+    }
+  } catch (e) {
+    console.error('[db] categories updated_at migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] categories updated_at migration failed:', e.message);
-}
 
-// Sprint review tables — replicated across all team peers. Each peer's DB
-// holds: own groups (creator = '') AND cached copies of every other peer's
-// groups (creator = peer's display name). The composite PK (creator, id)
-// keeps locally-generated ids globally unique. Per-creator name uniqueness
-// only — different peers may each have a "Sprint 12".
-//
-// Migration is destructive for any prior prototype schema: an early local-only
-// version of this table existed without the `creator` column. Detect that by
-// checking for the column and drop+recreate if missing. Prototype data isn't
-// preserved because the table was never exposed to end users.
-try {
-  const groupCols = db.prepare(`PRAGMA table_info(sprint_groups)`).all();
-  const hasCreator = groupCols.some((c) => c.name === 'creator');
-  if (groupCols.length > 0 && !hasCreator) {
-    console.log('[db] dropping legacy sprint_groups table (no creator column) to rebuild');
-    db.exec(`DROP TABLE IF EXISTS sprint_group_members; DROP TABLE IF EXISTS sprint_groups;`);
-  }
-  db.exec(`
+  // Sprint review tables — replicated across all team peers. Each peer's DB
+  // holds: own groups (creator = '') AND cached copies of every other peer's
+  // groups (creator = peer's display name). The composite PK (creator, id)
+  // keeps locally-generated ids globally unique. Per-creator name uniqueness
+  // only — different peers may each have a "Sprint 12".
+  //
+  // Never discard prototype sprint data to force a schema match.
+  try {
+    const groupCols = db.prepare(`PRAGMA table_info(sprint_groups)`).all();
+    const hasCreator = groupCols.some((c) => c.name === 'creator');
+    if (groupCols.length > 0 && !hasCreator) {
+      throw Error('이전 실험용 스프린트 형식입니다. 원본을 보존하고 변환을 중단합니다.');
+    }
+    db.exec(`
     CREATE TABLE IF NOT EXISTS sprint_groups (
       creator     TEXT NOT NULL DEFAULT '',
       id          INTEGER NOT NULL,
@@ -418,18 +422,19 @@ try {
     CREATE INDEX IF NOT EXISTS idx_sprint_group_members_report
       ON sprint_group_members(report_owner, report_id);
   `);
-} catch (e) {
-  console.error('[db] sprint_groups migration failed:', e.message);
-}
+  } catch (e) {
+    console.error('[db] sprint_groups migration failed:', e.message);
+    throw e;
+  }
 
-// Imported peer archive tables — mirror the live data tables but per-owner.
-// When a teammate leaves the project, the coordinator imports a ZIP of that
-// peer's full data into these tables. Rows here are read-only from the UI;
-// mutating routes refuse to touch them (see route guards). Each (owner, id)
-// composite PK preserves the peer's local ids so internal FKs (category ↔
-// schedule, schedule ↔ report) remain intact across the import.
-try {
-  db.exec(`
+  // Imported peer archive tables — mirror the live data tables but per-owner.
+  // When a teammate leaves the project, the coordinator imports a ZIP of that
+  // peer's full data into these tables. Rows here are read-only from the UI;
+  // mutating routes refuse to touch them (see route guards). Each (owner, id)
+  // composite PK preserves the peer's local ids so internal FKs (category ↔
+  // schedule, schedule ↔ report) remain intact across the import.
+  try {
+    db.exec(`
     CREATE TABLE IF NOT EXISTS imported_categories (
       owner       TEXT NOT NULL,
       id          INTEGER NOT NULL,
@@ -533,15 +538,16 @@ try {
       source_host    TEXT
     );
   `);
-} catch (e) {
-  console.error('[db] imported_* migration failed:', e.message);
-}
+  } catch (e) {
+    console.error('[db] imported_* migration failed:', e.message);
+    throw e;
+  }
 
-// 공동작업 링크 — Teams 채팅 등에서 공유된 링크를 설명과 함께 보관하는 개인용
-// 목록. 팀 스냅샷/아카이브에는 포함하지 않는다 (본인 PC 에만 저장).
-// hidden = 1 은 「숨김」(소프트 숨김) — 목록 기본 보기에서만 빠지고 행은 유지.
-try {
-  db.exec(`
+  // 공동작업 링크 — Teams 채팅 등에서 공유된 링크를 설명과 함께 보관하는 개인용
+  // 목록. 팀 스냅샷/아카이브에는 포함하지 않는다 (본인 PC 에만 저장).
+  // hidden = 1 은 「숨김」(소프트 숨김) — 목록 기본 보기에서만 빠지고 행은 유지.
+  try {
+    db.exec(`
     CREATE TABLE IF NOT EXISTS collab_links (
       id           INTEGER PRIMARY KEY AUTOINCREMENT,
       url          TEXT NOT NULL,
@@ -556,106 +562,108 @@ try {
     );
     CREATE INDEX IF NOT EXISTS idx_collab_links_hidden ON collab_links(hidden);
   `);
-} catch (e) {
-  console.error('[db] collab_links migration failed:', e.message);
-}
-
-// Migration: 첨부파일 display_name 의 mojibake 일괄 교정. multer/busboy 가
-// Content-Disposition 의 filename 을 latin1 으로 디코드해서 한글 UTF-8 바이트
-// 가 깨진 상태로 DB 에 저장된 케이스가 있다. 이번 부팅에 한 번만 실행되어
-// 깨진 행만 골라 복구. schema_migrations 마커로 idempotent 보장.
-//
-// 안전장치:
-//  1. 이미 한글·CJK 가 들어 있으면 손대지 않음 (정상으로 간주)
-//  2. latin1→UTF-8 재해독 결과에 replacement char (U+FFFD) 가 있으면 폐기
-//  3. 재해독 결과가 한글·CJK 를 포함할 때만 채택 (mojibake → 한글 복원 케이스)
-//  4. 위 조건 모두 통과한 행만 UPDATE
-try {
-  const already = db
-    .prepare(`SELECT 1 FROM schema_migrations WHERE name = ?`)
-    .get('fix_attachments_mojibake_v1');
-  if (!already) {
-    const hasCjk = (s) => /[가-힯一-鿿぀-ヿ]/.test(s);
-    const hasLatin1Ext = (s) => /[-ÿ]/.test(s);
-    function tryFixMojibake(s) {
-      if (typeof s !== 'string' || !s) return null;
-      if (hasCjk(s)) return null;            // 이미 정상
-      if (!hasLatin1Ext(s)) return null;     // 깨질 여지 없는 ASCII
-      try {
-        const decoded = Buffer.from(s, 'latin1').toString('utf8');
-        if (decoded.includes('�')) return null;  // 잘못된 변환
-        if (!hasCjk(decoded)) return null;            // 한글 복원 아님 — 손대지 않음
-        return decoded;
-      } catch { return null; }
-    }
-    const rows = db.prepare(`SELECT id, display_name FROM attachments`).all();
-    const upd = db.prepare(`UPDATE attachments SET display_name = ? WHERE id = ?`);
-    let fixed = 0;
-    db.transaction(() => {
-      for (const r of rows) {
-        const candidate = tryFixMojibake(r.display_name);
-        if (candidate && candidate !== r.display_name) {
-          upd.run(candidate, r.id);
-          fixed += 1;
-        }
-      }
-      db.prepare(`INSERT INTO schema_migrations (name) VALUES (?)`)
-        .run('fix_attachments_mojibake_v1');
-    })();
-    if (fixed > 0) console.log(`[db] fix_attachments_mojibake_v1: ${fixed}개 행 복구`);
+  } catch (e) {
+    console.error('[db] collab_links migration failed:', e.message);
+    throw e;
   }
-} catch (e) {
-  console.error('[db] fix_attachments_mojibake_v1 migration failed:', e.message);
-}
 
-// Atomically invalidate snapshots even for same-second edits and child rows.
-// Replicated groups are caches and must not cause peer-to-peer update loops.
-db.transaction(() => {
-  db.exec(`CREATE TABLE IF NOT EXISTS sync_revision (
+  // Migration: 첨부파일 display_name 의 mojibake 일괄 교정. multer/busboy 가
+  // Content-Disposition 의 filename 을 latin1 으로 디코드해서 한글 UTF-8 바이트
+  // 가 깨진 상태로 DB 에 저장된 케이스가 있다. 이번 부팅에 한 번만 실행되어
+  // 깨진 행만 골라 복구. schema_migrations 마커로 idempotent 보장.
+  //
+  // 안전장치:
+  //  1. 이미 한글·CJK 가 들어 있으면 손대지 않음 (정상으로 간주)
+  //  2. latin1→UTF-8 재해독 결과에 replacement char (U+FFFD) 가 있으면 폐기
+  //  3. 재해독 결과가 한글·CJK 를 포함할 때만 채택 (mojibake → 한글 복원 케이스)
+  //  4. 위 조건 모두 통과한 행만 UPDATE
+  try {
+    const already = db
+      .prepare(`SELECT 1 FROM schema_migrations WHERE name = ?`)
+      .get('fix_attachments_mojibake_v1');
+    if (!already) {
+      const hasCjk = (s) => /[가-힯一-鿿぀-ヿ]/.test(s);
+      const hasLatin1Ext = (s) => /[-ÿ]/.test(s);
+      function tryFixMojibake(s) {
+        if (typeof s !== 'string' || !s) return null;
+        if (hasCjk(s)) return null;            // 이미 정상
+        if (!hasLatin1Ext(s)) return null;     // 깨질 여지 없는 ASCII
+        try {
+          const decoded = Buffer.from(s, 'latin1').toString('utf8');
+          if (decoded.includes('�')) return null;  // 잘못된 변환
+          if (!hasCjk(decoded)) return null;            // 한글 복원 아님 — 손대지 않음
+          return decoded;
+        } catch { return null; }
+      }
+      const rows = db.prepare(`SELECT id, display_name FROM attachments`).all();
+      const upd = db.prepare(`UPDATE attachments SET display_name = ? WHERE id = ?`);
+      let fixed = 0;
+      db.transaction(() => {
+        for (const r of rows) {
+          const candidate = tryFixMojibake(r.display_name);
+          if (candidate && candidate !== r.display_name) {
+            upd.run(candidate, r.id);
+            fixed += 1;
+          }
+        }
+        db.prepare(`INSERT INTO schema_migrations (name) VALUES (?)`)
+          .run('fix_attachments_mojibake_v1');
+      })();
+      if (fixed > 0) console.log(`[db] fix_attachments_mojibake_v1: ${fixed}개 행 복구`);
+    }
+  } catch (e) {
+    console.error('[db] fix_attachments_mojibake_v1 migration failed:', e.message);
+    throw e;
+  }
+
+  // Atomically invalidate snapshots even for same-second edits and child rows.
+  // Replicated groups are caches and must not cause peer-to-peer update loops.
+  db.transaction(() => {
+    db.exec(`CREATE TABLE IF NOT EXISTS sync_revision (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), epoch TEXT NOT NULL, revision INTEGER NOT NULL
   );
   INSERT OR IGNORE INTO sync_revision VALUES(1, hex(randomblob(16)), 0);`);
-  for (const table of ['categories', 'schedules', 'dependencies', 'reports',
-    'report_categories', 'report_schedules', 'attachments', 'report_comments',
-    'sprint_groups', 'sprint_group_members']) {
-    const owner = { sprint_groups: 'creator', sprint_group_members: 'group_creator' }[table];
-    for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
-      const refs = op === 'UPDATE' ? ['OLD', 'NEW'] : [op === 'DELETE' ? 'OLD' : 'NEW'];
-      const when = owner ? 'WHEN ' + refs.map(ref => `${ref}.${owner} = ''`).join(' OR ') : '';
-      db.exec(`CREATE TRIGGER IF NOT EXISTS revision_${table}_${op}
+    for (const table of ['categories', 'schedules', 'dependencies', 'reports',
+      'report_categories', 'report_schedules', 'attachments', 'report_comments',
+      'sprint_groups', 'sprint_group_members']) {
+      const owner = { sprint_groups: 'creator', sprint_group_members: 'group_creator' }[table];
+      for (const op of ['INSERT', 'UPDATE', 'DELETE']) {
+        const refs = op === 'UPDATE' ? ['OLD', 'NEW'] : [op === 'DELETE' ? 'OLD' : 'NEW'];
+        const when = owner ? 'WHEN ' + refs.map(ref => `${ref}.${owner} = ''`).join(' OR ') : '';
+        db.exec(`CREATE TRIGGER IF NOT EXISTS revision_${table}_${op}
         AFTER ${op} ON ${table} ${when} BEGIN
           UPDATE sync_revision SET revision = revision + 1 WHERE singleton = 1;
         END;`);
+      }
     }
-  }
-})();
-// Existing schedules use start-to-start with no delay. Keep the same
-// defaults for older peer archives that lack timing information.
-db.transaction(() => {
-  for (const table of ['dependencies', 'imported_dependencies']) {
-    const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
-    if (!columns.includes('relation')) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN relation TEXT NOT NULL DEFAULT 'SS'
+  })();
+  // Existing schedules use start-to-start with no delay. Keep the same
+  // defaults for older peer archives that lack timing information.
+  db.transaction(() => {
+    for (const table of ['dependencies', 'imported_dependencies']) {
+      const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+      if (!columns.includes('relation')) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN relation TEXT NOT NULL DEFAULT 'SS'
         CHECK(relation IN ('SS','FS','FF'))`);
-    }
-    if (!columns.includes('lag_days')) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN lag_days INTEGER NOT NULL DEFAULT 0
+      }
+      if (!columns.includes('lag_days')) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN lag_days INTEGER NOT NULL DEFAULT 0
         CHECK(lag_days BETWEEN 0 AND 3650)`);
+      }
     }
-  }
-})();
-db.exec(`CREATE TABLE IF NOT EXISTS work_info (
+  })();
+  db.exec(`CREATE TABLE IF NOT EXISTS work_info (
   schedule_id INTEGER PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
   person TEXT NOT NULL, hours REAL NOT NULL, target TEXT, milestone INTEGER NOT NULL DEFAULT 0
 );`);
-db.exec(`CREATE TABLE IF NOT EXISTS work_users(name TEXT PRIMARY KEY,role TEXT NOT NULL,salt TEXT NOT NULL,hash TEXT NOT NULL);
+  db.exec(`CREATE TABLE IF NOT EXISTS work_users(name TEXT PRIMARY KEY,role TEXT NOT NULL,salt TEXT NOT NULL,hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS work_trash(id INTEGER PRIMARY KEY,kind TEXT,label TEXT,payload TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS peer_journal(name TEXT PRIMARY KEY,endpoint TEXT,version TEXT,data TEXT,updated TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS work_docs(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,title TEXT,data TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);`);
-db.exec(`CREATE TABLE IF NOT EXISTS work_links(
+  db.exec(`CREATE TABLE IF NOT EXISTS work_links(
  source TEXT NOT NULL, external TEXT NOT NULL, schedule_id INTEGER NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
  PRIMARY KEY(source,external),UNIQUE(source,schedule_id));`);
-require('./scheduleTracking').install(db);
-require('./work/journal').install(db);
-module.exports = db;
-module.exports.DB_PATH = DB_PATH;
+  require('./scheduleTracking').install(db);
+  require('./work/journal').install(db);
+  require('./projects/schema')(db);
+}

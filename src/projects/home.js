@@ -1,11 +1,6 @@
 // Local display membership is independent of the publication allowlist.
 const db = require('../db');
 const tables = ['categories', 'schedules', 'reports', 'collab_links'];
-for (const table of tables)
-  db.exec(`CREATE TABLE IF NOT EXISTS local_${table}(
- item INTEGER NOT NULL REFERENCES ${table}(id) ON DELETE CASCADE,
- project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- PRIMARY KEY(item,project))`);
 const tasks = `SELECT schedule id FROM project_tasks WHERE project=@project
  UNION SELECT item FROM local_schedules WHERE project=@project`;
 const categories = `SELECT category_id id FROM schedules WHERE id IN (${tasks})

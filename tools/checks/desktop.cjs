@@ -37,6 +37,9 @@ const wait = require('node:timers/promises').setTimeout;
     await launch();
     url = 'http://127.0.0.1:' + fs.readFileSync(path.join(home, '.desktop-port'), 'utf8');
     assert.ok(log().includes('READY ' + url));
+    const working = fs.readFileSync(path.join(home, '.last-good'), 'utf8');
+    assert.match(working, /^[a-f0-9]{20}$/);
+    assert.ok(fs.existsSync(path.join(home, 'runtime', working, '.ready')));
     const call = async (route, body) => {
       const r = await fetch(
         url + '/api/' + route,
@@ -79,8 +82,44 @@ const wait = require('node:timers/promises').setTimeout;
     assert.equal((await (await call('schedules')).json())[0].title, '오프라인 설치');
     assert.equal(fs.readdirSync(path.join(home, 'runtime')).length, 1);
     assert.equal((await (await call('work/admin')).json()).backups.items.length, 1);
+    await stop();
+
+    // Exercise a rejected upgrade only in the disposable runtime. The launcher
+    // must run the last healthy release with the original DB after rollback.
+    const next = path.join(
+      home,
+      'runtime',
+      working === 'a'.repeat(20) ? 'b'.repeat(20) : 'a'.repeat(20)
+    );
+    fs.cpSync(path.join(home, 'runtime', working), next, { recursive: true });
+    const pkgPath = path.join(next, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const version = pkg.version;
+    pkg.version = '999.0.0';
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg));
+    fs.appendFileSync(
+      path.join(next, 'src/projects/schema.js'),
+      "\nconst install = module.exports; module.exports = db => { install(db); db.exec('DELETE FROM schedules'); };\n"
+    );
+    const node = path.join(next, process.platform === 'win32' ? 'node.exe' : 'node');
+    const recovering = run(node, ['src/desktop.js'], { cwd: next, env, timeout: 30000 });
+    recovering.catch(() => {});
+    let recovered;
+    for (let i = 0; i < 150; i++) {
+      recovered = await fetch(url + '/api/auth/me')
+        .then((r) => r.json())
+        .catch(() => null);
+      if (recovered?.recovered) break;
+      await wait(100);
+    }
+    assert.ok(recovered?.recovered);
+    assert.equal(recovered.version, version);
+    assert.equal((await (await call('schedules')).json())[0].title, '오프라인 설치');
+    assert.equal((await (await call('work/admin')).json()).backups.items[0].upgradeTo, pkg.version);
+    await stop();
+    await recovering;
     console.log(
-      'Desktop binary passed: offline setup, reuse, database, backup, Excel, browser quit and restart'
+      'Desktop binary passed: offline setup, reuse, database, backup, Excel, quit, restart and failed upgrade recovery'
     );
   } catch (err) {
     if (fs.existsSync(path.join(home, 'desktop.log'))) console.error(log());

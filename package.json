@@ -1,6 +1,6 @@
 {
   "name": "project-planner",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Category-based scheduler with DAG dependencies and daily reports",
   "main": "src/server.js",
@@ -10,6 +10,7 @@
   },
   "scripts": {
     "test": "node --test",
+    "prestart": "node tools/windows/update.cjs --if-enabled",
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "update-on-start": "node tools/windows/update.cjs",

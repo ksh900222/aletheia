@@ -138,6 +138,8 @@ app.get('/api/auth/me', (req, res) => {
     ip: clientIp(req),
     isOwner: req.isOwner,
     desktop: !!req.desktop && req.isOwner,
+    version: req.isOwner ? require('../package.json').version : undefined,
+    recovered: !!req.desktop && req.isOwner && process.env.ALETHEIA_RECOVERY === '1',
     legacyTeam: process.env.ALETHEIA_LEGACY_TEAM === '1' && !req.desktop,
     account: req.account?.name,
     canWrite: req.canWrite,

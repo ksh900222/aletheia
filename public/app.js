@@ -209,6 +209,11 @@ function applyReadOnlyMode(ip, opts) {
 const plannerAuth = (async () => {
   try {
     const me = await fetch('/api/auth/me').then((r) => r.json());
+    if (me.version) {
+      const release = document.createElement('small');
+      release.textContent = me.recovered ? '업데이트 실패 · 이전 버전 ' + me.version + ' 실행 중' : 'v' + me.version;
+      document.querySelector('.topbar h1').after(release);
+    }
     if (me.desktop) {
       const quit = document.createElement('button');
       quit.className = 'btn';

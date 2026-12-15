@@ -72,6 +72,43 @@ async function ready(root, url) {
   if (/^\.launch-\d+$/.test(ack)) fs.writeFileSync(path.join(root, ack), url);
 }
 
+// Record only a packaged runtime that actually opened the database and started.
+// A second click that merely reopened the previous version is not an upgrade.
+function runtimeId(root) {
+  const dir = path.dirname(__dirname);
+  return path.dirname(dir) === path.join(fs.realpathSync(root), 'runtime') &&
+    /^[a-f0-9]{20}$/.test(path.basename(dir))
+    ? path.basename(dir)
+    : null;
+}
+
+async function recover(root, error) {
+  const marker = path.join(root, '.last-good');
+  const current = runtimeId(root);
+  if (!current || !error.previousRelease || process.env.ALETHEIA_RECOVERY || !fs.existsSync(marker))
+    throw error;
+  const id = fs.readFileSync(marker, 'utf8');
+  if (!/^[a-f0-9]{20}$/.test(id) || id === current) throw error;
+  const dir = path.join(root, 'runtime', id);
+  if (
+    !fs.existsSync(path.join(dir, '.ready')) ||
+    JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version !== error.previousRelease
+  )
+    throw error;
+  console.error(error);
+  console.warn('[upgrade] 이전 버전으로 복구합니다.', error.previousRelease);
+  const child = spawn(path.join(dir, path.basename(process.execPath)), ['src/desktop.js'], {
+    cwd: dir,
+    windowsHide: true,
+    stdio: 'inherit',
+    env: { ...process.env, ALETHEIA_RECOVERY: '1' },
+  });
+  await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code) => (code === 0 ? resolve() : reject(error)));
+  });
+}
+
 async function launch() {
   if (!process.env.ALETHEIA_HOME) throw Error('데스크톱 앱의 데이터 폴더를 지정해주세요.');
   const root = require('./storageRoot');
@@ -123,8 +160,15 @@ async function launch() {
       process.env.ALETHEIA_TEST_MEMORY !== '1'
     )
       require('./work/vault')().apply();
-    app = require('./server');
+    try {
+      app = require('./server');
+    } catch (error) {
+      await new Promise((resolve) => server.close(resolve));
+      return recover(root, error);
+    }
     app.startServer(server);
+    const id = runtimeId(root);
+    if (id) fs.writeFileSync(path.join(root, '.last-good'), id, { mode: 0o600 });
     console.log('READY ' + url);
     await ready(root, url);
     return;
