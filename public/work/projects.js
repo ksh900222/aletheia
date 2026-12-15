@@ -116,7 +116,7 @@ function editor(p) {
  <div class="tools"><label>프로젝트 이름 · 공유 시 상대에게 표시<input required maxlength="50" name="title" value="${esc(p?.name)}"></label>
  <label>공유할 내 표시 이름<input required maxlength="50" name="alias" value="${esc(p?.alias)}"></label></div>
  <p>내 업무마다 비공개 또는 공유 대상을 고르세요. 공유 대상은 기기를 지정한 뒤에만 공개됩니다. 업무명, 계획일, 예상일, 상태가 공유됩니다.</p>
- <p class="note">일반 현황 공유에는 설명, 실적, 첨부, 개인 기록과 다른 사람의 일정이 포함되지 않습니다. 새 일정은 자동 선택되지 않습니다.</p>
+ <p class="note">일정·리포트 공유를 켠 기기에는 업무 설명과 실제 수행일도 보입니다. 새 일정은 직접 선택해야 합니다.</p>
  <div class="net-pick">${
    state.rows
      .map(
@@ -241,14 +241,14 @@ export function projects() {
         box(
           '팀원 현황 받기',
           `<div id="received-options"></div>
- <small>받은 업무는 다른 사람에게 전달되지 않습니다. 30초마다 자동으로 갱신합니다.</small><div id="net-people"></div>`
+ <small>홈에서 이 프로젝트를 선택해 팀원 리포트와 첨부를 확인하세요. 받은 업무는 다른 사람에게 전달되지 않습니다.</small><div id="net-people"></div>`
         ) +
         box(
           '내 현황 공유하기',
           `<div class="pair">공유 대상 업무 ${p.rows.length}건 · 공유 중인 기기 ${p.grants.length}대 <a href="#devices">연결 관리 →</a></div>
- <p class="note">선택한 상대에게 공유 시점의 프로젝트 이름과 내 표시 이름, 선택한 업무를 공개합니다. 이후 저장하는 업무도 포함됩니다.</p><p class="note">종료 시에는 회사 보관 담당 기기에 별도로 승인하세요. 해당 프로젝트의 내 전체 기록과 첨부를 30분간 받을 수 있습니다.</p>
- ${!approved.length ? '<a href="#devices">먼저 기기를 연결하세요.</a>' : target.length ? `<form id="share" class="tools"><label>공유할 기기<select required name="device">${opts([['', '기기 선택'], ...target.map((d) => [d.id, person(d)])])}</select></label><button>공유 시작</button></form>` : ''}
- ${p.grants.map((g) => `<p class="pair">${esc(person(approved.find((d) => d.id === g.device)))} · ${esc(g.title)} ${approval(g)} <button data-stop="${g.id}">공유 중지</button></p>`).join('')}`
+ <p class="note">일정·리포트 공유 시 선택한 업무의 상세 내용과 이 프로젝트의 기존·새 리포트, 업로드 첨부, 댓글, 스프린트 리뷰를 볼 수 있습니다. 비공개 업무에 연결한 리포트와 공유 제외 자료는 공개되지 않습니다.</p><p class="note">종료 시에는 회사 보관 담당 기기에 별도로 승인하세요. 해당 프로젝트의 내 전체 기록과 첨부를 30분간 받을 수 있습니다.</p>
+ ${!approved.length ? '<a href="#devices">먼저 기기를 연결하세요.</a>' : target.length ? `<form id="share" class="tools"><label>공유할 기기<select required name="device">${opts([['', '기기 선택'], ...target.map((d) => [d.id, person(d)])])}</select></label><label><input name="collaboration" type="checkbox" checked>일정 상세·리포트 공유</label><button>공유 시작</button></form>` : ''}
+ ${p.grants.map((g) => `<p class="pair">${esc(person(approved.find((d) => d.id === g.device)))} · ${esc(g.title)} · ${g.collaboration ? '일정·리포트 공유 중' : '일정 요약만 공유 중'} <button data-collaboration="${g.id}">${g.collaboration ? '일정 요약만 공유' : '리포트 공유 켜기'}</button> ${approval(g)} <button data-stop="${g.id}">공유 중지</button></p>`).join('')}`
         ) +
         '</div>' +
         box('내 업무 선택과 공개 범위', editor(p))
@@ -307,10 +307,29 @@ export function projects() {
       }
     }
     offers(state.network);
+    const scopeText =
+      '업무 설명·실제 수행일과 이 프로젝트의 기존·새 리포트, 업로드 첨부, 댓글과 스프린트 리뷰를 공개합니다. 상대도 댓글을 쓸 수 있습니다. 팀원 공유 제외 리포트와 비공개 일정은 제외됩니다.';
+    for (const g of p.grants) {
+      listen('[data-collaboration="' + g.id + '"]', 'click', async () => {
+        const enabled = !g.collaboration;
+        const detail = enabled
+          ? scopeText
+          : '업무명, 상태, 계획일과 예상일만 공개합니다. 이미 받은 파일은 회수할 수 없습니다.';
+        if (
+          !confirm(
+            `${p.name} · ${g.label} (${g.device.slice(0, 8)})\n${detail}\n공유 범위를 변경할까요?`
+          )
+        )
+          return;
+        await post('collaboration', { grant: g.id, enabled, rev: p.rev });
+        await state.reload();
+      });
+    }
     if ($('#share'))
       listen('#share', 'submit', async (e) => {
         e.preventDefault();
         const device = new FormData(e.target).get('device');
+        const collaboration = e.target.elements.collaboration.checked;
         const recipient = person(target.find((d) => d.id === device));
         if (
           !confirm(
@@ -319,11 +338,12 @@ export function projects() {
               p.name +
               ' 프로젝트와 저장된 업무 ' +
               p.rows.length +
-              '건을 공개할까요?'
+              '건을 공개할까요?\n' +
+              (collaboration ? scopeText : '일정 요약만 공유합니다.')
           )
         )
           return;
-        await post('share', { id, rev: p.rev, device });
+        await post('share', { id, rev: p.rev, device, collaboration });
         await state.reload();
       });
     listen('#received-options', 'submit', async (e) => {

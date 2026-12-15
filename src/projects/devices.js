@@ -138,6 +138,7 @@ function handle(id, public_key, ip, body) {
   if (body.op === 'probe') return { confirmed: true };
   if (body.op === 'approved') void verifyAddress(d, ip);
   if (body.op === 'list' || body.op === 'approved') return { offers: model.offers(id) };
+  if (body.op === 'collaboration') return require('./collaboration').handle(d, body);
   if (body.op === 'company') return require('./handoff').handle(id, body);
   check(body.op === 'read' && net.validId(body.uid));
   return { project: model.publish(id, body.uid) };
@@ -193,16 +194,17 @@ async function read(device, uid) {
   check(result.source === uid);
   return result;
 }
-async function company(device, uid, options) {
+async function exchange(device, uid, options, op) {
   const d = get(device);
   check(d?.state === 'approved' && net.validId(uid), 'disconnected');
-  const data = await net.request(keys(), d, { ...options, op: 'company', uid });
+  const data = await net.request(keys(), d, { ...options, op, uid });
   check(get(device)?.state === 'approved' && get(device).public_key === d.public_key, 'disconnected');
   if (data.error) throw Error(data.error);
   return data;
 }
 module.exports = {
-  company,
+  company: (device, uid, options) => exchange(device, uid, options, 'company'),
+  collaboration: (device, uid, options) => exchange(device, uid, options, 'collaboration'),
   keys,
   allowed,
   handle,

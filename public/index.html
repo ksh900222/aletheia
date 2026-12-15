@@ -99,6 +99,7 @@
           <div>
             <h2 id="all-reports-title">전체 리포트</h2>
             <p id="all-reports-summary" class="muted"></p>
+            <small id="member-report-status" class="muted"></small>
           </div>
           <div class="all-reports-toolbar">
             <label id="all-reports-owner-wrap" class="date-filter hidden">담당자
@@ -532,10 +533,11 @@
                   <input id="attachment-file-input" type="file" hidden multiple />
                 </label>
               </div>
-              <label id="report-exclude-from-team-wrap" class="report-exclude-toggle" title="체크 시 이 리포트는 다른 팀원에게 공유되지 않습니다. 작성자(본인)에게는 그대로 보입니다.">
+              <label id="report-exclude-from-team-wrap" class="report-exclude-toggle" title="평소 팀원 공유에서 본문과 첨부를 제외합니다. 회사 보관은 별도 승인 범위에 따릅니다.">
                 <span>팀원 공유 제외</span>
                 <input id="report-exclude-from-team" type="checkbox" />
               </label>
+              <small class="muted" id="report-project-sharing"></small>
             </div>
 
             <div class="modal-actions">

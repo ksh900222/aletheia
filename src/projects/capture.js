@@ -192,4 +192,4 @@ function collect(current, members, files) {
   };
 }
 
-module.exports = { collect, requirements, readFile, entries, filename, checksum, fileKey };
+module.exports = { locate, collect, requirements, readFile, entries, filename, checksum, fileKey };

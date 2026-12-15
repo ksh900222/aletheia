@@ -6,10 +6,12 @@ async function loadSprintGroups() {
   } catch {
     state.sprintGroups = [];
   }
+  if (state.projectId) state.sprintGroups.push(...(state.team.merged.groups || []));
 }
 
 async function selectSprintReviewView() {
   state.scope = 'sprint-review';
+  if (state.projectId) state.allReportsOwner = '';
   state.selectedCategoryId = null;
   state.expandConnected = false;
   // 진입 시 선택/모드 초기화
@@ -115,7 +117,7 @@ if (els.sprintReviewGroups) {
       const g = state.sprintGroups.find((x) => `${x.creator}:${x.id}` === key);
       if (!g) return;
       // 본인 그룹만 삭제 가능 — UI 에서 본인 chip 에만 × 가 붙음.
-      if (g.creator !== selfDisplayName()) return;
+      if (g.partial || g.creator !== selfDisplayName()) return;
       if (!confirm(`「${g.name}」을 삭제할까요? 그룹에 속한 리포트 자체는 삭제되지 않습니다.`)) return;
       try {
         await api('DELETE', `/api/sprint-groups/${g.id}`);
@@ -134,6 +136,7 @@ if (els.sprintReviewGroups) {
     const chip = e.target.closest('.sprint-group-chip');
     if (!chip) return;
     state.activeSprintGroupKey = chip.dataset.groupKey;
+    if (state.projectId) state.allReportsOwner = '';
     // 그룹 전환 시 진행 중인 「선택」 편집 모드는 취소.
     state.sprintReview.mode = false;
     state.sprintReview.selected.clear();
@@ -179,7 +182,7 @@ async function handleSprintReviewToggleInGroupView() {
   const grp = state.activeSprintGroupKey
     ? state.sprintGroups.find((g) => `${g.creator}:${g.id}` === state.activeSprintGroupKey)
     : null;
-  if (!grp || grp.creator !== me) return; // 안전장치 — 버튼이 보이지 않아야 정상
+  if (!grp || grp.partial || grp.creator !== me) return; // 안전장치 — 버튼이 보이지 않아야 정상
 
   if (!state.sprintReview.mode) {
     // 진입: 현재 그룹 멤버를 모두 pre-check
@@ -377,6 +380,7 @@ function openTeamReportViewer(r) {
   // handler can route to the right peer and report. For local reports viewed
   // by comment-only users, fall back to self.name (the host's own peer entry)
   // so submitTeamComment → /api/team/comment-out resolves a target.
+  m.dataset.source = r.sourceId || '';
   m.dataset.owner = effectiveOwner;
   m.dataset.reportId = String(r.id);
   renderTeamCommentsList(r.comments || [], effectiveOwner);
@@ -441,7 +445,7 @@ function renderCommentsInto(listId, countId, comments, opts) {
     li.appendChild(body);
 
     const actionParts = [];
-    if (editable && selfName && c.author === selfName) {
+    if (editable && (state.projectId ? c.mine : selfName && c.author === selfName)) {
       actionParts.push('<button type="button" class="btn-link" data-action="edit-comment">편집</button>');
       actionParts.push('<button type="button" class="btn-link btn-link-danger" data-action="remove-comment">삭제</button>');
     }
@@ -508,6 +512,7 @@ async function submitTeamComment() {
   }
   if (submitBtn) submitBtn.disabled = true;
   try {
+    if (state.projectId) return await projectComment('add', null, body);
     const res = await fetch('/api/team/comment-out', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

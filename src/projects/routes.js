@@ -135,6 +135,8 @@ post('forget', async ({ id }) => {
 });
 post('poll', () => refresh());
 post('share', model.share);
+post('collaboration', model.setCollaboration);
+router.use('/members', require('./memberRoutes'));
 post('company-consent', (body) => require('./handoff').approve(body));
 post('stop', ({ id }) => {
   require('./handoff').revoke(id);

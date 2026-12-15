@@ -505,6 +505,7 @@ registerPoll(checkAndReloadIfChanged, 3000);
 // Number of comments on this report authored by the current user. Used to
 // surface "내 코멘트 N" badges so commenters can locate their own threads.
 function countMyComments(r) {
+  if (state.projectId && r?.owner) return r.comments.filter((c) => c.mine).length;
   const selfName = (state.team.self && state.team.self.name) || '';
   if (!selfName || !r || !Array.isArray(r.comments)) return 0;
   return r.comments.filter((c) => c.author === selfName).length;

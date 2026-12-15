@@ -118,6 +118,7 @@ els.reportSearch.addEventListener('input', (e) => {
 // ---------- All-reports view ----------
 function reportMatchesQuery(r, q) {
   if (!q) return true;
+  if (r.owner?.toLowerCase().includes(q)) return true;
   if ((r.body || '').toLowerCase().includes(q)) return true;
   if ((r.report_date || '').includes(q)) return true;
   if ((r.categories || []).some((c) => (c.name || '').toLowerCase().includes(q))) return true;
@@ -227,12 +228,13 @@ function renderAllReportsView() {
   }
   const filtered = ownReports.concat(teamReports).concat(synthesized);
 
-  const filterActive = Boolean(q || from || to);
+  const total = state.allReports.length + (teamOn() ? state.team.merged.reports.length : 0);
+  const filterActive = Boolean(q || from || to || ownerSel || isSprintReviewScope);
   els.allReportsSummary.textContent = filterActive
-    ? `검색 결과 ${filtered.length}건 / 전체 ${state.allReports.length}건${
+    ? `검색 결과 ${filtered.length}건 / 전체 ${total}건${
         from || to ? ` · 기간: ${from || '처음'} ~ ${to || '끝'}` : ''
       }`
-    : `전체 ${state.allReports.length}건`;
+    : `전체 ${total}건`;
   els.allReportsSearch.value = state.allReportsQuery;
   els.allReportsDateFrom.value = state.allReportsDateFrom;
   els.allReportsDateTo.value = state.allReportsDateTo;
@@ -240,7 +242,7 @@ function renderAllReportsView() {
   if (filtered.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty muted';
-    empty.textContent = state.allReports.length === 0
+    empty.textContent = total === 0
       ? '아직 작성된 리포트가 없습니다.'
       : '검색 결과가 없습니다.';
     root.appendChild(empty);
@@ -352,7 +354,7 @@ function renderAllReportsView() {
     const sprintMode = state.sprintReview.mode &&
       (state.scope === 'all-reports' || state.scope === 'sprint-review');
     const reportKey = `${r.owner || ''}:${r.id}`;
-    const checkboxHtml = sprintMode
+    const checkboxHtml = sprintMode && !(state.projectId && r.owner)
       ? `<input type="checkbox" class="sprint-review-check" data-report-key="${escapeHtml(reportKey)}"${state.sprintReview.selected.has(reportKey) ? ' checked' : ''} />`
       : '';
     // 스냅샷 전용(원본 작성자 오프라인) 표시

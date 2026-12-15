@@ -36,7 +36,7 @@ async function initHomeProject() {
     frame.title = current.name + ' 동결 기록';
     frame.id = 'frozen-record';
     frame.src = '/api/work/projects/' + current.id + '/record/';
-    frame.setAttribute('sandbox','allow-downloads');
+    frame.setAttribute('sandbox', 'allow-downloads');
     $('.content').append(frame);
     return;
   }
@@ -46,52 +46,172 @@ async function initHomeProject() {
   els.deleteCategoryBtn.classList.add('hidden');
   els.editCategoryBtn.classList.add('hidden');
   $('#home-note').textContent = '새 업무는 기본 비공개 · 공유 설정은 프로젝트에서 변경';
-  function peers(p) {
-    const online = p.members.filter((m) => m.state === 'online');
-    const owner = (m) => m.alias + ' #' + m.id;
-    const rows = online.flatMap((m) =>
-      m.rows.map((r) => ({ ...r, category_id: m.id, owner: owner(m) }))
-    );
-    const categories = online.map((m) => ({
-      id: m.id,
-      owner: owner(m),
-      name: '공유 업무',
-      color: '#34a59b',
-    }));
-    const changed = JSON.stringify(state.team.merged.schedules) !== JSON.stringify(rows);
-    state.team.merged = { categories, schedules: rows, reports: [], dependencies: [] };
-    state.team.mergedLoadedFor = null;
-    state.team.peers = categories.map((c) => ({ name: c.owner }));
-    state.projectName = p.name;
-    return changed;
+  const views = new Map();
+  function sharingNote(p) {
+    const names = p.grants.filter((g) => g.collaboration).map((g) => g.label);
+    $('#report-project-sharing').textContent = names.length
+      ? '리포트 공유 대상 · ' +
+        names.join(', ') +
+        ' · 공유 제외를 체크하면 본문과 첨부를 공개하지 않습니다. 비공개 일정에 연결한 리포트는 자동으로 제외됩니다.'
+      : '';
   }
-  peers(current);
-  setInterval(async () => {
-    if (document.hidden || document.querySelector('.modal:not(.hidden),dialog[open]')) return;
-    try {
-      const next = (await api('GET', '/api/work/projects')).projects.find((p) => p.id === current.id);
-      if (!next || next.frozenAt) {
-        location.reload();
+  sharingNote(current);
+  let generation = 0;
+  let previousKey;
+  async function peers(p) {
+    const run = ++generation;
+    const online = p.members.filter((m) => m.state === 'online');
+    const sources = await Promise.all(
+      online.map(async (m) => {
+        const old = views.get(m.id);
+        try {
+          const update = await api('GET', memberUrl(m.id) + (old ? '?known=' + old.revision : ''));
+          return { m, view: update.unchanged ? old : update };
+        } catch (err) {
+          // Older peers can still publish the original schedule summary.
+          return { m, withdrawn: err.status === 410 };
+        }
+      })
+    );
+    if (run !== generation) return;
+    sharingNote(p);
+    views.clear();
+    const merged = { categories: [], schedules: [], reports: [], dependencies: [], groups: [] };
+    const versions = [];
+    for (const { m, view, withdrawn } of sources) {
+      if (withdrawn) continue;
+      const owner = (view?.alias || m.alias) + ' #' + m.id;
+      const category = { id: m.id, owner, name: '공유 업무', color: '#34a59b' };
+      merged.categories.push(category);
+      const schedules = new Map();
+      for (const row of view?.rows || m.rows) {
+        const item = { ...row, category_id: m.id, owner };
+        schedules.set(row.id, item);
+        merged.schedules.push(item);
+      }
+      versions.push([m.id, view?.revision || [m.alias, m.rows]]);
+      if (!view) continue;
+      views.set(m.id, view);
+      for (const r of view.reports) {
+        merged.reports.push({
+          ...r,
+          owner,
+          sourceId: m.id,
+          categories: [category],
+          schedules: r.schedule_ids.map((id) => schedules.get(id)),
+          attachments: r.attachments.map((a) => ({
+            ...a,
+            memberUrl: memberUrl(m.id) + '/' + r.id + '/files/' + a.id,
+          })),
+        });
+      }
+      for (const g of view.groups) {
+        merged.groups.push({
+          id: g.id,
+          name: g.name,
+          creator: owner,
+          partial: true,
+          member_count: g.ids.length,
+          members: g.ids.map((report_id) => ({ report_id, report_owner: owner })),
+        });
+      }
+    }
+    const summary = sources.filter((x) => !x.view && !x.withdrawn).map((x) => x.m.alias);
+    $('#member-report-status').textContent = p.members.length
+      ? '리포트 연결 ' +
+        views.size +
+        ' / ' +
+        p.members.length +
+        '명' +
+        (summary.length
+          ? ' · 일정만 표시 중 ' + summary.join(', ') + ' (상대 공유 설정과 앱 버전 확인)'
+          : '')
+      : '';
+    state.projectName = p.name;
+    const key = JSON.stringify(versions);
+    if (key === previousKey) return;
+    previousKey = key;
+    state.team.merged = merged;
+    state.team.peers = merged.categories.map((c) => ({ name: c.owner }));
+    renderCategories();
+    if (state.scope === 'sprint-review') {
+      await loadSprintGroups();
+      const keys = state.sprintGroups.map((g) => g.creator + ':' + g.id);
+      if (!keys.includes(state.activeSprintGroupKey)) state.activeSprintGroupKey = keys[0] || null;
+    }
+    if (['all', 'all-reports', 'sprint-review'].includes(state.scope)) renderCategoryView();
+    const modal = $('#team-report-viewer-modal');
+    if (!modal.classList.contains('hidden')) {
+      const r = merged.reports.find(
+        (r) => r.sourceId === Number(modal.dataset.source) && r.id === Number(modal.dataset.reportId)
+      );
+      if (!r) {
+        modal.classList.add('hidden');
+        showToast('팀원 연결 또는 리포트 공유 범위가 변경되었습니다.');
+      } else if (!modal.querySelector('.team-comment-edit-input')) {
+        const draft = $('#team-comments-input').value;
+        openTeamReportViewer(r);
+        $('#team-comments-input').value = draft;
+      }
+    }
+  }
+  state.refreshMembers = async () => {
+    const next = (await api('GET', '/api/work/projects')).projects.find((p) => p.id === current.id);
+    if (!next || next.frozenAt) {
+      location.reload();
+      return;
+    }
+    await peers(next);
+    if (initialRev !== next.rev && !document.querySelector('.modal:not(.hidden),dialog[open]')) {
+      if (state.sprintReview.mode || state.depDraft || document.querySelector('.batch-id:checked')) {
+        $('#home-note').textContent = '프로젝트가 변경됐습니다. 새로고침하세요.';
         return;
       }
-      if (initialRev !== next.rev) {
-        if (state.sprintReview.mode || state.depDraft || document.querySelector('.batch-id:checked')) {
-          $('#home-note').textContent = '프로젝트가 변경됐습니다. 새로고침하세요.';
-          return;
-        }
-        initialRev = next.rev;
-        selector.selectedOptions[0].textContent = next.name;
-        await refreshAll();
-        if (state.scope === 'all-reports') await selectAllReportsView();
-        if (state.scope === 'sprint-review') await selectSprintReviewView();
-        if (state.scope === 'collab') await selectCollabView();
+      initialRev = next.rev;
+      selector.selectedOptions[0].textContent = next.name;
+      await refreshAll();
+      if (state.scope === 'all-reports' || state.scope === 'sprint-review') {
+        await loadAllReports();
+        if (state.scope === 'sprint-review') await loadSprintGroups();
+        renderCategoryView();
       }
-      if (peers(next || { members: [], name: current.name })) {
-        renderCategories();
-        if (state.scope === 'all') renderCategoryView();
-      }
-    } catch {
-      $('#home-note').textContent = '프로젝트 상태를 갱신하지 못했습니다.';
+      if (state.scope === 'collab') await selectCollabView();
     }
-  }, 10000);
+  };
+  state.projectName = current.name;
+  void peers(current).catch(() => {
+    $('#home-note').textContent = '팀원 현황을 갱신하지 못했습니다.';
+  });
+  const poll = () => {
+    if (!document.hidden)
+      state.refreshMembers().catch(() => {
+        $('#home-note').textContent = '프로젝트 상태를 갱신하지 못했습니다.';
+      });
+  };
+  setInterval(poll, 10000);
+  document.addEventListener('visibilitychange', poll);
+}
+
+function memberUrl(source) {
+  return '/api/work/projects/members/' + state.projectId + '/' + source;
+}
+
+async function projectComment(action, id, text) {
+  const modal = $('#team-report-viewer-modal');
+  const source = Number(modal.dataset.source),
+    report = Number(modal.dataset.reportId);
+  if (!source || !report) return;
+  if (text && text.length > 4000) return showToast('댓글은 4,000자까지 입력할 수 있습니다.', 'error');
+  try {
+    await api('POST', memberUrl(source) + '/' + report + '/comments', { action, id, text });
+    if (Number(modal.dataset.source) === source && Number(modal.dataset.reportId) === report) {
+      if (action === 'add' && $('#team-comments-input').value.trim() === text)
+        $('#team-comments-input').value = '';
+      modal.querySelector('.team-comment-edit-wrapper')?.remove();
+    }
+    showToast(action === 'delete' ? '댓글을 삭제했습니다.' : '댓글을 저장했습니다.');
+  } catch (err) {
+    showToast('댓글을 변경할 수 없습니다. ' + err.message, 'error');
+  }
+  await state.refreshMembers().catch(() => showToast('팀원 현황을 다시 확인하세요.', 'error'));
 }

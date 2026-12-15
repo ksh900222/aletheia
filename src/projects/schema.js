@@ -29,6 +29,27 @@ CREATE TABLE IF NOT EXISTS devices(
 CREATE TABLE IF NOT EXISTS device_shares(
  id TEXT PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects ON DELETE CASCADE,
  device TEXT NOT NULL REFERENCES devices ON DELETE CASCADE, title TEXT NOT NULL, UNIQUE(project,device));
+-- Existing grants were approved for summary schedules only.
+CREATE TABLE IF NOT EXISTS project_collaboration(
+ grant_id TEXT PRIMARY KEY REFERENCES device_shares(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS project_comment_auth(
+ comment INTEGER PRIMARY KEY REFERENCES report_comments(id) ON DELETE CASCADE,
+ uid TEXT NOT NULL, device TEXT NOT NULL);
+-- Deleting a schedule also drops its report links. Don't let that turn a
+-- previously private or mixed report into a public stand-alone report.
+CREATE TRIGGER IF NOT EXISTS retain_report_privacy BEFORE DELETE ON schedules BEGIN
+ UPDATE reports SET exclude_from_team=1
+ WHERE exclude_from_team=0 AND id IN (
+   SELECT rs.report_id FROM report_schedules rs
+   WHERE rs.schedule_id=OLD.id AND EXISTS(
+     SELECT 1 FROM (
+       SELECT project FROM local_reports WHERE item=rs.report_id
+       UNION SELECT t.project FROM report_schedules r JOIN project_tasks t ON t.schedule=r.schedule_id
+       WHERE r.report_id=rs.report_id AND NOT EXISTS(SELECT 1 FROM local_reports WHERE item=rs.report_id)
+     ) p WHERE NOT EXISTS(SELECT 1 FROM project_tasks WHERE project=p.project AND schedule=OLD.id)
+   )
+ );
+END;
 CREATE TRIGGER IF NOT EXISTS share_created AFTER INSERT ON device_shares
  BEGIN UPDATE projects SET rev=rev+1 WHERE id=NEW.project; END;
 CREATE TRIGGER IF NOT EXISTS share_removed AFTER DELETE ON device_shares

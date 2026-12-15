@@ -155,6 +155,7 @@ function renderGantt() {
     bar.title = planShifted
       ? `${catLabel}${s.title}${ownerForTitle}\n계획: ${s.planned_start} ~ ${s.planned_end}\n예상(의존성 반영): ${s.actual_start} ~ ${s.actual_end}`
       : `${catLabel}${s.title}${ownerForTitle}\n${s.planned_start} ~ ${s.planned_end}`;
+    if (s.owner && s.description) bar.title += '\n' + s.description;
     if (s.baseline_start) {
       bar.title += '\n' + (s.baseline_source === 'migration' ? '도입 시 계획' : '최초 계획')
         + ' · ' + s.baseline_start + ' ~ ' + s.baseline_end;

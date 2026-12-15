@@ -1,4 +1,4 @@
-// This listener handles pairing and read-only projections. The planner
+// This listener handles pairing, project reads and scoped comments. The planner
 // and personal editing APIs are never mounted on this socket.
 const http = require('node:http');
 const crypto = require('node:crypto');
@@ -54,7 +54,7 @@ function validate(data) {
   });
   return { source: data.source, alias: data.alias, rows };
 }
-// Only encrypted pairing and read requests reach the LAN listener.
+// Only authenticated encrypted device requests reach application handlers.
 const validId = (id) => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
 function parse(code) {
   const m =
@@ -122,7 +122,7 @@ function serve(keys, lookup, handle) {
       return res.writeHead(404).end();
     try {
       const [, id, other] = match;
-      const packet = await bytes(req, 2048);
+      const packet = await bytes(req, 32 * 1024);
       if (!lookup(id, other)) throw Error();
       const key = keys.derive(id, other);
       const body = unseal(key, 'request' + req.url, packet);

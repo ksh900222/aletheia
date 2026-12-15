@@ -37,7 +37,8 @@ const deleteCommentStmt = db.prepare(
   `DELETE FROM report_comments WHERE id = ? AND report_id IN (SELECT id FROM reports WHERE exclude_from_team = 0) AND author = ?`
 );
 const getCommentStmt = db.prepare(
-  `SELECT id, report_id, author, body, created_at FROM report_comments WHERE id = ?`
+  `SELECT id, report_id, author, body, created_at FROM report_comments WHERE id = ?
+   AND NOT EXISTS (SELECT 1 FROM project_comment_auth a WHERE a.comment = report_comments.id)`
 );
 const reportExistsStmt = db.prepare(`SELECT 1 AS x FROM reports WHERE id = ? AND exclude_from_team = 0`);
 

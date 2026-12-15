@@ -67,7 +67,13 @@ if (process.argv[2] === 'member') {
     const day = (n) => new Date(Date.now() + 9 * 3600000 + 86400000 * n).toISOString().slice(0, 10);
     await post('categories', { name: '검증 프로젝트' });
     for (const title of [name === '설계' ? '부품 설계' : '시제품 시험', '공유하지 않을 개인 일정']) {
-      await post('schedules', { title, category_id: 1, planned_start: day(0), planned_end: day(3) });
+      await post('schedules', {
+        title,
+        description: name + ' 일정 설명',
+        category_id: 1,
+        planned_start: day(0),
+        planned_end: day(3),
+      });
     }
     await p.goto(base);
     await p.click('#projects-link');
@@ -268,6 +274,78 @@ if (process.argv[2] === 'member') {
       }
     );
     assert.ok(upload.ok());
+    const sprint = await p.request.post(b.base + '/api/sprint-groups', {
+      data: {
+        name: '검증 회고',
+        members: [{ report_id: remoteReport.id, snapshot_body: '이전 내용' }],
+      },
+    });
+    assert.ok(sprint.ok(), await sprint.text());
+    const live = await a.p.context().newPage();
+    live.setDefaultTimeout(6000);
+    live.on('dialog', (d) => d.accept());
+    live.on('pageerror', (e) => errors.push(e.message));
+    await live.goto(a.base);
+    await live.click('#all-view-btn');
+    await live.locator('.gantt-bar[data-owner][title*="일정 설명"]').first().click();
+    assert.equal(await live.inputValue('#schedule-form [name=description]'), '검증 일정 설명');
+    assert.ok(await live.isDisabled('#schedule-form [name=description]'));
+    await live.click('#schedule-modal [data-close]');
+    await live.click('#all-reports-btn');
+    await live.click('#all-reports-date-clear');
+    await live.selectOption('#all-reports-owner', { index: 2 });
+    assert.doesNotMatch(await live.innerText('#all-reports-content'), /현재 범위/);
+    await live
+      .locator('#all-reports-content .report-item-body')
+      .filter({ hasText: '팀원 최종 보고서' })
+      .first()
+      .click();
+    const file = live.locator('#team-report-viewer-attachments a');
+    const link = new URL(await file.getAttribute('href'), a.base).href;
+    assert.ok(link.startsWith(a.base + '/api/work/projects/members/1/'));
+    const [saved] = await Promise.all([live.waitForEvent('download'), file.click()]);
+    assert.deepEqual(fs.readFileSync(await saved.path()), original);
+    const addComment = async (text) => {
+      await live.fill('#team-comments-input', text);
+      await live.click('#team-comments-submit');
+      await live.getByText(text, { exact: true }).first().waitFor();
+    };
+    await addComment('확인 요청');
+    await live.click('#team-comments-list [data-action=edit-comment]');
+    await live.fill('.team-comment-edit-input', '확인 완료');
+    await live.click('#team-comments-list [data-action=save-comment]');
+    await live.getByText('확인 완료', { exact: true }).first().waitFor();
+    const readRemote = async () =>
+      (await (await p.request.get(b.base + '/api/reports/' + remoteReport.id)).json()).comments;
+    const [c] = await readRemote();
+    assert.equal(c.author, '설계');
+    assert.equal(c.body, '확인 완료');
+    await live.click('#team-comments-list [data-action=remove-comment]');
+    await live.waitForSelector('#team-comments-list .empty');
+    assert.deepEqual(await readRemote(), []);
+    await live.click('#team-report-viewer-modal [data-close]');
+    await live.click('#sprint-review-btn');
+    const chip = live.locator('.sprint-group-chip').filter({ hasText: '검증 회고' });
+    await chip.click();
+    assert.equal(await chip.locator('.delete').count(), 0);
+    assert.match(await live.innerText('#all-reports-content'), /팀원 최종 보고서/);
+    assert.doesNotMatch(await live.innerText('#all-reports-content'), /이전 내용/);
+    const reverse = await p.request.get(b.base + '/api/work/projects/members/1/1');
+    assert.ok(reverse.ok(), await reverse.text());
+    const contents = await reverse.json();
+    assert.equal(contents.reports[0].body, '현재 범위');
+    assert.doesNotMatch(JSON.stringify(contents), /다른 범위|혼합 리뷰|홈에서 생성/);
+    await p.click('[data-collaboration]');
+    await p.getByText('리포트 공유 켜기', { exact: true }).waitFor();
+    assert.ok(!(await live.request.get(link)).ok());
+    await live.reload();
+    await live.click('#all-reports-btn');
+    await live.click('#all-reports-date-clear');
+    await live.waitForSelector('#all-reports-owner-wrap:visible');
+    assert.doesNotMatch(await live.innerText('#all-reports-content'), /팀원 최종 보고서/);
+    await p.click('[data-collaboration]');
+    await p.getByText('일정 요약만 공유', { exact: true }).waitFor();
+    await live.close();
     await p.click('[data-company]');
     await p.getByText('보관 승인 취소', { exact: true }).waitFor();
     await home.click('#record-retry');
@@ -377,6 +455,7 @@ if (process.argv[2] === 'member') {
     await p.waitForFunction(() =>
       document.querySelector('#device-list')?.innerText.includes('연결된 기기 · 0')
     );
+    assert.ok(!(await a.p.request.get(link)).ok());
     assert.deepEqual(errors, []);
     console.log(
       'Two desktops passed: one approval, bidirectional sharing, home scope, private tasks, reports, sprint, collaboration, timeline, consent, mobile, revocation and disconnect'

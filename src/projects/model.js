@@ -78,7 +78,7 @@ function own(id, privateOnly = false) {
     .all(id);
   return { source: p.uid, alias: p.alias, rows };
 }
-function share({ id, device, rev }) {
+function share({ id, device, rev, collaboration }) {
   const p = editable(id);
   check(p.rev === rev, '저장된 공개 범위를 다시 확인하세요.');
   check(
@@ -86,7 +86,22 @@ function share({ id, device, rev }) {
       db.prepare("SELECT 1 FROM devices WHERE id=? AND state='approved'").get(device),
     '승인한 기기를 선택하세요.'
   );
-  db.prepare('INSERT INTO device_shares VALUES(?,?,?,?)').run(hex(16), id, device, p.name);
+  db.transaction(() => {
+    const grant = hex(16);
+    db.prepare('INSERT INTO device_shares VALUES(?,?,?,?)').run(grant, id, device, p.name);
+    if (collaboration === true) db.prepare('INSERT INTO project_collaboration VALUES(?)').run(grant);
+  })();
+}
+function setCollaboration({ grant, enabled, rev }) {
+  check(typeof grant === 'string' && typeof enabled === 'boolean');
+  db.transaction(() => {
+    const id = db.prepare('SELECT project FROM device_shares WHERE id=?').pluck().get(grant);
+    const current = editable(id);
+    if (enabled) check(current.rev === rev, '공유 설정을 다시 확인하세요.');
+    if (enabled) db.prepare('INSERT OR IGNORE INTO project_collaboration VALUES(?)').run(grant);
+    else db.prepare('DELETE FROM project_collaboration WHERE grant_id=?').run(grant);
+    db.prepare('UPDATE projects SET rev=rev+1 WHERE id=?').run(id);
+  })();
 }
 function offers(device) {
   return db
@@ -280,7 +295,7 @@ function list() {
             });
       const grants = db
         .prepare(
-          'SELECT g.id,d.label,g.device,g.title FROM device_shares g JOIN devices d ON d.id=g.device WHERE g.project=?'
+          'SELECT g.id,d.label,g.device,g.title,EXISTS(SELECT 1 FROM project_collaboration WHERE grant_id=g.id) collaboration FROM device_shares g JOIN devices d ON d.id=g.device WHERE g.project=?'
         )
         .all(p.id);
       for (const g of grants) g.companyUntil = require('./handoff').expiry(g.id);
@@ -307,6 +322,7 @@ module.exports = {
   own,
   publish,
   share,
+  setCollaboration,
   offers,
   peers,
   source,
