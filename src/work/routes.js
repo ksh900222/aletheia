@@ -18,4 +18,5 @@ router.use('/admin',require('./admin'));
 router.use('/planning',require('./planning'));
 router.use('/knowledge',require('./knowledge').router);
 router.use('/assistant',require('./assistant').router);
+router.use('/connectors',require('./connectors').router);
 module.exports=router;
