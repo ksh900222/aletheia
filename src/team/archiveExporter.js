@@ -14,7 +14,7 @@ const fs = require('fs');
 const archiver = require('archiver');
 const db = require('../db');
 
-const UPLOAD_DIR = path.resolve(__dirname, '..', '..', 'uploads');
+const UPLOAD_DIR = path.join(require('../storageRoot'), 'uploads');
 
 function collectOwnSnapshot() {
   // 「팀원 공유 제외」 리포트는 본인용이므로 leaving-the-team 아카이브에도

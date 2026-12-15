@@ -207,6 +207,24 @@ function applyReadOnlyMode(ip, opts) {
 (async () => {
   try {
     const me = await fetch('/api/auth/me').then((r) => r.json());
+    if (me.desktop) {
+      const quit = document.createElement('button');
+      quit.className = 'btn';
+      quit.textContent = '앱 종료';
+      quit.onclick = async () => {
+        if (!confirm('이 컴퓨터에서 실행 중인 Aletheia를 종료할까요?')) return;
+        try {
+          const res = await fetch('/api/desktop/quit', { method: 'POST', headers: { 'X-Aletheia': 'quit' } });
+          if (!res.ok) throw Error();
+          document.body.textContent = 'Aletheia를 종료했습니다. 창을 닫아도 됩니다.';
+          document.body.style.cssText = 'display:grid;place-items:center;height:100vh';
+          window.stop();
+        } catch {
+          alert('종료에 실패했습니다. 앱을 다시 열어 확인하세요.');
+        }
+      };
+      document.querySelector('.topbar').append(quit);
+    }
     if(me.account){
       document.body.classList.add('remote-account');
       const logout=document.createElement('button');

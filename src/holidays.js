@@ -14,7 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const FILE = path.resolve(__dirname, '..', 'data', 'holidays.json');
+const FILE = path.join(require('./storageRoot'), 'data', 'holidays.json');
 
 // Two sources, unioned for robustness:
 //   - date.nager.at: clean JSON, fast, but slow to pick up newly-declared

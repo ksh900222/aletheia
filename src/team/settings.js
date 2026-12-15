@@ -3,7 +3,7 @@ const path = require('path');
 
 const SETTINGS_PATH = process.env.TEAM_SETTINGS_JSON
   ? path.resolve(process.env.TEAM_SETTINGS_JSON)
-  : path.resolve(__dirname, '..', '..', 'data', 'team_settings.json');
+  : path.join(require('../storageRoot'), 'data', 'team_settings.json');
 
 const DEFAULTS = {
   self: { name: '', port: 3000 },

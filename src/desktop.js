@@ -1,0 +1,139 @@
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const host = '127.0.0.1';
+
+function openBrowser(url) {
+  if (process.env.ALETHEIA_NO_BROWSER === '1') return Promise.resolve();
+  const [command, ...args] =
+    process.platform === 'win32'
+      ? ['rundll32.exe', 'url.dll,FileProtocolHandler', url]
+      : process.platform === 'darwin'
+        ? ['/usr/bin/open', url]
+        : ['xdg-open', url];
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: 'ignore', windowsHide: true });
+    // A desktop opener may stay attached to the browser until its last window closes.
+    child.unref();
+    const timer = setTimeout(resolve, 1500);
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(Error('브라우저 열기 실패 · ' + url));
+    });
+  });
+}
+
+function probe(port, key, root) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host, port, path: '/api/desktop/status', agent: false }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200 && res.headers['x-aletheia-instance'] === key);
+    });
+    const timer = setTimeout(() => {
+      // A long SQLite restore can temporarily block the first app's event loop.
+      // Never open that same data directory again on a different port.
+      const file = path.join(root, '.desktop-port');
+      if (fs.existsSync(file) && Number(fs.readFileSync(file, 'utf8')) === port) {
+        reject(Error('기존 앱이 응답하지 않습니다. 복원 중이면 잠시 후 다시 열어주세요.'));
+      }
+      req.destroy();
+    }, 10000);
+    req.on('close', () => clearTimeout(timer));
+    req.on('error', () => resolve(false));
+  });
+}
+
+function bind(server, port) {
+  return new Promise((resolve, reject) => {
+    const failed = (err) => {
+      server.off('listening', ready);
+      if (err.code === 'EADDRINUSE' || err.code === 'EACCES') resolve(false);
+      else reject(err);
+    };
+    const ready = () => {
+      server.off('error', failed);
+      resolve(true);
+    };
+    server.once('error', failed).once('listening', ready).listen(port, host);
+  });
+}
+
+async function ready(root, url) {
+  await openBrowser(url);
+  const ack = process.env.ALETHEIA_ACK;
+  if (/^\.launch-\d+$/.test(ack)) fs.writeFileSync(path.join(root, ack), url);
+}
+
+async function launch() {
+  if (!process.env.ALETHEIA_HOME) throw Error('데스크톱 앱의 데이터 폴더를 지정해주세요.');
+  const root = require('./storageRoot');
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const key = createHash('sha256').update(fs.realpathSync(root)).digest('hex');
+  const file = path.join(root, '.desktop-port');
+  const previous = fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) : 0;
+  const ports = Array.from({ length: 32 }, (_, i) => 3000 + i);
+  if (ports.includes(previous)) ports.unshift(previous);
+  let app, port;
+  const server = http.createServer((req, res) => {
+    if (req.headers.host !== host + ':' + port) return res.writeHead(403).end();
+    if (req.url === '/api/desktop/status' && req.method === 'GET') {
+      return res
+        .writeHead(200, { 'X-Aletheia-Instance': key, 'Cache-Control': 'no-store' })
+        .end('ready');
+    }
+    if (req.url === '/api/desktop/quit') {
+      if (
+        req.method !== 'POST' ||
+        req.headers.origin !== 'http://' + host + ':' + port ||
+        req.headers['x-aletheia'] !== 'quit'
+      )
+        return res.writeHead(403).end();
+      res.once('finish', () => {
+        server.close();
+        process.emit('SIGTERM', 'SIGTERM');
+      });
+      return res.writeHead(204).end();
+    }
+    req.desktop = true;
+    app(req, res);
+  });
+  for (port of new Set(ports)) {
+    const url = 'http://' + host + ':' + port;
+    // Only the process that acquired the port may restore a backup or open the DB.
+    if (!(await bind(server, port))) {
+      if (!(await probe(port, key, root))) continue;
+      console.log('REOPEN ' + url);
+      await ready(root, url);
+      return;
+    }
+    fs.writeFileSync(file, String(port));
+    process.env.HOST = host;
+    process.env.PORT = String(port);
+    if (
+      !process.env.TEAM_PEERS_DB &&
+      !process.env.TEAM_SETTINGS_JSON &&
+      process.env.ALETHEIA_TEST_MEMORY !== '1'
+    )
+      require('./work/vault')().apply();
+    app = require('./server');
+    app.startServer(server);
+    console.log('READY ' + url);
+    await ready(root, url);
+    return;
+  }
+  throw Error('사용 가능한 로컬 포트가 없습니다.');
+}
+if (require.main === module)
+  launch().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+module.exports = { bind };

@@ -11,7 +11,7 @@ const Database = require('better-sqlite3');
 
 const DB_PATH = process.env.TEAM_PEERS_DB
   ? path.resolve(process.env.TEAM_PEERS_DB)
-  : path.resolve(__dirname, '..', '..', 'data', 'team_peers.db');
+  : path.join(require('../storageRoot'), 'data', 'team_peers.db');
 
 const DATA_DIR = path.dirname(DB_PATH);
 if (!fs.existsSync(DATA_DIR)) {

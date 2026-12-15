@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const Database = require('better-sqlite3');
 
-const DATA_DIR = path.resolve(__dirname, '..', 'data');
+const DATA_DIR = path.join(require('./storageRoot'), 'data');
 const DB_PATH = path.join(DATA_DIR, 'planner.db');
 
 if (!fs.existsSync(DATA_DIR)) {

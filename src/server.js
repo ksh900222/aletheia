@@ -138,6 +138,7 @@ app.get('/api/auth/me', (req, res) => {
   res.json({
     ip: clientIp(req),
     isOwner: req.isOwner,
+    desktop: !!req.desktop && req.isOwner,
     account: req.account?.name,
     canWrite: req.canWrite,
     canComment: req.canComment,
@@ -270,12 +271,13 @@ app.use((err, req, res, next) => {
 // Importing the Express app for tests should not start peer discovery,
 // announcements, backups or external holiday requests.
 module.exports = app;
+module.exports.startServer = startServer;
 if (require.main === module) startServer();
 
-function startServer() {
+function startServer(listener) {
   // Korean holiday cache: load from disk, then schedule daily refresh.
   holidays.load();
-  holidays.scheduleDaily();
+  if (process.env.ALETHEIA_OFFLINE !== '1') holidays.scheduleDaily();
 
   // Team peer config — peerWatcher delegates to peerStore (SQLite). Migration
   // from legacy CSV runs inside start() if the DB is empty. peerBroadcaster
@@ -317,7 +319,9 @@ function startServer() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT',  () => shutdown('SIGINT'));
 
-  app.listen(PORT, HOST, () => {
+  // The desktop launcher has already reserved a loopback port before opening SQLite.
+  if (listener) return listener;
+  return app.listen(PORT, HOST, () => {
     console.log(`project_planner listening on http://${HOST}:${PORT}`);
     if (HOST === '0.0.0.0') {
       console.log(`  (also reachable from other devices on this network)`);

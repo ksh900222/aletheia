@@ -5,7 +5,7 @@ const multer = require('multer');
 const db = require('../db');
 
 const UPLOAD_DIR = db.memory && process.env.ALETHEIA_TEST_UPLOADS
-  ? process.env.ALETHEIA_TEST_UPLOADS : path.resolve(__dirname, '..', '..', 'uploads');
+  ? process.env.ALETHEIA_TEST_UPLOADS : path.join(require('../storageRoot'), 'uploads');
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const storage = multer.diskStorage({

@@ -108,7 +108,7 @@ function pickPrimaryLanIp() {
 
 const LEGACY_CSV_PATH = process.env.TEAM_PEERS_CSV
   ? path.resolve(process.env.TEAM_PEERS_CSV)
-  : path.resolve(__dirname, '..', '..', 'data', 'team_peers.csv');
+  : path.join(require('../storageRoot'), 'data', 'team_peers.csv');
 
 let lastReloadedAt = null;
 let lastErrors = [];

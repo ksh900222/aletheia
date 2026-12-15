@@ -21,13 +21,13 @@ const exporter = require('../team/exporter');
 
 const router = express.Router();
 
-const UPLOAD_DIR = path.resolve(__dirname, '..', '..', 'uploads');
+const UPLOAD_DIR = path.join(require('../storageRoot'), 'uploads');
 const IMPORTED_DIR = path.join(UPLOAD_DIR, 'imported');
 if (!fs.existsSync(IMPORTED_DIR)) fs.mkdirSync(IMPORTED_DIR, { recursive: true });
 
 // Upload destination for incoming ZIPs — kept under data/ so server restart
 // doesn't lose them mid-import. Cleaned up after the import pipeline runs.
-const ZIP_TMP_DIR = path.resolve(__dirname, '..', '..', 'data', 'archive_uploads');
+const ZIP_TMP_DIR = path.join(require('../storageRoot'), 'data', 'archive_uploads');
 if (!fs.existsSync(ZIP_TMP_DIR)) fs.mkdirSync(ZIP_TMP_DIR, { recursive: true });
 
 const upload = multer({

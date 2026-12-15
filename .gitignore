@@ -51,3 +51,7 @@ output/
 /backup/
 /data/vault/
 /data/credentials/
+
+# Desktop packaging cache and generated application bundles
+/.desktop-build/
+/dist/

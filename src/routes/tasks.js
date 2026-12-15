@@ -10,7 +10,7 @@ const scheduler = require('../engine/scheduler');
 
 const router = express.Router();
 
-const UPLOAD_DIR = path.resolve(__dirname, '..', '..', 'uploads');
+const UPLOAD_DIR = path.join(require('../storageRoot'), 'uploads');
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const storage = multer.diskStorage({
