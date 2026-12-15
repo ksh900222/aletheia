@@ -2,11 +2,8 @@
 //
 // Concepts:
 //   - Entities are polymorphic: type ∈ { 'schedule', 'category' } + id.
-//   - Strong edge pred → succ (SS / Start-to-Start semantics):
-//       succ.actual_start must be ≥ pred.actual_start.
-//     Same start day is allowed; partial overlap is allowed; what is NOT
-//     allowed is succ starting BEFORE pred. When violated, cascade pulls
-//     pred earlier (auto_shift) or raises a conflict (warn_only).
+//   - Strong edges compare start/start, finish/start or finish/finish.
+//     Dates are inclusive. FS starts the next day, before any extra lag.
 //   - Weak edge A ↔ B (modeled as a single row): does NOT cascade. Used for slack display:
 //       slack_days(X) = max(0, max(actual_end of weak siblings) − X.actual_end)
 //   - Category as endpoint:
@@ -22,6 +19,7 @@ function parseDate(s) {
   return s ? new Date(`${s}T00:00:00Z`) : null;
 }
 function toISO(d) {
+  if (d.getUTCFullYear() < 0 || d.getUTCFullYear() > 9999) throw new Error('schedule_date_overflow');
   return d.toISOString().slice(0, 10);
 }
 function addDays(iso, days) {
@@ -120,7 +118,7 @@ function wouldCreateCycle(predType, predId, succType, succId, excludeEdgeId = nu
 function strongPredecessorsOf(type, id) {
   return db
     .prepare(
-      `SELECT pred_type, pred_id, on_delay
+      `SELECT *
          FROM dependencies
         WHERE link_type = 'strong' AND succ_type = ? AND succ_id = ?`
     )
@@ -139,14 +137,28 @@ function shiftScheduleBy(scheduleId, deltaDays) {
   ).run(newStart, newEnd, scheduleId);
 }
 
-// Backward BFS pass: starting from initial nodes, walk INTO each node and
-// pull binding preds earlier so pred.start == node.start (SS). Each pulled
-// pred is enqueued so its own preds are checked transitively.
-//
-// SS rule: succ.start ≥ pred.start. A pred is "binding" when pred.start
-// is currently > succ.start (i.e. succ has already moved earlier than pred).
-// Pulling sets pred.start = succ.start.
-function backwardPass(initial, result) {
+// Express all three constraints as a minimum start date. FF accounts for
+// the successor's duration, including the span of a category endpoint.
+function requiredStart(edge, predStart, predEnd, succStart, succEnd) {
+  const { relation, lag_days: lag } = edge;
+  if (!predStart || !succStart) return null;
+  if (relation === 'FS') return predEnd && addDays(predEnd, 1 + lag);
+  if (relation === 'FF') {
+    return predEnd && succEnd && addDays(predEnd, lag - diffDays(succStart, succEnd));
+  }
+  return addDays(predStart, lag);
+}
+
+function violation(e) {
+  const current = entityStart(e.succ_type, e.succ_id);
+  const required = requiredStart(e, entityStart(e.pred_type, e.pred_id),
+    e.relation === 'SS' ? null : entityEnd(e.pred_type, e.pred_id), current,
+    e.relation === 'FF' ? entityEnd(e.succ_type, e.succ_id) : null);
+  return required && current < required ? { current, required } : null;
+}
+
+// Preserve the edited anchor by bringing its binding predecessors forward.
+function backwardPass(initial, result, selected = new Set()) {
   const visited = new Set();
   const queue = [...initial];
   while (queue.length) {
@@ -155,20 +167,14 @@ function backwardPass(initial, result) {
     if (visited.has(key)) continue;
     visited.add(key);
 
-    // The "required" here is what *this* node demands of its preds:
-    // every pred must start ≤ node.start. We don't use requiredMinStart
-    // (that's for forward); we look at each pred's own start vs current.
-    const current = entityStart(node.type, node.id);
-    if (!current) continue;
-
-    const preds = strongPredecessorsOf(node.type, node.id);
-    for (const p of preds) {
-      const pStart = entityStart(p.pred_type, p.pred_id);
-      if (!pStart) continue;
-      if (pStart <= current) continue; // not binding — pred already starts ≤ succ
-
+    for (const p of strongPredecessorsOf(node.type, node.id)) {
+      // A selected successor can have a plan earlier than its forecast.
+      // Do not pull another selected job back to that plan during a group move.
+      if (selected.size > 1 && expandToScheduleIds(p.pred_type, p.pred_id).some(id => selected.has(id))) continue;
       if (p.on_delay === 'auto_shift') {
-        const delta = diffDays(pStart, current); // negative
+        const v = violation(p);
+        if (!v) continue;
+        const delta = diffDays(v.required, v.current);
         const ids = expandToScheduleIds(p.pred_type, p.pred_id);
         for (const sid of ids) shiftScheduleBy(sid, delta);
         const newStart = entityStart(p.pred_type, p.pred_id);
@@ -191,19 +197,39 @@ function backwardPass(initial, result) {
   }
 }
 
+// Process prerequisites first even if users linked the chain in reverse.
+// Legacy category endpoints can overlap their members, so retain the bounded
+// convergence pass for mixed graphs and for cycles in imported data.
+function orderedEdges(edges) {
+  if (edges.some(e => e.pred_type !== 'schedule' || e.succ_type !== 'schedule')) return edges;
+  const incoming = new Map(), outgoing = new Map();
+  for (const edge of edges) {
+    const {pred_id: from, succ_id: to} = edge;
+    if (!outgoing.has(from)) outgoing.set(from, []);
+    outgoing.get(from).push(edge);
+    incoming.set(to, (incoming.get(to) || 0) + 1);
+  }
+  const ready = [...outgoing.keys()].filter(id => !incoming.has(id));
+  const sorted = [];
+  for (const id of ready) {
+    for (const edge of outgoing.get(id) || []) {
+      sorted.push(edge);
+      const next = edge.succ_id;
+      incoming.set(next, incoming.get(next) - 1);
+      if (!incoming.get(next)) ready.push(next);
+    }
+  }
+  return sorted.length === edges.length ? sorted : edges;
+}
+
 // A category shift also changes its members' outgoing constraints. Revisit
 // every affected edge until stable, including branches not reached from the
 // edited node. A warning never moves a schedule, even with mixed predecessors.
 function settle(ids, result) {
   const scope = new Set(ids);
-  const edges = db.prepare(`SELECT * FROM dependencies
+  const edges = orderedEdges(db.prepare(`SELECT * FROM dependencies
     WHERE link_type='strong' ORDER BY id`).all().filter(e =>
-      expandToScheduleIds(e.pred_type, e.pred_id).some(id => scope.has(id)));
-  const violation = e => {
-    const required = entityStart(e.pred_type, e.pred_id);
-    const current = entityStart(e.succ_type, e.succ_id);
-    return current && required && current < required ? { current, required } : null;
-  };
+      expandToScheduleIds(e.pred_type, e.pred_id).some(id => scope.has(id))));
   // Overlapping category and schedule edges can imply impossible constraints.
   // Abort the transaction instead of committing a partially shifted result.
   for (let pass = 0; ; pass++) {
@@ -226,7 +252,7 @@ function settle(ids, result) {
     const v = violation(e);
     if (!v) continue;
     const { succ_type: type, succ_id: id } = e;
-    result.conflicts.push({ type, id, label: entityLabel(type, id),
+    result.conflicts.push({ type, id, edge_id: e.id, relation: e.relation, lag_days: e.lag_days, label: entityLabel(type, id),
       current_start: v.current, required_min_start: v.required,
       predecessor_label: entityLabel(e.pred_type, e.pred_id) });
   }
@@ -286,20 +312,32 @@ function collectStrongComponentSchedules(startScheduleId) {
   return [...visited];
 }
 
-// Preserve the edited schedule as an anchor before validating its whole component.
-function recomputeFromScheduleChange(id) {
+// Reset the union once. A group move must not overwrite the effect of
+// another anchor in the same component or depend on selection order.
+function recomputeFromScheduleChanges(changed, {forwardOnly = false} = {}) {
   return db.scheduleTransaction('recompute', () => {
     const result = { shifted: [], conflicts: [] };
-    const sched = getSchedule(id);
-    if (!sched) return result;
-    const ids = collectStrongComponentSchedules(id);
+    const scope = new Set();
+    const anchors = [];
+    for (const id of [...new Set(changed)].sort((a, b) => a - b)) {
+      const sched = getSchedule(id);
+      if (!sched) continue;
+      if (!scope.has(id)) {
+        for (const member of collectStrongComponentSchedules(id)) scope.add(member);
+      }
+      anchors.push({ type: 'schedule', id }, { type: 'category', id: sched.category_id });
+    }
+    if (!scope.size) return result;
+    const ids = [...scope];
     db.prepare(`UPDATE schedules SET actual_start = planned_start,
       actual_end = planned_end, updated_at = datetime('now')
       WHERE id IN (${ids.map(() => '?').join(',')})`).run(...ids);
-    backwardPass([{ type: 'schedule', id },
-      { type: 'category', id: sched.category_id }], result);
+    if (!forwardOnly) backwardPass(anchors, result, new Set(changed));
     return settle(ids, result);
   })();
+}
+function recomputeFromScheduleChange(id) {
+  return recomputeFromScheduleChanges([id]);
 }
 
 // Slack for a given schedule via weak edges (schedule ↔ schedule only for now).
@@ -365,6 +403,7 @@ function recomputeAll() {
 }
 
 module.exports = {
+  requiredStart, diffDays, recomputeFromScheduleChanges,
   recomputeFromScheduleChange,
   recomputeAll,
   slackDaysFor,

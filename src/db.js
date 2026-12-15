@@ -629,6 +629,21 @@ db.transaction(() => {
     }
   }
 })();
+// Existing schedules use start-to-start with no delay. Keep the same
+// defaults for older peer archives that lack timing information.
+db.transaction(() => {
+  for (const table of ['dependencies', 'imported_dependencies']) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+    if (!columns.includes('relation')) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN relation TEXT NOT NULL DEFAULT 'SS'
+        CHECK(relation IN ('SS','FS','FF'))`);
+    }
+    if (!columns.includes('lag_days')) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN lag_days INTEGER NOT NULL DEFAULT 0
+        CHECK(lag_days BETWEEN 0 AND 3650)`);
+    }
+  }
+})();
 require('./scheduleTracking').install(db);
 module.exports = db;
 module.exports.DB_PATH = DB_PATH;

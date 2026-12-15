@@ -113,12 +113,12 @@ async function importFromZipPath(zipPath) {
 
     const insDep = db.prepare(
       `INSERT INTO imported_dependencies
-        (owner, id, pred_type, pred_id, succ_type, succ_id, link_type, on_delay, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (owner, id, pred_type, pred_id, succ_type, succ_id, link_type, on_delay, created_at, relation, lag_days)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const r of data.dependencies || []) {
       insDep.run(owner, r.id, r.pred_type, r.pred_id, r.succ_type, r.succ_id,
-        r.link_type, r.on_delay, r.created_at);
+        r.link_type, r.on_delay, r.created_at, r.relation ?? 'SS', r.lag_days ?? 0);
     }
 
     const insRep = db.prepare(

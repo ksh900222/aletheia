@@ -40,7 +40,7 @@ app.use((req, res, next) => {
   const m = req.method;
   if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return next();
   res.on('finish', () => {
-    if (res.statusCode >= 200 && res.statusCode < 300) {
+    if (!res.locals.preview && res.statusCode >= 200 && res.statusCode < 300) {
       try {
         teamEvents.record('db_changed', {
           method: m,
@@ -253,7 +253,7 @@ app.use('/uploads', (req, res, next) => {
 app.use(express.static(path.resolve(__dirname, '..', 'public')));
 
 app.use((err, req, res, next) => {
-  if (err.message === 'schedule_constraints_unstable') {
+  if (err.message === 'schedule_constraints_unstable' || err.message === 'schedule_date_overflow') {
     return res.status(409).json({ error: err.message });
   }
   console.error(err);

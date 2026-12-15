@@ -151,6 +151,7 @@
               </select>
             </label>
             <button type="button" id="expand-connected-btn" class="btn cat-only" title="이 카테고리와 의존성으로 연결된 다른 카테고리·스케줄도 함께 표시">연결 포함 OFF</button>
+            <button type="button" class="btn" id="impact-ranking" title="내 전체 일정의 후속 업무와 충돌 분석">병목 분석</button>
             <button type="button" id="show-arrows-btn" class="btn" title="간트에서 의존성을 화살표로 표시">화살표 OFF</button>
             <button type="button" id="chain-sort-btn" class="btn" title="강한 연결로 묶인 항목들을 한 사슬씩 인접하게 배치">체인정렬 OFF</button>
             <div class="view-toggle">
@@ -384,12 +385,12 @@
     <div class="modal-card">
       <h3 id="dependency-modal-title">의존성 추가</h3>
       <p class="muted" style="margin: 0 0 12px;">
-        <b>선행(먼저 끝남) → 후행(나중에 시작)</b> 방향으로 등록하세요.<br />
+        <b>선행 → 후행</b> 방향으로 등록하세요.<br />
         예) 핸드폰 조립의 경우, 카메라/디스플레이가 <b>선행</b>, 핸드폰이 <b>후행</b>.
       </p>
       <form id="dependency-form">
         <div class="row">
-          <label>선행 종류 (먼저 끝남)
+          <label>선행 종류
             <select name="pred_type">
               <option value="schedule">스케줄</option>
               <!-- H-12: 카테고리 의존성 disable. 사용 안 함 (사용자 결정).
@@ -402,7 +403,7 @@
           </label>
         </div>
         <div class="row">
-          <label>후행 종류 (나중에 시작)
+          <label>후행 종류
             <select name="succ_type">
               <option value="schedule">스케줄</option>
               <!-- H-12: 카테고리 의존성 disable.
@@ -417,7 +418,7 @@
         <div class="row">
           <label>연결 유형
             <select name="link_type">
-              <option value="strong">strong (필수: 후행은 선행 이후 시작)</option>
+              <option value="strong">strong (일정 제약)</option>
               <option value="weak">weak (참고: 여유 표시만)</option>
               <option value="copy">copy (원본 → 사본 표시만)</option>
             </select>
@@ -427,6 +428,18 @@
               <option value="auto_shift">auto_shift (자동 정렬)</option>
               <option value="warn_only">warn_only (경고만)</option>
             </select>
+          </label>
+        </div>
+        <div class="dep-timing">
+          <label>강한 연결 기준
+            <select name="relation">
+              <option value="SS">SS · 선행 시작일 이후 시작 (당일 포함)</option>
+              <option value="FS">FS · 선행 종료 다음 날부터 시작</option>
+              <option value="FF">FF · 선행 종료일 이후 종료 (당일 포함)</option>
+            </select>
+          </label>
+          <label>추가 대기일 (달력일)
+            <input name="lag_days" type="number" min="0" max="3650" step="1" value="0" required />
           </label>
         </div>
         <div class="modal-actions">
@@ -502,7 +515,7 @@
       </p>
       <form id="dependency-create-form">
         <fieldset class="dep-side">
-          <legend>선행 (먼저 끝남, 선택)</legend>
+          <legend>선행 (선택)</legend>
           <div class="row">
             <label>종류
               <select name="pred_type">
@@ -537,7 +550,7 @@
         </fieldset>
 
         <fieldset class="dep-side">
-          <legend>후행 (나중에 시작, 선택)</legend>
+          <legend>후행 (선택)</legend>
           <div class="row">
             <label>종류
               <select name="succ_type">
@@ -555,9 +568,9 @@
         </fieldset>
 
         <div class="row">
-          <label>연결 유형 (양 엣지 공유)
+          <label>연결 유형 (양쪽에 적용)
             <select name="link_type">
-              <option value="strong">strong (필수: 후행은 선행 이후 시작)</option>
+              <option value="strong">strong (일정 제약)</option>
               <option value="weak">weak (참고: 여유 표시만)</option>
             </select>
           </label>
@@ -569,6 +582,18 @@
           </label>
         </div>
 
+        <div class="dep-timing">
+          <label>강한 연결 기준
+            <select name="relation">
+              <option value="SS">SS · 선행 시작일 이후 시작 (당일 포함)</option>
+              <option value="FS">FS · 선행 종료 다음 날부터 시작</option>
+              <option value="FF">FF · 선행 종료일 이후 종료 (당일 포함)</option>
+            </select>
+          </label>
+          <label>추가 대기일 (달력일)
+            <input name="lag_days" type="number" min="0" max="3650" step="1" value="0" required />
+          </label>
+        </div>
         <div class="modal-actions">
           <button type="button" class="btn" data-close>취소</button>
           <button type="submit" class="btn btn-primary">저장</button>
@@ -920,6 +945,15 @@
 
   <script src="/format.js"></script>
   <script src="/scheduleTracking.js"></script>
+  <dialog id="impact-dialog" aria-labelledby="impact-title">
+    <h2 id="impact-title"></h2>
+    <div class="impact-content"></div>
+    <form method="dialog">
+      <button id="impact-dismiss" class="btn" value="cancel" autofocus>취소</button>
+      <button id="impact-apply" class="btn btn-primary" value="apply">변경 적용</button>
+    </form>
+  </dialog>
+  <script src="/impact.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

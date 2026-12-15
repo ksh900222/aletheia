@@ -994,6 +994,11 @@ const SERVER_ERROR_MESSAGES = {
   no_edge: '선행 또는 후행 중 하나는 선택해야 합니다.',
   invalid_current: '"현재" 입력이 올바르지 않습니다.',
   invalid_link_type: '연결 유형이 올바르지 않습니다.',
+  preview_changed: '미리보기 이후 데이터가 바뀌었습니다. 새로고침 후 다시 시도해주세요.',
+  invalid_moves: '변경할 날짜와 일정을 확인해주세요.',
+  invalid_relation: '연결 기준을 선택해주세요.',
+  invalid_lag: '대기일은 0~3650 사이의 정수로 입력해주세요.',
+  schedule_date_overflow: '조정 결과가 지원하는 날짜 범위를 벗어납니다.',
   invalid_on_delay: '충돌 시 동작값이 올바르지 않습니다.',
   invalid_entity_type: '선행/후행 종류가 올바르지 않습니다.',
   invalid_id: '선택된 항목의 ID가 올바르지 않습니다.',
@@ -1596,37 +1601,15 @@ function drawDependencyArrows(grid, positions, totalWidth, totalHeight) {
     for (const s of state.team.merged.schedules) pushSchedToCat(s);
   }
 
-  function pickPredScheduleKey(d) {
+  function endpointKey(d, side, boundary) {
     const owner = d.owner || '';
-    if (d.pred_type === 'schedule') {
-      const k = depEndpointKey(owner, d.pred_id);
-      return positions.has(k) ? k : null;
-    }
+    const key = depEndpointKey(owner, d[side + '_id']);
+    if (d[side + '_type'] === 'schedule') return positions.has(key) ? key : null;
     let bestKey = null;
-    let bestRight = -Infinity;
-    for (const k of (schedulesByCat.get(depEndpointKey(owner, d.pred_id)) || [])) {
-      const p = positions.get(k);
-      if (p && p.right > bestRight) {
-        bestRight = p.right;
-        bestKey = k;
-      }
-    }
-    return bestKey;
-  }
-  function pickSuccScheduleKey(d) {
-    const owner = d.owner || '';
-    if (d.succ_type === 'schedule') {
-      const k = depEndpointKey(owner, d.succ_id);
-      return positions.has(k) ? k : null;
-    }
-    let bestKey = null;
-    let bestLeft = Infinity;
-    for (const k of (schedulesByCat.get(depEndpointKey(owner, d.succ_id)) || [])) {
-      const p = positions.get(k);
-      if (p && p.left < bestLeft) {
-        bestLeft = p.left;
-        bestKey = k;
-      }
+    for (const k of schedulesByCat.get(key) || []) {
+      const pos = positions.get(k);
+      const best = positions.get(bestKey);
+      if (pos && (!best || (boundary === 'left' ? pos.left < best.left : pos.right > best.right))) bestKey = k;
     }
     return bestKey;
   }
@@ -1636,21 +1619,28 @@ function drawDependencyArrows(grid, positions, totalWidth, totalHeight) {
   // get a small vertical offset so they remain visually distinguishable when
   // they share the same pred/succ pair as a strong edge.
   function drawOne(d, weakYOffset) {
-    const predKey = pickPredScheduleKey(d);
-    const succKey = pickSuccScheduleKey(d);
+    const relation = d.link_type === 'strong' ? d.relation || 'SS' : 'FS';
+    const origin = relation === 'SS' ? 'left' : 'right';
+    const destination = relation === 'FF' ? 'right' : 'left';
+    const predKey = endpointKey(d, 'pred', origin);
+    const succKey = endpointKey(d, 'succ', destination);
     if (!predKey || !succKey) return;
     const p = positions.get(predKey);
     const s = positions.get(succKey);
     if (!p || !s) return;
 
     const yOff = d.link_type === 'strong' ? 0 : weakYOffset;
-    const x1 = p.right;
+    const x1 = p[origin];
     const y1 = p.midY + yOff;
-    const x2 = s.left;
+    const x2 = s[destination];
     const y2 = s.midY + yOff;
     const off = 6;
     let path;
-    if (x2 > x1 + 4) {
+    if (origin === destination) {
+      const dir = origin === 'left' ? -1 : 1;
+      const bend = (dir < 0 ? Math.min(x1,x2) : Math.max(x1,x2)) + dir * 10;
+      path = `M ${x1} ${y1} H ${bend} V ${y2} H ${x2 + dir * 2}`;
+    } else if (x2 > x1 + 4) {
       path = `M ${x1} ${y1} L ${x1 + off} ${y1} L ${x1 + off} ${y2} L ${x2 - 2} ${y2}`;
     } else {
       const midY = (y1 + y2) / 2;
@@ -1674,6 +1664,7 @@ function drawDependencyArrows(grid, positions, totalWidth, totalHeight) {
       el.setAttribute('stroke-width', '1.8');
       el.setAttribute('marker-end', `url(#${ensureMarker(color)})`);
       el.classList.add('arrow-strong');
+      el.dataset.relation = relation;
     } else if (d.link_type === 'copy') {
       el.setAttribute('stroke-width', '1.6');
       el.setAttribute('stroke-dasharray', '1.5 4');
@@ -1753,13 +1744,11 @@ async function handleBarConnectionClick(schedule, linkType) {
           succ_type: existing.succ_type,
           succ_id: existing.succ_id,
           link_type: existing.link_type,
-          on_delay: existing.on_delay,
+          on_delay: existing.on_delay, relation: existing.relation, lag_days: existing.lag_days,
         },
       });
       state.redoStack = [];
-      await loadDependencies();
-      renderSchedules();
-      if (state.scope !== 'all') renderDependencies();
+      await refreshAfterHistoryAction();
     } catch (err) {
       alert(`의존성 해제 실패: ${mapServerError(err)}`);
     }
@@ -1780,9 +1769,7 @@ async function handleBarConnectionClick(schedule, linkType) {
       state.undoStack.push({ kind: 'dep-create', id: created.id, payload });
       state.redoStack = [];
     }
-    await loadDependencies();
-    renderSchedules();
-    if (state.scope !== 'all') renderDependencies();
+    await refreshAfterHistoryAction();
   } catch (err) {
     const map = {
       cycle_detected: '순환 의존이 발생합니다.',
@@ -1857,9 +1844,7 @@ async function applyUndoRecord(record) {
     } else if (record.kind === 'schedule-update') {
       await api('PUT', `/api/schedules/${record.id}`, record.before);
     } else if (record.kind === 'schedule-update-batch') {
-      for (const it of record.items) {
-        await api('PUT', `/api/schedules/${it.id}`, it.before);
-      }
+      await replayMoves(record.items, 'before');
     } else if (record.kind === 'schedule-create') {
       await api('DELETE', `/api/schedules/${record.id}`);
     } else {
@@ -1883,9 +1868,7 @@ async function applyRedoRecord(record) {
     } else if (record.kind === 'schedule-update') {
       await api('PUT', `/api/schedules/${record.id}`, record.after);
     } else if (record.kind === 'schedule-update-batch') {
-      for (const it of record.items) {
-        await api('PUT', `/api/schedules/${it.id}`, it.after);
-      }
+      await replayMoves(record.items, 'after');
     } else if (record.kind === 'schedule-create') {
       const created = await api('POST', '/api/schedules', record.payload);
       if (created && created.schedule && created.schedule.id) {
@@ -1946,6 +1929,7 @@ function syncGanttCopyCursor(e) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (document.querySelector('#impact-dialog[open]')) return;
   syncGanttCopyCursor(e);
   // ESC clears any active "modes" (dep-draft and/or sticky date focus) in
   // one keystroke. Both can be live at the same time (e.g. user starts a
@@ -2506,94 +2490,36 @@ function attachBarHoverHighlight(bar, schedule) {
   });
 }
 
-async function saveScheduleFromGantt(id, plannedStart, plannedEnd) {
-  // Capture the pre-PUT planned dates so Cmd/Ctrl+Z can restore them.
-  const before = findScheduleById(id);
-  const beforeData = before
-    ? {
-        planned_start: before.planned_start,
-        planned_end: before.planned_end,
-      }
-    : null;
-  try {
-    const res = await api('PUT', `/api/schedules/${id}`, {
-      planned_start: plannedStart,
-      planned_end: plannedEnd,
-    });
-    if (
-      beforeData &&
-      (beforeData.planned_start !== plannedStart ||
-        beforeData.planned_end !== plannedEnd)
-    ) {
-      state.undoStack.push({
-        kind: 'schedule-update',
-        id,
-        before: beforeData,
-        after: { planned_start: plannedStart, planned_end: plannedEnd },
-      });
-      state.redoStack = [];
-    }
-    await Promise.all([
-      loadSchedules(state.selectedCategoryId),
-      loadAllSchedules(),
-    ]);
-    renderSchedules();
-    if (res && res.cascade) reportCascade(res.cascade);
-  } catch (err) {
-    alert(`저장 실패: ${mapServerError(err)}`);
-    renderSchedules();
-  }
+async function saveScheduleFromGantt(id, planned_start, planned_end) {
+  return saveScheduleGroupFromGantt([{id,planned_start,planned_end}]);
 }
 
-// Move a group of schedules by the same delta in one user action (Shift+drag).
-// Each entry: { id, planned_start, planned_end }. We PUT them sequentially —
-// the server runs recompute after each, but we ignore the per-step cascade
-// reports and only fire one final reload+render. A single undo record covers
-// the whole batch so Cmd/Ctrl+Z reverses the group move atomically.
+async function replayMoves(items, direction) {
+  const moves = items.map(it => ({id:it.id, ...it[direction]}));
+  const {version} = await api('POST','/api/schedules/preview',{moves});
+  await api('POST','/api/schedules/apply',{moves,version});
+}
+
 async function saveScheduleGroupFromGantt(moves) {
   const items = [];
   for (const m of moves) {
-    const before = findScheduleById(m.id);
-    if (!before) continue;
-    if (
-      before.planned_start === m.planned_start &&
-      before.planned_end === m.planned_end
-    ) {
-      continue; // no-op for this schedule
-    }
-    items.push({
-      id: m.id,
-      before: {
-        planned_start: before.planned_start,
-        planned_end: before.planned_end,
-      },
-      after: {
-        planned_start: m.planned_start,
-        planned_end: m.planned_end,
-      },
-    });
-  }
-  if (items.length === 0) {
-    renderSchedules();
-    return;
+    const old = findScheduleById(m.id);
+    if (!old) { renderSchedules(); return; }
+    m.history_version = old.history_version;
+    items.push({ id:m.id,
+      before:{planned_start:old.planned_start, planned_end:old.planned_end},
+      after:{planned_start:m.planned_start, planned_end:m.planned_end} });
   }
   try {
-    let lastCascade = null;
-    for (const it of items) {
-      const res = await api('PUT', `/api/schedules/${it.id}`, it.after);
-      if (res && res.cascade) lastCascade = res.cascade;
-    }
-    state.undoStack.push({ kind: 'schedule-update-batch', items });
+    const version = await scheduleImpact.preview(moves);
+    if (!version) { renderSchedules(); return; }
+    await api('POST','/api/schedules/apply',{moves,version});
+    state.undoStack.push({kind:'schedule-update-batch',items});
     state.redoStack = [];
-    await Promise.all([
-      loadSchedules(state.selectedCategoryId),
-      loadAllSchedules(),
-    ]);
-    renderSchedules();
-    if (lastCascade) reportCascade(lastCascade);
+    await refreshAfterHistoryAction();
   } catch (err) {
-    alert(`그룹 이동 실패: ${mapServerError(err)}`);
-    renderSchedules();
+    alert(`이동 실패: ${mapServerError(err)}`);
+    await refreshAfterHistoryAction();
   }
 }
 
@@ -2686,7 +2612,9 @@ function renderDependencies() {
       <td class="muted">${prevCell.includes('—') ? '' : '→'}</td>
       <td><b>${curCell}</b></td>
       <td class="muted">${nextCell.includes('—') ? '' : '→'}</td>
-      <td>${nextCell}</td>
+      <td>${nextCell}${d.link_type === 'strong' ?
+        '<small class="performed-range">' + escapeHtml(d.relation || 'SS') +
+        (d.lag_days ? ' · +' + Number(d.lag_days) + '일' : '') + '</small>' : ''}</td>
       <td>${d.link_type === 'copy'
         ? '<span class="link-pill copy" title="Ctrl+Shift 드래그로 만든 사본 — 일정 계산에는 영향 없음">copy</span>'
         : `<span class="link-pill ${d.link_type}" data-action="cycle-link" data-id="${d.id}" role="button" title="클릭하여 strong/weak 전환">${d.link_type}</span>`}</td>
@@ -3186,6 +3114,8 @@ function openScheduleModal(schedule, options = {}) {
     ? (readOnly ? `스케줄 (읽기 전용)${ownerLabel}` : '스케줄 편집')
     : '스케줄 추가';
   els.scheduleForm.reset();
+  els.scheduleForm.dataset.originalStart = schedule?.planned_start || '';
+  els.scheduleForm.dataset.originalEnd = schedule?.planned_end || '';
   els.scheduleForm.dataset.editId = schedule ? schedule.id : '';
   els.scheduleForm.dataset.readOnly = readOnly ? '1' : '';
   // Preserve the schedule's own category_id during edit (matters in 전체 간트 /
@@ -3327,13 +3257,21 @@ els.scheduleForm.addEventListener('submit', async (e) => {
     try {
       let res;
       if (editId) {
+        const {originalStart, originalEnd} = els.scheduleForm.dataset;
+        if (payload.planned_start !== originalStart || payload.planned_end !== originalEnd) {
+          const version = await scheduleImpact.preview([{id:Number(editId),
+            planned_start: payload.planned_start, planned_end: payload.planned_end,
+            history_version: payload.history_version}]);
+          if (!version) return;
+          payload.preview_version = version;
+        }
         res = await api('PUT', `/api/schedules/${editId}`, payload);
       } else {
         res = await api('POST', '/api/schedules', payload);
       }
       closeScheduleModal();
       await refreshAll();
-      if (res && res.cascade) reportCascade(res.cascade);
+      if (!payload.preview_version && res && res.cascade) reportCascade(res.cascade);
     } catch (err) {
       alert(`저장 실패: ${mapServerError(err)}`);
     }
@@ -3423,6 +3361,14 @@ function populateEntitySelect(selectEl, type) {
   }
 }
 
+function syncTiming(form) {
+  const active = form.link_type.value === 'strong';
+  form.querySelector('.dep-timing').style.display = active ? '' : 'none';
+  form.lag_days.disabled = form.relation.disabled = !active;
+}
+for (const form of [els.dependencyForm, els.dependencyCreateForm]) {
+  form.link_type.addEventListener('change', () => syncTiming(form));
+}
 async function openDependencyModal(dep = null) {
   // Always refresh entity lists from the server so that just-created
   // categories / schedules show up in the dropdowns (and we don't silently
@@ -3459,6 +3405,9 @@ async function openDependencyModal(dep = null) {
 
   els.dependencyForm.link_type.value = dep?.link_type || 'strong';
   els.dependencyForm.on_delay.value = dep?.on_delay || 'auto_shift';
+  els.dependencyForm.relation.value = dep?.relation || 'SS';
+  els.dependencyForm.lag_days.value = dep?.lag_days || 0;
+  syncTiming(els.dependencyForm);
   els.dependencyModal.classList.remove('hidden');
 }
 function closeDependencyModal() {
@@ -3616,6 +3565,7 @@ function openDependencyCreate() {
       form.succ_type.value = '';
       form.link_type.value = 'strong';
       form.on_delay.value = 'auto_shift';
+      syncTiming(form);
       depCreateRefresh();
       // (H-12) 이전: 선택된 카테고리를 "현재"로 자동 프리셋 — 이제 schedule 만이라 의미 없음.
       // if (state.selectedCategoryId) {
@@ -3657,6 +3607,7 @@ els.dependencyCreateForm.addEventListener('submit', async (e) => {
       succ,
       link_type: form.link_type.value,
       on_delay: form.on_delay.value,
+      relation: form.relation.value, lag_days: Number(form.lag_days.value),
     };
     try {
       await api('POST', '/api/dependencies/triple', payload);
@@ -3687,6 +3638,8 @@ els.dependencyForm.addEventListener('submit', async (e) => {
     succ_id: Number(fd.get('succ_id')),
     link_type: fd.get('link_type'),
     on_delay: fd.get('on_delay'),
+    relation: fd.get('relation') ?? undefined,
+    lag_days: fd.has('lag_days') ? Number(fd.get('lag_days')) : undefined,
   };
   const editId = els.dependencyForm.dataset.editId;
   try {
@@ -3714,8 +3667,7 @@ els.dependencyRows.addEventListener('click', async (e) => {
     const next = dep.link_type === 'strong' ? 'weak' : 'strong';
     try {
       await api('PUT', `/api/dependencies/${id}`, { link_type: next });
-      await loadDependencies();
-      renderDependencies();
+      await refreshAfterHistoryAction();
     } catch (err) {
       alert(`유형 변경 실패: ${mapServerError(err)}`);
     }
@@ -3729,8 +3681,7 @@ els.dependencyRows.addEventListener('click', async (e) => {
     const next = dep.on_delay === 'auto_shift' ? 'warn_only' : 'auto_shift';
     try {
       await api('PUT', `/api/dependencies/${id}`, { on_delay: next });
-      await loadDependencies();
-      renderDependencies();
+      await refreshAfterHistoryAction();
     } catch (err) {
       alert(`충돌 시 동작 변경 실패: ${mapServerError(err)}`);
     }

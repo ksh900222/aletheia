@@ -5,33 +5,16 @@ const { wouldCreateCycle, entityExists, entityLabel } = scheduler;
 
 const router = express.Router();
 
-// For a dependency endpoint, return one schedule id we can hand to
-// recomputeFromScheduleChange — that function does a strong-component reset
-// which covers everything reachable, so any one schedule in the component
-// will do. For category endpoints, pick any member schedule.
-function endpointScheduleId(type, id) {
-  if (type === 'schedule') return id;
-  if (type === 'category') {
-    const r = db
-      .prepare(`SELECT id FROM schedules WHERE category_id = ? ORDER BY id ASC LIMIT 1`)
-      .get(id);
-    return r ? r.id : null;
-  }
-  return null;
-}
-
-// Recompute components touching the given dependency endpoints. Pred and
-// succ may resolve to the same component or to different ones; calling
-// recomputeFromScheduleChange on each distinct schedule covers both.
+// Editing links is not a request to move an intermediate job back to its
+// planned start. Settle affected components from their predecessors forward.
 function recomputeForEndpoints(endpoints) {
-  const seenSchedules = new Set();
-  for (const { type, id } of endpoints) {
-    const sid = endpointScheduleId(type, id);
-    if (sid !== null && !seenSchedules.has(sid)) {
-      seenSchedules.add(sid);
-      scheduler.recomputeFromScheduleChange(sid);
-    }
+  const ids = [];
+  for (const {type, id} of endpoints) {
+    const sid = type === 'schedule' ? id :
+      db.prepare('SELECT MIN(id) id FROM schedules WHERE category_id=?').get(id).id;
+    if (sid) ids.push(sid);
   }
+  scheduler.recomputeFromScheduleChanges(ids, {forwardOnly:true});
 }
 
 // H-12: 카테고리 의존성 disable (사용자 결정). 신규 생성/편집은 schedule
@@ -47,13 +30,13 @@ const listStmt = db.prepare(`SELECT * FROM dependencies ORDER BY id ASC`);
 const getStmt = db.prepare(`SELECT * FROM dependencies WHERE id = ?`);
 const insertStmt = db.prepare(
   `INSERT INTO dependencies
-     (pred_type, pred_id, succ_type, succ_id, link_type, on_delay)
-   VALUES (?, ?, ?, ?, ?, ?)`
+     (pred_type, pred_id, succ_type, succ_id, link_type, on_delay, relation, lag_days)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 );
 const updateStmt = db.prepare(
   `UPDATE dependencies
      SET pred_type = ?, pred_id = ?, succ_type = ?, succ_id = ?,
-         link_type = ?, on_delay = ?
+         link_type = ?, on_delay = ?, relation = ?, lag_days = ?
    WHERE id = ?`
 );
 const deleteStmt = db.prepare(`DELETE FROM dependencies WHERE id = ?`);
@@ -76,6 +59,10 @@ function validateDependencyPayload(payload, edgeIdForCycleExclude = null) {
   }
   if (!ON_DELAY.has(on_delay)) {
     return { error: 'invalid_on_delay' };
+  }
+  if (!['SS','FS','FF'].includes(payload.relation)) return { error: 'invalid_relation' };
+  if (!Number.isInteger(payload.lag_days) || payload.lag_days < 0 || payload.lag_days > 3650) {
+    return { error: 'invalid_lag' };
   }
   const pid = Number(pred_id);
   const sid = Number(succ_id);
@@ -142,6 +129,7 @@ router.post('/', (req, res) => {
     succ_id: body.succ_id,
     link_type: body.link_type,
     on_delay: body.on_delay ?? 'auto_shift',
+    relation: body.relation ?? 'SS', lag_days: body.lag_days ?? 0,
   };
   const v = validateDependencyPayload(payload);
   if (v.error) return res.status(400).json({ error: v.error });
@@ -157,9 +145,9 @@ router.post('/', (req, res) => {
         payload.succ_type,
         v.sid,
         payload.link_type,
-        payload.on_delay
+        payload.on_delay, payload.relation, payload.lag_days
       );
-      recomputeForEndpoints([
+      if (payload.link_type === 'strong') recomputeForEndpoints([
         { type: payload.pred_type, id: v.pid },
         { type: payload.succ_type, id: v.sid },
       ]);
@@ -221,6 +209,7 @@ router.post('/triple', (req, res) => {
       succ_id: Number(cur.id),
       link_type,
       on_delay,
+      relation: body.relation ?? 'SS', lag_days: body.lag_days ?? 0,
     });
   }
   if (hasSucc) {
@@ -232,6 +221,7 @@ router.post('/triple', (req, res) => {
       succ_id: Number(succ.id),
       link_type,
       on_delay,
+      relation: body.relation ?? 'SS', lag_days: body.lag_days ?? 0,
     });
   }
 
@@ -255,7 +245,7 @@ router.post('/triple', (req, res) => {
           p.succ_type,
           v.sid,
           p.link_type,
-          p.on_delay
+          p.on_delay, p.relation, p.lag_days
         );
         out.push(decorate(getStmt.get(info.lastInsertRowid)));
       }
@@ -266,7 +256,7 @@ router.post('/triple', (req, res) => {
         endpoints.push({ type: c.pred_type, id: c.pred_id });
         endpoints.push({ type: c.succ_type, id: c.succ_id });
       }
-      recomputeForEndpoints(endpoints);
+      if (link_type === 'strong') recomputeForEndpoints(endpoints);
       return out;
     })();
     res.status(201).json({ created });
@@ -294,6 +284,7 @@ router.put('/:id', (req, res) => {
     succ_id: body.succ_id ?? existing.succ_id,
     link_type: body.link_type ?? existing.link_type,
     on_delay: body.on_delay ?? existing.on_delay,
+    relation: body.relation ?? existing.relation, lag_days: body.lag_days ?? existing.lag_days,
   };
   const v = validateDependencyPayload(payload, id);
   if (v.error) return res.status(400).json({ error: v.error });
@@ -306,16 +297,16 @@ router.put('/:id', (req, res) => {
         payload.succ_type,
         v.sid,
         payload.link_type,
-        payload.on_delay,
+        payload.on_delay, payload.relation, payload.lag_days,
         id
       );
       // Recompute components on both sides of BOTH the old and new edges so
       // any state we cleared by re-pointing/re-typing the edge gets settled.
-      recomputeForEndpoints([
-        { type: existing.pred_type, id: existing.pred_id },
-        { type: existing.succ_type, id: existing.succ_id },
+      if (existing.link_type === 'strong' || payload.link_type === 'strong') recomputeForEndpoints([
         { type: payload.pred_type, id: v.pid },
         { type: payload.succ_type, id: v.sid },
+        { type: existing.pred_type, id: existing.pred_id },
+        { type: existing.succ_type, id: existing.succ_id },
       ]);
     })();
     res.json(decorate(getStmt.get(id)));
@@ -336,7 +327,7 @@ router.delete('/:id', (req, res) => {
   const changes = db.scheduleTransaction('dependency', () => {
     const info = deleteStmt.run(id);
     if (info.changes === 0) return 0;
-    recomputeForEndpoints([
+    if (existing.link_type === 'strong') recomputeForEndpoints([
       { type: existing.pred_type, id: existing.pred_id },
       { type: existing.succ_type, id: existing.succ_id },
     ]);

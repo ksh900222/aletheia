@@ -4,6 +4,8 @@ const scheduler = require('../engine/scheduler');
 
 const router = express.Router();
 const tracking = require('../scheduleTracking');
+const impact = require('../engine/impact');
+const {computeVersion} = require('../team/exporter');
 router.use((req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
   next();
@@ -15,6 +17,17 @@ const getTracking = db.prepare(`SELECT baseline_start, baseline_end, baseline_so
 const setDates = db.prepare('UPDATE schedule_tracking SET performed_start=?, performed_end=? WHERE schedule_id=?');
 const history = db.prepare(`SELECT id, recorded_at, source, changes FROM schedule_history
   WHERE schedule_id=? AND id < ? ORDER BY id DESC LIMIT 21`);
+
+router.get('/analysis/bottlenecks', (req, res) => res.json(impact.bottlenecks()));
+for (const path of ['/preview','/apply']) {
+  router.post(path, (req, res) => {
+    const preview = path === '/preview';
+    if (preview) res.locals.preview = true;
+    const result = impact.run(req.body, preview, req.isOwner);
+    if (result.error) return res.status(result.status || 400).json({error:result.error});
+    res.json(result);
+  });
+}
 
 router.get('/:id/history', (req, res) => {
   const id = Number(req.params.id);
@@ -177,6 +190,9 @@ router.put('/:id', (req, res) => {
   if (!existing) return res.status(404).json({ error: 'not_found' });
 
   const body = req.body || {};
+  if (body.preview_version !== undefined && body.preview_version !== computeVersion()) {
+    return res.status(409).json({error:'preview_changed'});
+  }
   const tracked = getTracking.get(id);
   if (req.isOwner && body.history_version !== undefined && body.history_version !== tracked.history_version) {
     return res.status(409).json({ error: 'schedule_changed' });
