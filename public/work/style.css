@@ -33,3 +33,5 @@ pre,.pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
 summary{cursor:pointer;color:var(--primary-hover);padding:6px 0}
 @media(max-width:810px){.split{grid-template-columns:1fr}header nav{order:3;flex-basis:100%}.kpis{grid-template-columns:1fr 1fr}.box{padding:12px}.bars{gap:2px}}
 @media print{body{background:white!important;color:black!important}header,.tools,button:not(.kpis button,.bars button,.heat button),#msg{display:none!important}.box,.kpis button,pre{background:white;color:black;overflow:visible;break-inside:avoid}main{padding:0}*{print-color-adjust:exact}table{white-space:normal;font-size:10px}}
+.branch{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;align-items:center;text-align:center;gap:8px;margin:18px 0;min-width:440px}
+.branch>div{display:grid;gap:8px;overflow-wrap:anywhere}

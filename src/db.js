@@ -653,5 +653,6 @@ CREATE TABLE IF NOT EXISTS work_trash(id INTEGER PRIMARY KEY,kind TEXT,label TEX
 CREATE TABLE IF NOT EXISTS peer_journal(name TEXT PRIMARY KEY,endpoint TEXT,version TEXT,data TEXT,updated TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS work_docs(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,title TEXT,data TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);`);
 require('./scheduleTracking').install(db);
+require('./work/journal').install(db);
 module.exports = db;
 module.exports.DB_PATH = DB_PATH;

@@ -21,3 +21,21 @@ test('SS and FF constraints, milestones and completed work',()=>{
  assert.deepEqual(jobs.map(t=>[t.hours,t.end]),[[16,'2026-12-21'],[0,'2026-12-21'],[8,'2026-12-22']]);
  assert.throws(()=>solve([task(1)],[edge(1,'SS')],[]),/순환/);
 });
+const db=require('../src/db');
+const {clone,search}=require('../src/work/knowledge');
+const {at}=require('../src/work/journal');
+test('time travel survives deletion, template keeps relative dates and internal edges only',()=>{
+ db.exec(`INSERT INTO categories(name) VALUES('시험');
+ INSERT INTO schedules(category_id,title,planned_start,planned_end,status) VALUES
+ (1,'문서 검토','2026-01-01','2026-01-01','done'),(1,'배포','2026-01-02','2026-01-03','pending');
+ INSERT INTO dependencies(pred_type,pred_id,succ_type,succ_id,link_type,relation) VALUES('schedule',1,'schedule',2,'strong','FS');`);
+ db.exec("UPDATE work_journal SET stamp='2026-01-01T00:00:00.000Z'");
+ assert.equal(clone({name:'다음',category_id:1,start:'2026-03-01'}).count,2);
+ assert.equal(db.prepare('SELECT status FROM schedules WHERE id=3').get().status,'pending');
+ assert.equal(db.prepare('SELECT planned_end FROM schedules WHERE id=4').get().planned_end,'2026-03-03');
+ assert.equal(db.prepare('SELECT succ_id FROM dependencies WHERE pred_id=3').get().succ_id,4);
+ assert.equal(search('문서',3).length,1);
+ db.exec('DELETE FROM schedules WHERE id=1');
+ assert.equal(at(db,'2026-01-02').schedules.length,2);
+ assert.equal(at(db,'9999').schedules.length,3);
+});
