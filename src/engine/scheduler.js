@@ -288,7 +288,7 @@ function collectStrongComponentSchedules(startScheduleId) {
 
 // Preserve the edited schedule as an anchor before validating its whole component.
 function recomputeFromScheduleChange(id) {
-  return db.transaction(() => {
+  return db.scheduleTransaction('recompute', () => {
     const result = { shifted: [], conflicts: [] };
     const sched = getSchedule(id);
     if (!sched) return result;
@@ -334,7 +334,7 @@ function slackDaysFor(scheduleId) {
 function recomputeAll() {
   const result = { shifted: [], conflicts: [] };
 
-  return db.transaction(() => {
+  return db.scheduleTransaction('recompute', () => {
     db.prepare(
       `UPDATE schedules
           SET actual_start = planned_start,

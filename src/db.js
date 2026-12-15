@@ -629,5 +629,6 @@ db.transaction(() => {
     }
   }
 })();
+require('./scheduleTracking').install(db);
 module.exports = db;
 module.exports.DB_PATH = DB_PATH;

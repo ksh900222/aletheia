@@ -92,7 +92,7 @@ router.delete('/:id', (req, res) => {
   // Atomic: collect external neighbors, drop the polymorphic deps that touch
   // this category, delete the row, then recompute every external neighbor —
   // all inside one transaction so a partial result can't escape.
-  const found = db.transaction(() => {
+  const found = db.scheduleTransaction('category', () => {
     // Schedules in OTHER categories tied via strong edges to this category,
     // either via category endpoint or via direct schedule endpoint to one of
     // its members. Without this re-cascade those external neighbors keep any

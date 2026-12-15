@@ -170,8 +170,8 @@
               <th style="width: 100px">계획 시작</th>
               <th style="width: 100px">계획 종료</th>
               <th style="width: 60px">일수</th>
-              <th style="width: 100px">실제 시작</th>
-              <th style="width: 100px">실제 종료</th>
+              <th style="width: 100px">예상 시작</th>
+              <th style="width: 100px">예상 종료</th>
               <th style="width: 70px">여유</th>
               <th style="width: 110px">상태</th>
               <th style="width: 130px"></th>
@@ -329,8 +329,8 @@
         <label>제목<input name="title" required maxlength="200" /></label>
         <label>설명<textarea name="description" rows="2"></textarea></label>
         <div class="row">
-          <label>시작일<input name="planned_start" type="date" required /></label>
-          <label>종료일<input name="planned_end" type="date" required /></label>
+          <label>계획 시작일<input name="planned_start" type="date" required /></label>
+          <label>계획 종료일<input name="planned_end" type="date" required /></label>
           <label>계획일수<input name="planned_days" type="number" min="1" step="1" /></label>
         </div>
         <div class="row">
@@ -352,6 +352,24 @@
             </select>
           </label>
         </div>
+        <section id="tracking-panel" hidden aria-label="개인 일정 기록">
+          <div id="tracking-summary">
+            <div><span id="tracking-origin"></span><strong id="tracking-base"></strong></div>
+            <div><span>저장된 예상</span><strong id="tracking-forecast"></strong></div>
+            <div id="tracking-diff" aria-live="polite"></div>
+          </div>
+          <div class="row">
+            <label>실제 시작일<input type="date" name="performed_start" /></label>
+            <label>실제 완료일<input type="date" name="performed_end" /></label>
+          </div>
+          <small>실제 수행일은 직접 입력하며 변경 이력과 함께 이 PC에만 저장됩니다.</small>
+          <details id="tracking-history">
+            <summary>변경 이력</summary>
+            <ol id="tracking-entries"></ol>
+            <button type="button" class="btn" id="tracking-more" hidden>이전 기록 더 보기</button>
+          </details>
+          <p role="status" id="tracking-notice"></p>
+        </section>
         <div class="modal-actions">
           <button type="button" id="schedule-delete-btn" class="btn btn-danger hidden">삭제</button>
           <button type="button" class="btn" data-close>취소</button>
@@ -901,6 +919,7 @@
   </div>
 
   <script src="/format.js"></script>
+  <script src="/scheduleTracking.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

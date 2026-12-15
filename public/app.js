@@ -207,6 +207,7 @@ function applyReadOnlyMode(ip, opts) {
 (async () => {
   try {
     const me = await fetch('/api/auth/me').then((r) => r.json());
+    state.isOwner = !!me.isOwner;
     state.clientIp = me.ip || null;
     state.commenterName = me.commenterName || '';
     if (!me.canWrite) applyReadOnlyMode(me.ip, { canComment: !!me.canComment });
@@ -599,7 +600,9 @@ function renderSchedules() {
         <button class="btn btn-danger" data-action="delete-schedule" data-id="${s.id}">삭제</button>
       </td>`;
     tr.innerHTML = `
-      <td>${titleHtml}</td>
+      <td>${titleHtml}${s.performed_start
+        ? '<small class="performed-range">실제 ' + escapeHtml(s.performed_start) + ' – ' +
+          escapeHtml(s.performed_end || '진행 중') + '</small>' : ''}</td>
       ${catCell}
       <td>${s.planned_start}</td>
       <td>${s.planned_end}</td>
@@ -972,6 +975,11 @@ function withSubmitGuard(form, fn) {
 // H-19: 서버가 보내는 영문 enum 코드를 한국어 메시지로 매핑.
 // alert 직접 호출부에서 `${err.message}` 대신 `${mapServerError(err)}` 사용.
 const SERVER_ERROR_MESSAGES = {
+  performed_start_required: '실제 완료일을 기록하려면 시작일도 입력해주세요.',
+  performed_date_invalid: '실제 수행일을 확인해주세요.',
+  performed_order_invalid: '실제 완료일은 시작일보다 빠를 수 없습니다.',
+  schedule_changed: '다른 곳에서 일정이 변경됐습니다. 창을 닫고 새로고침 후 다시 열어주세요.',
+  private_dates: '실제 수행일은 일정 소유자만 기록할 수 있습니다.',
   schedule_constraints_unstable: '일정과 카테고리의 의존 관계를 함께 만족할 수 없어 변경을 취소했습니다.',
   private_report: '팀원 공유 제외 리포트는 스프린트 그룹에 추가할 수 없습니다.',
   // dependencies
@@ -1340,8 +1348,13 @@ function renderGantt() {
     const catLabel = cat ? `[${cat.name}] ` : '';
     const ownerForTitle = s.owner ? ` · 소유자: ${s.owner}` : '';
     bar.title = planShifted
-      ? `${catLabel}${s.title}${ownerForTitle}\n계획: ${s.planned_start} ~ ${s.planned_end}\n실제(엔진 조정): ${s.actual_start} ~ ${s.actual_end}`
+      ? `${catLabel}${s.title}${ownerForTitle}\n계획: ${s.planned_start} ~ ${s.planned_end}\n예상(의존성 반영): ${s.actual_start} ~ ${s.actual_end}`
       : `${catLabel}${s.title}${ownerForTitle}\n${s.planned_start} ~ ${s.planned_end}`;
+    if (s.baseline_start) {
+      bar.title += '\n' + (s.baseline_source === 'migration' ? '도입 시 계획' : '최초 계획')
+        + ' · ' + s.baseline_start + ' ~ ' + s.baseline_end;
+    }
+    if (s.performed_start) bar.title += '\n실제 수행 · ' + s.performed_start + ' ~ ' + (s.performed_end || '진행 중');
     if (s.priority) bar.title += `\n우선순위 ${s.priority}`;
     const barLabelEl = document.createElement('span');
     barLabelEl.className = 'gantt-bar-label';
@@ -1376,7 +1389,7 @@ function renderGantt() {
       overlay.className = 'gantt-actual-overlay';
       overlay.style.left = aLeft + 'px';
       overlay.style.width = aWidth + 'px';
-      overlay.title = `엔진 조정 실제: ${s.actual_start} ~ ${s.actual_end}`;
+      overlay.title = `의존성 반영 예상: ${s.actual_start} ~ ${s.actual_end}`;
       track.appendChild(overlay);
     }
 
@@ -3217,6 +3230,8 @@ function openScheduleModal(schedule, options = {}) {
     els.scheduleDeleteBtn.dataset.title = canDelete ? (schedule.title || '') : '';
   }
 
+  scheduleTracking.open(schedule, readOnly);
+  els.scheduleModal.querySelector('.modal-card').scrollTop = 0;
   els.scheduleModal.classList.remove('hidden');
 }
 
@@ -3288,6 +3303,7 @@ els.scheduleForm.addEventListener('submit', async (e) => {
       planned_end: fd.get('planned_end'),
       status: fd.get('status') || 'pending',
       priority,
+      ...scheduleTracking.values(fd),
     };
     const editId = els.scheduleForm.dataset.editId;
     // 우선순위 1~3 은 스케줄 하나씩만 가질 수 있다. 다른 스케줄이 이미

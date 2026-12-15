@@ -445,7 +445,7 @@ const updateScheduleStmt = db.prepare(
 const linkScheduleToTaskStmt = db.prepare(
   `UPDATE task_requests SET schedule_id = ? WHERE id = ?`
 );
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const validScheduleDate = require('../isoDate');
 
 router.post('/:id/save-schedule', express.json(), (req, res) => {
   const id = Number(req.params.id);
@@ -466,15 +466,15 @@ router.post('/:id/save-schedule', express.json(), (req, res) => {
     return res.status(400).json({ error: 'invalid_category_id' });
   }
   if (!title) return res.status(400).json({ error: 'empty_title' });
-  if (!ISO_DATE_RE.test(start)) return res.status(400).json({ error: 'invalid_start' });
-  if (!ISO_DATE_RE.test(end))   return res.status(400).json({ error: 'invalid_end' });
+  if (!validScheduleDate(start)) return res.status(400).json({ error: 'invalid_start' });
+  if (!validScheduleDate(end))   return res.status(400).json({ error: 'invalid_end' });
   if (start > end) return res.status(400).json({ error: 'start_after_end' });
 
   const catExists = db.prepare(`SELECT 1 FROM categories WHERE id = ?`).get(categoryId);
   if (!catExists) return res.status(400).json({ error: 'category_not_found' });
 
   let schedId = row.schedule_id;
-  db.transaction(() => {
+  db.scheduleTransaction('task', () => {
     if (schedId) {
       // On edit, snap actual_* to the new plan so the bar renders as
       // unshifted; the recompute below restores any cascaded actuals.
@@ -488,12 +488,8 @@ router.post('/:id/save-schedule', express.json(), (req, res) => {
       schedId = info.lastInsertRowid;
       linkScheduleToTaskStmt.run(schedId, id);
     }
+    scheduler.recomputeFromScheduleChange(schedId);
   })();
-  // Apply any dependency cascades the new/edited schedule triggers — same as
-  // POST /schedules. Without this, downstream items wouldn't reflow.
-  try { scheduler.recomputeFromScheduleChange(schedId); } catch (e) {
-    console.warn('[tasks] save-schedule recompute failed:', e.message);
-  }
   res.json({ ok: true, schedule_id: schedId });
 });
 

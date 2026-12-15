@@ -3,6 +3,28 @@ const db = require('../db');
 const scheduler = require('../engine/scheduler');
 
 const router = express.Router();
+const tracking = require('../scheduleTracking');
+router.use((req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
+const getTracking = db.prepare(`SELECT baseline_start, baseline_end, baseline_source,
+  performed_start, performed_end, COALESCE((SELECT MAX(id) FROM schedule_history
+  WHERE schedule_id=t.schedule_id),0) AS history_version
+  FROM schedule_tracking t WHERE schedule_id=?`);
+const setDates = db.prepare('UPDATE schedule_tracking SET performed_start=?, performed_end=? WHERE schedule_id=?');
+const history = db.prepare(`SELECT id, recorded_at, source, changes FROM schedule_history
+  WHERE schedule_id=? AND id < ? ORDER BY id DESC LIMIT 21`);
+
+router.get('/:id/history', (req, res) => {
+  const id = Number(req.params.id);
+  if (!req.isOwner || !getTracking.get(id)) return res.status(404).json({error:'not_found'});
+  const cursor = Number(req.query.before ?? Number.MAX_SAFE_INTEGER);
+  if (!Number.isSafeInteger(cursor) || cursor <= 0) return res.status(400).json({error:'invalid_cursor'});
+  const rows = history.all(id, cursor);
+  const items = rows.slice(0,20).map(r => ({...r, changes: JSON.parse(r.changes)}));
+  res.json({items, next: rows.length > 20 ? items[19].id : null});
+});
 
 const isIsoDate = require('../isoDate');
 const STATUSES = new Set([
@@ -67,9 +89,10 @@ function normalizePriority(value) {
   return 'invalid';
 }
 
-function withSlack(row) {
+function withSlack(row, owner) {
   if (!row) return row;
-  return { ...row, slack_days: scheduler.slackDaysFor(row.id) };
+  return { ...row, ...(owner ? getTracking.get(row.id) : {}),
+    forecast_start: row.actual_start, forecast_end: row.actual_end, slack_days: scheduler.slackDaysFor(row.id) };
 }
 
 router.get('/', (req, res) => {
@@ -84,13 +107,13 @@ router.get('/', (req, res) => {
   } else {
     rows = listAllStmt.all();
   }
-  res.json(rows.map(withSlack));
+  res.json(rows.map(row => withSlack(row, req.isOwner)));
 });
 
 router.get('/:id', (req, res) => {
   const row = getStmt.get(Number(req.params.id));
   if (!row) return res.status(404).json({ error: 'not_found' });
-  res.json(withSlack(row));
+  res.json(withSlack(row, req.isOwner));
 });
 
 router.post('/', (req, res) => {
@@ -122,7 +145,10 @@ router.post('/', (req, res) => {
   }
   if (status === 'done') prio = null; // done 은 우선순위를 가질 수 없음
 
-  const { newId, cascade } = db.transaction(() => {
+  const performed = tracking.validate(req.body || {}, null, req.isOwner);
+  if (performed.error) return res.status(performed.status || 400).json({ error: performed.error });
+
+  const { newId, cascade } = db.scheduleTransaction('edit', () => {
     if (prio !== null) clearPriorityStmt.run(prio, -1);
     const info = insertStmt.run(
       cid,
@@ -136,10 +162,11 @@ router.post('/', (req, res) => {
       prio
     );
     const newId = info.lastInsertRowid;
+    if (performed.dates) setDates.run(...performed.dates, newId);
     return { newId, cascade: scheduler.recomputeFromScheduleChange(newId) };
   })();
   res.status(201).json({
-    schedule: withSlack(getStmt.get(newId)),
+    schedule: withSlack(getStmt.get(newId), req.isOwner),
     cascade,
   });
 });
@@ -150,6 +177,12 @@ router.put('/:id', (req, res) => {
   if (!existing) return res.status(404).json({ error: 'not_found' });
 
   const body = req.body || {};
+  const tracked = getTracking.get(id);
+  if (req.isOwner && body.history_version !== undefined && body.history_version !== tracked.history_version) {
+    return res.status(409).json({ error: 'schedule_changed' });
+  }
+  const performed = tracking.validate(body, tracked, req.isOwner);
+  if (performed.error) return res.status(performed.status || 400).json({ error: performed.error });
   const newPlannedStart = body.planned_start ?? existing.planned_start;
   const newPlannedEnd = body.planned_end ?? existing.planned_end;
   const plannedChanged =
@@ -165,7 +198,7 @@ router.put('/:id', (req, res) => {
 
   const newCategoryId = body.category_id ?? existing.category_id;
   const newTitle = body.title ?? existing.title;
-  const newDescription = body.description ?? existing.description;
+  const newDescription = body.description === undefined ? existing.description : body.description;
   const newStatus = body.status ?? existing.status;
 
   const cid = Number(newCategoryId);
@@ -188,7 +221,7 @@ router.put('/:id', (req, res) => {
   }
   if (newStatus === 'done') newPriority = null; // done 이 되면 우선순위 해제
 
-  const cascade = db.transaction(() => {
+  const cascade = db.scheduleTransaction('edit', () => {
     if (newPriority !== null) clearPriorityStmt.run(newPriority, id);
     updateStmt.run(
       cid,
@@ -202,6 +235,7 @@ router.put('/:id', (req, res) => {
       newPriority,
       id
     );
+    if (performed.dates) setDates.run(...performed.dates, id);
     if (!plannedChanged && cid === existing.category_id &&
         newActualStart === existing.actual_start && newActualEnd === existing.actual_end) {
       return { shifted: [], conflicts: [] };
@@ -214,7 +248,7 @@ router.put('/:id', (req, res) => {
     return scheduler.recomputeFromScheduleChange(id);
   })();
   res.json({
-    schedule: withSlack(getStmt.get(id)),
+    schedule: withSlack(getStmt.get(id), req.isOwner),
     cascade,
   });
 });
@@ -271,7 +305,7 @@ router.delete('/:id', (req, res) => {
   // Atomic: edge cleanup, row delete, and neighbor recompute live in one
   // transaction. Otherwise a process kill between delete and recompute would
   // leave neighbors with stale actual_* tied to the deleted schedule.
-  db.transaction(() => {
+  db.scheduleTransaction('edit', () => {
     deleteDepsBySchedule.run(id, id);
     deleteStmt.run(id);
     for (const nid of neighborIds) {

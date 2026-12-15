@@ -132,6 +132,7 @@ function canRead(req) {
 app.get('/api/auth/me', (req, res) => {
   res.json({
     ip: clientIp(req),
+    isOwner: req.isOwner,
     canWrite: canWrite(req),
     canComment: canComment(req),
     commenterName: commentAuthor(req),
@@ -259,64 +260,71 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'internal_error' });
 });
 
-// Korean holiday cache: load from disk, then schedule daily refresh.
-holidays.load();
-holidays.scheduleDaily();
+// Importing the Express app for tests should not start peer discovery,
+// announcements, backups or external holiday requests.
+module.exports = app;
+if (require.main === module) startServer();
 
-// Team peer config — peerWatcher delegates to peerStore (SQLite). Migration
-// from legacy CSV runs inside start() if the DB is empty. peerBroadcaster
-// hooks onChange AFTER start() so the migration's bulk-upsert isn't sent out.
-teamSettings.load();
-peerWatcher.start();
-peerBroadcaster.init();
-// Auto-add the operator's own machine to the peer list (host = primary LAN
-// IP, port = self.port, name = self.name) and mark stale self-shaped rows
-// for cleanup. Runs AFTER broadcaster.init so any changes also propagate
-// outward (a rename here cascades to remote peer lists, fixing the recurring
-// origin_mismatch caused by stale names elsewhere).
-peerWatcher.ensureSelfPeer();
-// Boot-time announcement: push my current peer list to every peer once. This
-// catches peers that were offline when I made local changes, and bootstraps
-// new instances that don't yet know what I know. Fire-and-forget — failures
-// just mean those peers will catch up next time someone changes something.
-setImmediate(() => {
-  peerBroadcaster.announceCurrentList()
-    .catch((e) => console.warn('[team] boot announce 오류:', e.message));
-});
+function startServer() {
+  // Korean holiday cache: load from disk, then schedule daily refresh.
+  holidays.load();
+  holidays.scheduleDaily();
 
-// 4시간 주기 자동 백업 (보관 72시간) — C-7 정책.
-backup.start();
+  // Team peer config — peerWatcher delegates to peerStore (SQLite). Migration
+  // from legacy CSV runs inside start() if the DB is empty. peerBroadcaster
+  // hooks onChange AFTER start() so the migration's bulk-upsert isn't sent out.
+  teamSettings.load();
+  peerWatcher.start();
+  peerBroadcaster.init();
+  // Auto-add the operator's own machine to the peer list (host = primary LAN
+  // IP, port = self.port, name = self.name) and mark stale self-shaped rows
+  // for cleanup. Runs AFTER broadcaster.init so any changes also propagate
+  // outward (a rename here cascades to remote peer lists, fixing the recurring
+  // origin_mismatch caused by stale names elsewhere).
+  peerWatcher.ensureSelfPeer();
+  // Boot-time announcement: push my current peer list to every peer once. This
+  // catches peers that were offline when I made local changes, and bootstraps
+  // new instances that don't yet know what I know. Fire-and-forget — failures
+  // just mean those peers will catch up next time someone changes something.
+  setImmediate(() => {
+    peerBroadcaster.announceCurrentList()
+      .catch((e) => console.warn('[team] boot announce 오류:', e.message));
+  });
 
-// Graceful shutdown — WAL checkpoint 후 DB close. WAL 파일 비워두면 다음 부팅 빠름.
-function shutdown(signal) {
-  console.log(`[server] ${signal} 수신 — 정리 중...`);
-  try { backup.stop(); } catch {}
-  try {
-    db.pragma('wal_checkpoint(TRUNCATE)');
-    db.close();
-    console.log('[server] WAL checkpoint + DB close 완료');
-  } catch (e) {
-    console.error('[server] shutdown 중 오류:', e.message);
+  // 4시간 주기 자동 백업 (보관 72시간) — C-7 정책.
+  backup.start();
+
+  // Graceful shutdown — WAL checkpoint 후 DB close. WAL 파일 비워두면 다음 부팅 빠름.
+  function shutdown(signal) {
+    console.log(`[server] ${signal} 수신 — 정리 중...`);
+    try { backup.stop(); } catch {}
+    try {
+      db.pragma('wal_checkpoint(TRUNCATE)');
+      db.close();
+      console.log('[server] WAL checkpoint + DB close 완료');
+    } catch (e) {
+      console.error('[server] shutdown 중 오류:', e.message);
+    }
+    process.exit(0);
   }
-  process.exit(0);
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT',  () => shutdown('SIGINT'));
+
+  app.listen(PORT, HOST, () => {
+    console.log(`project_planner listening on http://${HOST}:${PORT}`);
+    if (HOST === '0.0.0.0') {
+      console.log(`  (also reachable from other devices on this network)`);
+    }
+    const autoIps = Array.from(peerWatcher.getLocalIPs()).filter((s) => s !== 'localhost');
+    console.log(`[server] write 자동 허용 (자기 PC IP): ${autoIps.join(', ')}`);
+    if (WRITE_ALLOWLIST.size > 0) {
+      console.log(`[server] write 추가 허용 (수동): ${Array.from(WRITE_ALLOWLIST).join(', ')}`);
+    }
+    if (COMMENT_ALLOWLIST.size > 0) {
+      console.log(`[server] comment+다운로드 허용: ${Array.from(COMMENT_ALLOWLIST).join(', ')}`);
+    }
+    if (READ_ALLOWLIST.size > 0) {
+      console.log(`[server] read-only 허용 (다운로드만): ${Array.from(READ_ALLOWLIST).join(', ')}`);
+    }
+  });
 }
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT',  () => shutdown('SIGINT'));
-
-app.listen(PORT, HOST, () => {
-  console.log(`project_planner listening on http://${HOST}:${PORT}`);
-  if (HOST === '0.0.0.0') {
-    console.log(`  (also reachable from other devices on this network)`);
-  }
-  const autoIps = Array.from(peerWatcher.getLocalIPs()).filter((s) => s !== 'localhost');
-  console.log(`[server] write 자동 허용 (자기 PC IP): ${autoIps.join(', ')}`);
-  if (WRITE_ALLOWLIST.size > 0) {
-    console.log(`[server] write 추가 허용 (수동): ${Array.from(WRITE_ALLOWLIST).join(', ')}`);
-  }
-  if (COMMENT_ALLOWLIST.size > 0) {
-    console.log(`[server] comment+다운로드 허용: ${Array.from(COMMENT_ALLOWLIST).join(', ')}`);
-  }
-  if (READ_ALLOWLIST.size > 0) {
-    console.log(`[server] read-only 허용 (다운로드만): ${Array.from(READ_ALLOWLIST).join(', ')}`);
-  }
-});

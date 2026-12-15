@@ -150,7 +150,7 @@ router.post('/', (req, res) => {
     // Wrap insert + cascade in one transaction so a mid-flight failure
     // never leaves the edge persisted with stale actual_* downstream.
     // Nested transactions inside recompute use SAVEPOINTs automatically.
-    const newId = db.transaction(() => {
+    const newId = db.scheduleTransaction('dependency', () => {
       const info = insertStmt.run(
         payload.pred_type,
         v.pid,
@@ -236,7 +236,7 @@ router.post('/triple', (req, res) => {
   }
 
   try {
-    const created = db.transaction(() => {
+    const created = db.scheduleTransaction('dependency', () => {
       const out = [];
       for (const p of payloads) {
         // Validate against current DB state (which already includes any rows
@@ -299,7 +299,7 @@ router.put('/:id', (req, res) => {
   if (v.error) return res.status(400).json({ error: v.error });
 
   try {
-    db.transaction(() => {
+    db.scheduleTransaction('dependency', () => {
       updateStmt.run(
         payload.pred_type,
         v.pid,
@@ -333,7 +333,7 @@ router.delete('/:id', (req, res) => {
   if (!existing) return res.status(404).json({ error: 'not_found' });
   // Atomically: delete the edge, then recompute both endpoints. After deletion
   // the two endpoints may now be in separate components — recompute each.
-  const changes = db.transaction(() => {
+  const changes = db.scheduleTransaction('dependency', () => {
     const info = deleteStmt.run(id);
     if (info.changes === 0) return 0;
     recomputeForEndpoints([

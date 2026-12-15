@@ -2756,3 +2756,31 @@ body.project-frozen #freeze-btn { display: none !important; }
 }
 body.readonly #collab-add-btn,
 body.readonly [data-collab-action] { display: none !important; }
+
+
+/* Schedule comparison and local history */
+#schedule-modal .modal-card { width: 560px; max-height: 92vh; overflow: auto; }
+#schedule-modal .row { flex-wrap: wrap; }
+#schedule-modal .row label { flex: 1 1 142px; min-width: 0; }
+#schedule-modal label { font-size: 12px; letter-spacing: .02em; }
+#schedule-modal input, #schedule-modal select { min-width: 0; font-variant-numeric: tabular-nums; }
+#tracking-panel [hidden] { display: none; }
+#tracking-panel { border-top: 1px solid var(--border-strong); padding-top: 12px; }
+#tracking-summary { padding: 10px 13px; border-radius: 8px; background: var(--panel-2); margin-bottom: 12px; }
+#tracking-summary > div { line-height: 1.7; font-size: 13px; font-variant-numeric: tabular-nums; }
+#tracking-summary span { display: inline-block; width: 94px; color: var(--muted); }
+#tracking-summary strong { font-weight: 500; white-space: nowrap; }
+#tracking-summary #tracking-diff { font-size: 12px; color: var(--primary-hover); }
+#tracking-summary #tracking-diff.late { color: var(--danger); }
+#tracking-panel small, .performed-range { display: block; color: var(--muted); font-size: 11px; line-height: 1.6; }
+#tracking-history { margin-top: 10px; font-size: 13px; }
+#tracking-history summary { cursor: pointer; padding: 7px 0; color: var(--primary-hover); }
+#tracking-entries { margin: 0; padding: 0; max-height: 230px; overflow-y: auto; list-style: none; }
+#tracking-entries li { padding: 10px 6px; border-top: 1px solid var(--border); }
+#tracking-entries li div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+#tracking-entries time { color: var(--muted); font-size: 11px; }
+#tracking-entries p { margin: 4px 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#tracking-entries button { margin-top: 5px; font-size: 11px; }
+#tracking-notice { font-size: 12px; color: var(--primary-hover); }
+#tracking-notice:empty { display: none; }
+#schedule-modal .modal-actions { position: sticky; bottom: -22px; background: var(--panel); padding: 12px 0; }
