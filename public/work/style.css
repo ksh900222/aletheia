@@ -309,3 +309,85 @@ summary {
   gap: 8px;
   overflow-wrap: anywhere;
 }
+.network-summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+.network-summary div {
+  background: var(--panel-2);
+  border-radius: 9px;
+  padding: 14px;
+}
+.network-summary b {
+  font-size: 21px;
+  display: block;
+}
+.net-edge {
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.net-pick {
+  max-height: 310px;
+  overflow: auto;
+}
+.net-pick label {
+  display: flex;
+  align-items: center;
+  padding: 8px;
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+}
+.net-days,
+.net-track {
+  min-width: 300px;
+  display: flex;
+  position: relative;
+  font-size: 10px;
+  color: var(--muted);
+}
+.net-days span {
+  width: 6.25%;
+}
+.net-track {
+  height: 24px;
+  background: repeating-linear-gradient(to right, var(--border) 0 1px, transparent 1px 6.25%);
+}
+.net-track i {
+  position: absolute;
+  height: 8px;
+  top: 3px;
+  background: var(--primary);
+  border-radius: 4px;
+}
+.net-track .other {
+  background: #42a995;
+}
+.net-track .suggest {
+  background: transparent;
+  top: 14px;
+  border: 1px dashed var(--danger);
+}
+#screen form label {
+  max-width: 100%;
+  min-width: 0;
+}
+#screen form select {
+  min-width: 0;
+  width: 100%;
+  max-width: 310px;
+}
+@media (max-width: 750px) {
+  .network-summary {
+    grid-template-columns: 1fr 1fr;
+  }
+  .network-summary b {
+    font-size: 17px;
+  }
+}
+@media print {
+  #grant-code {
+    display: none;
+  }
+}

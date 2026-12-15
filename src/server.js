@@ -27,9 +27,9 @@ const backup = require('./backup');
 const app = express();
 // PORT — defaults to 3000. Override with PORT=4000 node src/server.js.
 const PORT = Number(process.env.PORT) || 3000;
-// HOST — defaults to 0.0.0.0 so other devices can connect when network/firewall allow it.
+// Only the dedicated read-only project feed needs LAN access by default.
 // Override with HOST=127.0.0.1 to keep localhost-only access.
-const HOST = process.env.HOST || '0.0.0.0';
+const HOST = process.env.HOST || '127.0.0.1';
 
 app.use(express.json({ limit: '1mb' }));
 
@@ -56,23 +56,11 @@ app.use((req, res, next) => {
   next();
 });
 
-// IP-based authorization. 권한 계층 (높은 → 낮은):
-//
-//   WRITE_ALLOWLIST    — 전체 쓰기 (팀원·관리자). 모든 mutating 라우트.
-//     자기 PC 의 모든 LAN IP 는 peerWatcher.getLocalIPs() 로 자동 포함.
-//
-//   COMMENT_ALLOWLIST  — 읽기 + 다운로드 + 코멘트만. 그 외 mutation 전부 차단.
-//     "외부 협력자가 자료 보고 코멘트만 남기게 해주고 싶을 때." 코멘트는
-//     /api/team/comment-out (및 edit/remove) 만 가능.
-//
-//   READ_ALLOWLIST     — 다운로드 (/uploads) + read 만. 코멘트도 불가.
-//
-// 등록된 team peer 의 host 도 자동으로 read+download 권한 (canRead) 부여.
-// Read access to uploads is limited to trusted addresses and registered peers.
+// Only the host owns the planner. Legacy web viewers may be granted
+// read or comment access. Project codes never grant access to this API.
 function addresses(name) {
   return new Set((process.env[name] || '').split(',').map(ip => ip.trim()).filter(Boolean));
 }
-const WRITE_ALLOWLIST = addresses('WRITE_ALLOWLIST');
 const COMMENT_ALLOWLIST = addresses('COMMENT_ALLOWLIST');
 const READ_ALLOWLIST = addresses('READ_ALLOWLIST');
 
@@ -85,9 +73,7 @@ function clientIp(req) {
 }
 
 function canWrite(req) {
-  const ip = clientIp(req);
-  if (WRITE_ALLOWLIST.has(ip)) return true;
-  return peerWatcher.getLocalIPs().has(ip);
+  return req.isOwner;
 }
 
 // 코멘트 가능 권한: canWrite 또는 COMMENT_ALLOWLIST 에 등록된 IP.
@@ -120,6 +106,19 @@ app.use((req, res, next) => {
 
 require('./work/access').mount(app);
 
+// The user controls their local planner even when the optional legacy LAN
+// server is in use. Legacy participants may read or comment, never edit.
+app.use((req,res,next)=>{
+  if (req.isOwner) return next();
+  req.canWrite=false;
+  if (process.env.ALETHEIA_LEGACY_TEAM !== '1') return res.status(403).json({error:'personal_workspace'});
+  if (/^\/api\/team\/(version|snapshot|full-archive|peer-update|peer-remove-received|comment(?:-edit|-remove)?-in|task-request-in|task-response-in|task-statuses-for-sender)$/.test(req.path)) return next();
+  if (/^\/api\/team\/merged\/?$/i.test(req.path)) return res.status(403).json({error:'owner_only'});
+  if (!req.account && !canRead(req) && /^\/(api|uploads)(\/|$)/i.test(req.path))
+    return res.status(403).json({error:'login_required'});
+  next();
+});
+
 // 첨부 다운로드 권한: canWrite 또는 COMMENT_ALLOWLIST 또는 READ_ALLOWLIST
 // 등록된 team peer 도 다운로드 가능.
 function canRead(req) {
@@ -139,6 +138,7 @@ app.get('/api/auth/me', (req, res) => {
     ip: clientIp(req),
     isOwner: req.isOwner,
     desktop: !!req.desktop && req.isOwner,
+    legacyTeam: process.env.ALETHEIA_LEGACY_TEAM === '1' && !req.desktop,
     account: req.account?.name,
     canWrite: req.canWrite,
     canComment: req.canComment,
@@ -158,7 +158,7 @@ app.get('/api/version', (req, res) => {
 // /api/team/comment-{out,edit-out,remove-out} 가드 — 본인 UI 가 코멘트를
 // 작성·편집·삭제할 때 사용하는 라우트. 원래 team router 는 IP 가드 없이
 // 마운트되지만, 이 세 엔드포인트는 외부에서 임의로 호출 못 하게 canComment
-// 로 제한 (WRITE_ALLOWLIST + COMMENT_ALLOWLIST + 본인 LAN IP 만).
+// 로 제한 (COMMENT_ALLOWLIST + 본인 LAN IP 또는 댓글 계정).
 const COMMENT_OUT_PATHS = new Set([
   '/api/team/comment-out',
   '/api/team/comment-edit-out',
@@ -192,6 +192,8 @@ app.use((req, res, next) => {
   const m = req.method;
   if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return next();
   if (req.path === '/api/admin/freeze') return next();
+  // Owners can always withdraw access, including after closing a project.
+  if (req.isOwner && ['/api/work/projects/stop','/api/work/projects/disconnect'].includes(req.path)) return next();
   if (teamSettings.isFrozen()) {
     return res.status(423).json({
       error: 'project_frozen',
@@ -221,14 +223,14 @@ app.use('/api', attachmentsRouter); // exposes /api/reports/:id/attachments/* an
 // COMMENT/READ 등급 IP 와 일반 LAN 사용자는 GET 목록도 차단. team router 의
 // task-request-in / task-response-in 은 별도 (token 인증으로 cross-peer 만).
 app.use('/api/tasks', (req, res, next) => {
-  if (canWrite(req)) return next();
+  if (req.isOwner) return next();
   return res.status(403).json({ error: 'forbidden_tasks_from_ip', ip: clientIp(req) });
 }, tasksRouter);
 app.use('/api/sprint-groups', sprintGroupsRouter);
 app.use('/api/archive', archiveRouter);
 // 공동작업 링크 (Teams 채팅 링크 등) 도 개인 메모 성격 → canWrite 만 접근 (GET 포함).
 app.use('/api/collab-links', (req, res, next) => {
-  if (canWrite(req)) return next();
+  if (req.isOwner) return next();
   return res.status(403).json({ error: 'forbidden_collab_from_ip', ip: clientIp(req) });
 }, collabLinksRouter);
 
@@ -284,21 +286,24 @@ function startServer(listener) {
   // hooks onChange AFTER start() so the migration's bulk-upsert isn't sent out.
   teamSettings.load();
   peerWatcher.start();
-  peerBroadcaster.init();
-  // Auto-add the operator's own machine to the peer list (host = primary LAN
-  // IP, port = self.port, name = self.name) and mark stale self-shaped rows
-  // for cleanup. Runs AFTER broadcaster.init so any changes also propagate
-  // outward (a rename here cascades to remote peer lists, fixing the recurring
-  // origin_mismatch caused by stale names elsewhere).
-  peerWatcher.ensureSelfPeer();
-  // Boot-time announcement: push my current peer list to every peer once. This
-  // catches peers that were offline when I made local changes, and bootstraps
-  // new instances that don't yet know what I know. Fire-and-forget — failures
-  // just mean those peers will catch up next time someone changes something.
-  setImmediate(() => {
-    peerBroadcaster.announceCurrentList()
-      .catch((e) => console.warn('[team] boot announce 오류:', e.message));
-  });
+  require('./projects/routes').start();
+  if (process.env.ALETHEIA_LEGACY_TEAM === '1' && !listener) {
+    peerBroadcaster.init();
+    // Auto-add the operator's own machine to the peer list (host = primary LAN
+    // IP, port = self.port, name = self.name) and mark stale self-shaped rows
+    // for cleanup. Runs AFTER broadcaster.init so any changes also propagate
+    // outward (a rename here cascades to remote peer lists, fixing the recurring
+    // origin_mismatch caused by stale names elsewhere).
+    peerWatcher.ensureSelfPeer();
+    // Boot-time announcement: push my current peer list to every peer once. This
+    // catches peers that were offline when I made local changes, and bootstraps
+    // new instances that don't yet know what I know. Fire-and-forget — failures
+    // just mean those peers will catch up next time someone changes something.
+    setImmediate(() => {
+      peerBroadcaster.announceCurrentList()
+        .catch((e) => console.warn('[team] boot announce 오류:', e.message));
+    });
+  }
 
   // 4시간 주기 자동 백업 (보관 72시간) — C-7 정책.
   backup.start();
@@ -323,14 +328,11 @@ function startServer(listener) {
   if (listener) return listener;
   return app.listen(PORT, HOST, () => {
     console.log(`project_planner listening on http://${HOST}:${PORT}`);
-    if (HOST === '0.0.0.0') {
+    if (HOST === '0.0.0.0' && process.env.ALETHEIA_LEGACY_TEAM === '1') {
       console.log(`  (also reachable from other devices on this network)`);
     }
     const autoIps = Array.from(peerWatcher.getLocalIPs()).filter((s) => s !== 'localhost');
     console.log(`[server] write 자동 허용 (자기 PC IP): ${autoIps.join(', ')}`);
-    if (WRITE_ALLOWLIST.size > 0) {
-      console.log(`[server] write 추가 허용 (수동): ${Array.from(WRITE_ALLOWLIST).join(', ')}`);
-    }
     if (COMMENT_ALLOWLIST.size > 0) {
       console.log(`[server] comment+다운로드 허용: ${Array.from(COMMENT_ALLOWLIST).join(', ')}`);
     }

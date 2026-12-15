@@ -2858,3 +2858,4 @@ body.readonly [data-collab-action] { display: none !important; }
 
 .remote-account :is(#team-manage-btn,#team-toggle-btn,#archive-manage-btn,#freeze-btn,
  #task-request-launcher,#collab-btn,#team-refresh-topbar-btn){display:none!important}
+.personal-planner :is(#team-toggle-btn,#team-manage-btn,#team-status-btn,#team-refresh-topbar-btn){display:none!important}

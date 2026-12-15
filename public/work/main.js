@@ -5,7 +5,9 @@ import { planning } from './planning.js';
 import { knowledge } from './knowledge.js';
 import { assistant } from './assistant.js';
 import { connectors } from './connectors.js';
+import { projects, stopProjects } from './projects.js';
 const pages = {
+  projects: ['프로젝트 연결', projects],
   dashboard: ['프로젝트 분석', dashboard],
   planning: ['자원·시나리오', planning],
   knowledge: ['관계·기록', knowledge],
@@ -15,6 +17,7 @@ const pages = {
 };
 let epoch = 0;
 export async function reload() {
+  stopProjects();
   const id = ++epoch;
   const key = Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
   document
@@ -25,10 +28,17 @@ export async function reload() {
   view.innerHTML = '불러오는 중…';
   msg('');
   try {
-    const [user, rows, cats, edges, team, extra, holidays] = await Promise.all(
-      ['auth/me', 'schedules', 'categories', 'dependencies', 'team/merged', 'work/data', 'holidays'].map(
-        (p) => api(p)
-      )
+    const [user, rows, cats, edges, team, extra, holidays, network] = await Promise.all(
+      [
+        'auth/me',
+        'schedules',
+        'categories',
+        'dependencies',
+        'team/merged',
+        'work/data',
+        'holidays',
+        'work/projects',
+      ].map((p) => api(p))
     );
     if (id !== epoch) return;
     const all = rows.map((r) => ({
@@ -38,6 +48,7 @@ export async function reload() {
     }));
     Object.assign(state, {
       user,
+      network,
       rows: all,
       cats,
       edges,

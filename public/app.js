@@ -233,6 +233,20 @@ function applyReadOnlyMode(ip, opts) {
       document.querySelector('.topbar').append(logout);
     }
     state.isOwner = !!me.isOwner;
+    if (!me.legacyTeam) document.body.classList.add('personal-planner');
+    const projectLink = document.querySelector('#projects-link');
+    projectLink.classList.toggle('hidden',!state.isOwner);
+    if (state.isOwner) {
+      const syncBadge=async()=>{
+        if(document.hidden)return;
+        try{
+          const info=await api('GET','/api/work/projects/summary');
+          projectLink.textContent=info.total?'프로젝트 연결 · '+info.online+'/'+info.total+'명'+(info.review?' · 검토 '+info.review:''):'프로젝트 연결 ↗';
+        }catch{projectLink.textContent='프로젝트 연결 · 확인 필요';}
+      };
+      syncBadge();
+      setInterval(syncBadge,15000);
+    }
     document.querySelector('#work-link').classList.toggle('hidden',!state.isOwner);
     state.clientIp = me.ip || null;
     state.commenterName = me.commenterName || '';

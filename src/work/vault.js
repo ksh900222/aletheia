@@ -137,6 +137,10 @@ function vault(base = root) {
       const restored = new Database(file('data/planner.db'));
       try {
         restored.exec('UPDATE sync_revision SET epoch=hex(randomblob(16))');
+        // Restoring an old backup must not reactivate previously revoked grants.
+        if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='project_grants'").get()) {
+          restored.exec('DELETE FROM project_grants');
+        }
       } finally {
         restored.close();
       }

@@ -1,7 +1,7 @@
 import { api, box, esc, view, table, msg } from './base.js';
 export async function admin() {
   const { accounts, backups, trash, peers } = await api('work/admin');
-  const roles = { read: '열람', comment: '댓글', edit: '편집' };
+  const roles = { read: '열람', comment: '댓글', edit: '댓글 (기존 편집 계정)' };
   const action = (code, id, label) =>
     `<button type="button" data-op="${code}" data-id="${esc(id)}">${label}</button>`;
   view.innerHTML =
@@ -40,10 +40,10 @@ export async function admin() {
     ) +
     box(
       '원격 사용자 계정',
-      `<p class="note">계정을 만들면 원격 브라우저에서 로그인이 필요합니다. 같은 계정명을 저장하면 비밀번호와 역할이 변경됩니다. 신뢰하는 네트워크에서만 사용하세요.</p>
+      `<p class="note">기존 LAN 모드를 켰을 때만 사용합니다. 원격 계정은 열람 또는 댓글만 가능합니다. 같은 계정명을 저장하면 비밀번호와 역할이 변경됩니다. 신뢰하는 네트워크에서만 사용하세요.</p>
  <form class="tools"><input name="name" placeholder="계정명" autocomplete="off" required>
  <input type="password" name="password" autocomplete="new-password" minlength="12" placeholder="비밀번호 12자 이상" required>
- <select name="role"><option value="read">열람</option><option value="comment">댓글</option><option value="edit">편집</option></select>
+ <select name="role"><option value="read">열람</option><option value="comment">댓글</option></select>
  <button class="main">계정 저장</button></form>
  ${table(
    ['계정', '권한', ''],

@@ -15,7 +15,7 @@ async function upsert(name, password, role) {
   if (
     typeof name !== 'string' ||
     !/^[\p{L}\p{N}._@-]{1,64}$/u.test(name) ||
-    !['read', 'comment', 'edit'].includes(role) ||
+    !['read', 'comment'].includes(role) ||
     typeof password !== 'string' ||
     password.length < 12 ||
     password.length > 200
@@ -102,8 +102,8 @@ function mount(app) {
         return res.status(401).json({ error: 'login_required' });
     }
     if (req.account) {
-      req.canWrite = req.account.role === 'edit';
-      req.canComment = req.canWrite || req.account.role === 'comment';
+      req.canWrite = false;
+      req.canComment = ['edit','comment'].includes(req.account.role);
       req.commentAuthor = req.account.name;
       if (/^\/api\/(admin|archive|tasks|collab-links)(\/|$)/i.test(req.path))
         return res.status(403).json({ error: 'owner_only' });

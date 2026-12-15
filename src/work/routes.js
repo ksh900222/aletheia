@@ -25,6 +25,7 @@ router.get('/data', (req, res) => {
     if (!activity[r.schedule_id] || activity[r.schedule_id] < r.stamp) activity[r.schedule_id] = r.stamp;
   res.json({ info, activity });
 });
+router.use('/projects',require('../projects/routes').router);
 router.get('/excel', require('./excel'));
 router.use('/admin', require('./admin'));
 router.use('/planning', require('./planning'));
