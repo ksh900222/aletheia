@@ -8,13 +8,15 @@ Node.js, Express, SQLite와 Vanilla JS를 사용합니다.
 
 ## 앱 파일 하나로 시작하기
 
+[최신 정식 버전과 기존 Git 설치용 업데이트 파일 다운로드](https://github.com/ksh900222/aletheia/releases/latest)
+
 배포 파일에는 Node.js와 SQLite가 들어 있습니다. 사용하는 컴퓨터에 맞는 파일 하나만 열면 됩니다.
 
 | 컴퓨터 | 처음 사용 | 이후 실행 |
 | --- | --- | --- |
-| Windows x64 | `Aletheia-Windows-x64.exe` 더블클릭 | 같은 파일 더블클릭 |
-| Ubuntu 데스크톱 amd64 | `Aletheia-Ubuntu-amd64.deb` 열기 → 설치 | 앱 메뉴에서 **Aletheia** 선택 |
-| Mac Apple Silicon | `Aletheia.app` 열기 | 같은 앱 열기 |
+| Windows x64 | [Aletheia-Windows-x64.exe](https://github.com/ksh900222/aletheia/releases/latest/download/Aletheia-Windows-x64.exe) 더블클릭 | 같은 파일 더블클릭 |
+| Ubuntu 데스크톱 amd64 | [Aletheia-Ubuntu-amd64.deb](https://github.com/ksh900222/aletheia/releases/latest/download/Aletheia-Ubuntu-amd64.deb) 열기 → 설치 | 앱 메뉴에서 **Aletheia** 선택 |
+| Mac Apple Silicon | [ZIP 다운로드](https://github.com/ksh900222/aletheia/releases/latest/download/Aletheia-macOS-arm64.zip) → 압축을 풀고 `Aletheia.app` 열기 | 같은 앱 열기 |
 
 기본 브라우저가 열립니다. 탭을 닫은 뒤 다시 실행하면 기존 서버에 연결합니다. 완전히 마치려면 상단의 **앱 종료**를 누릅니다.
 데스크톱 앱은 개인용으로 이 PC에서만 접속됩니다. 기존 소스 설치와는 별도의 데이터 폴더를 사용합니다.
