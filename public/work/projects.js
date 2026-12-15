@@ -116,7 +116,7 @@ function editor(p) {
  <div class="tools"><label>프로젝트 이름 · 공유 시 상대에게 표시<input required maxlength="50" name="title" value="${esc(p?.name)}"></label>
  <label>공유할 내 표시 이름<input required maxlength="50" name="alias" value="${esc(p?.alias)}"></label></div>
  <p>내 업무마다 비공개 또는 공유 대상을 고르세요. 공유 대상은 기기를 지정한 뒤에만 공개됩니다. 업무명, 계획일, 예상일, 상태가 공유됩니다.</p>
- <p class="note">설명, 실적, 첨부, 개인 기록과 다른 사람의 일정은 전송하지 않습니다. 새 일정은 자동 선택되지 않습니다.</p>
+ <p class="note">일반 현황 공유에는 설명, 실적, 첨부, 개인 기록과 다른 사람의 일정이 포함되지 않습니다. 새 일정은 자동 선택되지 않습니다.</p>
  <div class="net-pick">${
    state.rows
      .map(
@@ -127,6 +127,40 @@ function editor(p) {
      .join('') || '<a href="/">플래너에서 내 업무 추가</a>'
  }</div>
  <div class="tools"><button class="main">${p ? '선택 저장' : '프로젝트 만들기'}</button>${p ? '<button type="button" id="remove-project">프로젝트 삭제</button>' : ''}</div></form>`;
+}
+function approval(g) {
+  const granted = g.companyUntil > Date.now();
+  return `<button data-company="${g.id}">${granted ? '보관 승인 취소' : '회사 보관 승인'}</button>${granted ? '<small>' + esc(new Date(g.companyUntil).toLocaleTimeString('ko-KR')) + '까지 승인됨</small>' : ''}`;
+}
+function approvalHandlers(p) {
+  for (const g of p.grants)
+    listen('[data-company="' + g.id + '"]', 'click', async () => {
+      const action = g.companyUntil > Date.now() ? 'revoke' : 'review';
+      if (action === 'revoke') {
+        await post('company-consent', { id: g.id, action });
+      } else {
+        const missing = await api(root + '/' + p.id + '/originals');
+        if (missing.length) {
+          const panel = document.createElement('div');
+          const button = $('[data-company="' + g.id + '"]');
+          button.closest('section').querySelector('.company-missing')?.remove();
+          panel.className = 'company-missing';
+          button.parentNode.after(panel);
+          const { originals } = await import('/planner/originals.js');
+          originals(panel, p.id, missing, () => state.reload());
+          return;
+        }
+        const r = await post('company-consent', { id: g.id, action });
+        if (
+          !confirm(
+            `「${r.project}」의 내 자료를 ${r.device} 기기에 회사 보관용으로 제공할까요?\n\n일정 ${r.schedules}건(비공개 ${r.privateCount}건 포함), 리포트 ${r.reports}건, 첨부 ${r.attachments}개, 링크 ${r.links}건과 댓글·결정 사유·이력·스프린트·업무 요청이 포함됩니다.\n공유 제외 리포트와 숨긴 링크도 포함됩니다. 다른 프로젝트와 다른 팀원의 자료는 제외됩니다.\n\n지금 검토한 자료만 30분간 받을 수 있습니다. 이미 저장한 사본은 회수할 수 없습니다.`
+          )
+        )
+          return;
+        await post('company-consent', { id: g.id, action: 'approve', proof: r.proof });
+      }
+      await state.reload();
+    });
 }
 let timer;
 export function stopProjects() {
@@ -167,10 +201,14 @@ export function projects() {
           summary(p) +
             '<p>동결한 시점의 내용이 유지됩니다. 기존 공유는 언제든 중지할 수 있습니다.</p>' +
             p.grants
-              .map((g) => `<p>${esc(g.label)} <button data-stop="${g.id}">공유 중지</button></p>`)
+              .map(
+                (g) =>
+                  `<p>${esc(g.label)} ${approval(g)} <button data-stop="${g.id}">공유 중지</button></p>`
+              )
               .join('')
         )
       );
+      approvalHandlers(p);
       for (const b of view.querySelectorAll('[data-stop]'))
         listen('[data-stop="' + b.dataset.stop + '"]', 'click', async () => {
           if (confirm('이 기기에 대한 공유를 중지할까요?')) {
@@ -208,13 +246,14 @@ export function projects() {
         box(
           '내 현황 공유하기',
           `<div class="pair">공유 대상 업무 ${p.rows.length}건 · 공유 중인 기기 ${p.grants.length}대 <a href="#devices">연결 관리 →</a></div>
- <p class="note">선택한 상대에게 공유 시점의 프로젝트 이름과 내 표시 이름, 선택한 업무를 공개합니다. 이후 저장하는 업무도 포함됩니다.</p>
- ${!p.rows.length ? '<small>아래에서 내 업무를 선택하고 저장하세요.</small>' : !approved.length ? '<a href="#devices">먼저 기기를 연결하세요.</a>' : target.length ? `<form id="share" class="tools"><label>공유할 기기<select required name="device">${opts([['', '기기 선택'], ...target.map((d) => [d.id, person(d)])])}</select></label><button>공유 시작</button></form>` : ''}
- ${p.grants.map((g) => `<p class="pair">${esc(person(approved.find((d) => d.id === g.device)))} · ${esc(g.title)} <button data-stop="${g.id}">공유 중지</button></p>`).join('')}`
+ <p class="note">선택한 상대에게 공유 시점의 프로젝트 이름과 내 표시 이름, 선택한 업무를 공개합니다. 이후 저장하는 업무도 포함됩니다.</p><p class="note">종료 시에는 회사 보관 담당 기기에 별도로 승인하세요. 해당 프로젝트의 내 전체 기록과 첨부를 30분간 받을 수 있습니다.</p>
+ ${!approved.length ? '<a href="#devices">먼저 기기를 연결하세요.</a>' : target.length ? `<form id="share" class="tools"><label>공유할 기기<select required name="device">${opts([['', '기기 선택'], ...target.map((d) => [d.id, person(d)])])}</select></label><button>공유 시작</button></form>` : ''}
+ ${p.grants.map((g) => `<p class="pair">${esc(person(approved.find((d) => d.id === g.device)))} · ${esc(g.title)} ${approval(g)} <button data-stop="${g.id}">공유 중지</button></p>`).join('')}`
         ) +
         '</div>' +
         box('내 업무 선택과 공개 범위', editor(p))
     );
+    approvalHandlers(p);
     $('#goto-share').onclick = () => $('#received-options').scrollIntoView({ block: 'center' });
     $('#analyze').onclick = () => sessionStorage.setItem('analysis-scope', 'project-' + id);
     setupEditor(p);

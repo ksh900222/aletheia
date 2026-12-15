@@ -15,10 +15,12 @@
     busy = false;
   const endpoint = '/api/work/projects/';
   const statuses = {
-    online: '연결 확인',
+    online: '보관 승인 완료',
+    consent: '상대방의 회사 보관 승인 필요',
+    changed: '자료 변경 · 재승인 필요',
     withdrawn: '공유 종료',
     disconnected: '기기 연결 해제',
-    offline: '응답 없음',
+    offline: '응답 없음 · 앱 버전과 연결 확인',
     missing: '현황 수신 미설정',
     frozen: '동결 당시 기록',
   };
@@ -43,6 +45,7 @@
     submit.disabled = true;
     retry.disabled = true;
     people.replaceChildren();
+    $('#record-missing').replaceChildren();
     hint.textContent = '';
     return generation;
   }
@@ -57,22 +60,48 @@
       const result = await request(endpoint + 'check-record', { id: Number(selector.value), mode });
       if (seq !== generation) return;
       preview = result;
+      const format = $('#record-format');
+      format.disabled = !!result.legacy;
+      if (result.legacy) format.value = 'zip';
+      if (mode === 'archive')
+        submit.textContent = format.value === 'db' ? '회사 DB 다운로드' : 'ZIP 다운로드';
+      if (result.missing?.length) {
+        const { originals } = await import('/planner/originals.js');
+        if (seq !== generation) return;
+        originals($('#record-missing'), result.id, result.missing, inspect);
+      }
       const { teamSize: total, connected } = result;
       summary.textContent = result.frozenAt
         ? '동결된 기록 · 팀원 ' + total + '명'
         : total
-          ? '팀원 연결 ' + connected + ' / ' + total
+          ? '팀원 보관 준비 ' + connected + ' / ' + total
           : '나만 있는 프로젝트';
       for (const m of result.members) {
         const li = document.createElement('li');
-        li.textContent = m.alias + (m.id ? ' #' + m.id : '') + ' · ' + statuses[m.state];
+        li.textContent =
+          m.alias +
+          (m.id ? ' #' + m.id : '') +
+          ' · ' +
+          statuses[m.state] +
+          (m.state === 'online'
+            ? ' · ' +
+              m.project +
+              ' · 일정 ' +
+              m.schedules +
+              ' · 리포트 ' +
+              m.reports +
+              ' · 첨부 ' +
+              m.attachments
+            : '');
         if (!['online', 'frozen'].includes(m.state)) li.className = 'record-blocked';
         people.append(li);
       }
       hint.textContent = result.frozenAt
-        ? '이미 저장된 동결 기록을 내려받습니다.'
+        ? result.legacy
+          ? '이전 동결본은 팀원 원본이 없어 열람용 ZIP만 지원합니다.'
+          : '이미 저장된 동결 기록을 내려받습니다.'
         : !result.ready
-          ? '모든 팀원의 현황이 필요합니다. 프로젝트에서 현황 받기와 기기 연결을 확인한 뒤 다시 시도하세요.'
+          ? '각 팀원이 최신 앱의 프로젝트 → 내 현황 공유하기에서 담당 기기에 회사 보관을 승인해야 합니다. 현황 수신과 첨부 원본도 확인하세요.'
           : total
             ? '실행 직전에 연결을 다시 확인합니다.'
             : '이 프로젝트에 등록된 팀원이 없습니다. 내 자료만 포함됩니다.';
@@ -88,11 +117,15 @@
     mode = kind;
     const freezing = mode === 'freeze';
     const seq = reset();
+    $('#open-company').classList.toggle('hidden', freezing);
+    $('#record-type').classList.toggle('hidden', freezing);
+    $('#record-format').value = 'db';
+    $('#record-format').disabled = false;
     $('#record-title').textContent = freezing ? '프로젝트 동결' : '프로젝트 데이터 보관';
     $('#record-description').textContent = freezing
-      ? '선택한 프로젝트를 이 PC에서 읽기 전용으로 고정합니다. 되돌릴 수 없습니다. 다른 프로젝트와 상대방의 원본은 계속 편집할 수 있습니다. 기존 공유는 중지할 때까지 유지됩니다.'
-      : '선택한 프로젝트의 기록을 ZIP으로 내려받습니다. 압축을 풀고 index.html을 열어 확인하세요. 현재 프로젝트는 그대로 유지됩니다.';
-    submit.textContent = freezing ? '프로젝트 동결' : 'ZIP 다운로드';
+      ? '참여자 전체 기록을 회사 DB 파일 하나로 내려받고 이 PC에서 읽기 전용으로 고정합니다. 되돌릴 수 없습니다. 다른 프로젝트와 상대방의 원본은 계속 편집할 수 있습니다. 기존 공유는 중지할 때까지 유지됩니다.'
+      : '편집 상태를 유지하며 승인된 전체 기록을 내려받습니다. DB는 위의 회사 DB 열기에서, ZIP은 압축을 풀고 index.html에서 확인하세요.';
+    submit.textContent = freezing ? '동결 및 DB 저장' : '회사 DB 다운로드';
     legacy.classList.toggle('hidden', freezing || !(state.legacyTeam || state.archivedPeers.length));
     selector.replaceChildren(new Option('프로젝트 선택', ''));
     summary.textContent = '프로젝트 목록 확인 중…';
@@ -134,15 +167,19 @@
   modal.onkeydown = (e) => {
     if (e.key === 'Escape') dismiss();
   };
+  $('#record-format').onchange = () => {
+    submit.textContent = $('#record-format').value === 'db' ? '회사 DB 다운로드' : 'ZIP 다운로드';
+  };
   selector.onchange = inspect;
   retry.onclick = inspect;
   submit.onclick = async () => {
     if (!preview?.ready || busy || Number(selector.value) !== preview.id) return;
     const { id, token, name, teamSize } = preview;
     const freezing = mode === 'freeze';
+    const format = freezing ? 'db' : $('#record-format').value;
     const action = freezing
-      ? '이 PC에서 읽기 전용으로 동결할까요? 동결 후 해제할 수 없습니다.'
-      : '내 개인 자료가 포함된 ZIP을 내려받을까요?';
+      ? '회사 DB를 저장하고 이 PC에서 동결할까요? 동결 후 해제할 수 없습니다.'
+      : '승인한 전체 기록과 첨부 원본을 내려받을까요?';
     if (
       !confirm(
         '「' + name + '」 · ' + (teamSize ? '팀원 ' + teamSize + '명' : '나만 포함') + '\n' + action
@@ -151,20 +188,22 @@
       return;
     busy = true;
     for (const el of [selector, submit, retry, close, legacy]) el.disabled = true;
-    summary.textContent = '확인 후 저장 중…';
+    summary.textContent = '참여자 기록과 첨부 원본을 가져와 검사 중입니다. 창을 열어 두세요.';
     try {
+      const blob = await request(
+        freezing ? '/api/admin/freeze' : endpoint + 'archive',
+        { id, token, format },
+        true
+      );
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'Aletheia-' + name.replace(/[^\p{L}\p{N} ._-]/gu, '_') + '-' + id + '.' + format;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      modal.classList.add('hidden');
       if (freezing) {
-        await request('/api/admin/freeze', { id, token });
         localStorage.setItem('home-project', String(id));
-        location.assign(location.pathname);
-      } else {
-        const blob = await request(endpoint + 'archive', { id, token }, true);
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'Aletheia-' + name.replace(/[^\p{L}\p{N} ._-]/gu, '_') + '-' + id + '.zip';
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-        modal.classList.add('hidden');
+        setTimeout(() => location.assign(location.pathname), 400);
       }
     } catch (e) {
       reset();

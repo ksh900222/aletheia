@@ -2887,3 +2887,7 @@ body.project-scope #delete-category-btn, body.project-scope #edit-category-btn {
 .frozen-view #task-request-launcher { display:none!important; }
 .frozen-view .content { padding:0; }
 #frozen-record { border:0; width:100%; height:100%; min-height:70vh; }
+#record-type { display:block; margin:12px 0; }
+#record-format { width:100%; padding:8px; margin-top:6px; }
+#record-missing label,.company-missing label { display:block; margin:6px 0; overflow-wrap:anywhere; }
+#record-missing input,.company-missing input { display:block; max-width:100%; }

@@ -31,7 +31,7 @@ async function initHomeProject() {
     state.canWrite = false;
     state.canComment = false;
     $('#frozen-banner').classList.remove('hidden');
-    $('#home-note').textContent = '동결된 기록입니다. 데이터 보관에서 ZIP을 받을 수 있습니다.';
+    $('#home-note').textContent = '데이터 보관에서 회사 DB를 다시 받을 수 있습니다.';
     const frame = document.createElement('iframe');
     frame.title = current.name + ' 동결 기록';
     frame.id = 'frozen-record';

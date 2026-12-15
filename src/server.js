@@ -262,6 +262,11 @@ app.use('/uploads', (req, res, next) => {
   next();
 }, attachmentsRouter.serveUploads);
 
+// Bundled SQLite reader. Company files stay in a local browser worker.
+for(const name of ['sql-wasm.js','sql-wasm.wasm'])app.get('/reader/'+name,(req,res)=>{
+  if(!req.isOwner)return res.sendStatus(403);
+  res.sendFile(path.join(path.dirname(require.resolve('sql.js')),name));
+});
 app.use(express.static(path.resolve(__dirname, '..', 'public')));
 
 app.use((err, req, res, next) => {

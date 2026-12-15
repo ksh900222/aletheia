@@ -20,7 +20,7 @@
     <span class="topbar-spacer"></span>
     <button id="team-toggle-btn" class="team-toggle-btn" title="팀원들의 일정·리포트를 함께 보기 (ON/OFF)">팀 전체계획 OFF</button>
     <button id="team-manage-btn" class="team-status-btn" title="팀원 목록 관리 (추가/편집/삭제 + CSV 일괄 입력)">팀원 관리</button>
-    <button id="archive-manage-btn" class="team-status-btn" title="선택한 프로젝트 기록을 ZIP으로 내려받기">데이터 보관</button>
+    <button id="archive-manage-btn" class="team-status-btn" title="프로젝트를 회사 DB로 저장하거나 기존 DB 열기">데이터 보관</button>
     <button id="freeze-btn" class="team-status-btn" title="선택한 프로젝트의 현재 기록을 읽기 전용으로 보존">🔒 프로젝트 동결</button>
     <span id="frozen-banner" class="frozen-banner hidden" title="읽기 전용 기록">🔒 동결됨</span>
     <button id="team-status-btn" class="team-status-btn hidden" title="팀 연결 상태 보기">상태</button>
@@ -253,14 +253,17 @@
   <div id="record-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="record-title">
     <div class="modal-card archive-card">
       <h3 id="record-title">프로젝트 동결</h3>
+      <a id="open-company" class="btn" href="/company.html" target="_blank" rel="noopener">회사 DB 열기 ↗</a>
       <p id="record-description"></p>
+      <label id="record-type">보관 형식<select id="record-format"><option value="db">회사 DB · 단일 SQLite 파일</option><option value="zip">열람용 ZIP · HTML과 첨부</option></select></label>
       <label>대상 프로젝트<select id="record-project"></select></label>
       <section class="archive-section" aria-live="polite">
         <div class="archive-row"><strong id="record-summary"></strong><button id="record-retry" class="btn">다시 확인</button></div>
         <ul id="record-people"></ul>
+        <div id="record-missing"></div>
         <p id="record-hint"></p>
       </section>
-      <p class="muted">내 비공개 업무, 숨긴 링크, 리포트와 업로드한 첨부도 포함합니다. 외부 파일 경로는 제외합니다. 팀원 자료는 이 프로젝트에 공유한 업무명·상태·일정만 포함합니다.</p>
+      <p class="muted">내 비공개 업무, 숨긴 링크, 리포트와 업로드한 첨부도 포함합니다. 경로로 연결한 파일은 원본을 지정해야 합니다. 참여자가 승인한 프로젝트의 비공개 업무와 공유 제외 리포트도 포함됩니다. 회사 보관 권한이 있는 사람에게만 전달하세요.</p>
       <button class="btn hidden" id="legacy-archive">이전 팀 보관소 열기</button>
       <div class="modal-actions">
         <button class="btn" id="record-close">취소</button>

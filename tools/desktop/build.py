@@ -75,6 +75,8 @@ def sources():
             if f.is_symlink() or not f.is_file() or f.name == '.DS_Store':
                 continue
             name = f.relative_to(base).as_posix()
+            if name.startswith('node_modules/sql.js/dist/') and f.name not in ('sql-wasm.js','sql-wasm.wasm'):
+                continue
             if name.startswith(('node_modules/better-sqlite3/deps/', 'node_modules/exceljs/dist/')):
                 continue
             if folder != 'node_modules' and (f.name.startswith('.') or f.suffix not in {'.js', '.html', '.css', '.jpeg'}):

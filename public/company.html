@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>회사 DB 열기 · Aletheia</title>
+<style>
+:root{color-scheme:light dark;font:15px/1.6 system-ui,sans-serif}
+body{max-width:1200px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+h1{font-size:21px;margin:0}input{max-width:100%}
+iframe{width:100%;height:calc(100vh - 155px);border:0}
+</style>
+</head>
+<body>
+<header><a href="/">플래너</a><h1>회사 DB 열기</h1><input type="file" id="company-file" accept=".db,.sqlite,.sqlite3" aria-label="회사 DB 파일"></header>
+<p role="status" id="reader-status">Aletheia에서 내보낸 회사 DB를 선택하세요. 파일은 이 브라우저에서만 읽으며 플래너 DB에 반영하지 않습니다.</p>
+<iframe id="reader" title="회사 프로젝트 기록" sandbox="allow-same-origin"></iframe>
+<script src="/company-render.js"></script>
+<script src="/company.js"></script>
+</body></html>

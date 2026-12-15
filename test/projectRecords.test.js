@@ -64,6 +64,12 @@ test('no global freeze, preview excludes other projects, stale approvals and par
     return { alias: code, rows: [] };
   });
   const inspect = async (mode) => (await call(check, { id, mode })).json();
+  t.mock.method(devices, 'company', async (code, uid) => ({
+    version: 2,
+    alias: code,
+    uid,
+    revision: 'sample',
+  }));
   const prev = await inspect('freeze');
   assert.equal(prev.ready, true);
   assert.equal(prev.members.length, 1);
@@ -135,8 +141,54 @@ test('ZIP is project-only, immutable freeze preserves local files and fresh team
     return { alias: '설계', rows: [{ id: 1, title: '최근 업무' }] };
   });
   const inspect = async (mode) => (await call(check, { id, mode })).json();
+  const record = {
+    format: 'aletheia-project-v2',
+    name: '설계 프로젝트',
+    alias: '설계',
+    captured: new Date().toISOString(),
+    members: [],
+    schedules: [{ id: 1 }],
+    reports: [],
+    comments: [],
+    requests: [],
+    categories: [],
+    links: [],
+    history: [],
+    decisions: [],
+    dependencies: [],
+    edges: [],
+    attachments: [],
+    requestComments: [],
+    report_categories: [],
+    report_schedules: [],
+    groups: [],
+    rows: [],
+    privateRows: [],
+  };
+  record.uid = model.source(member).uid;
+  record.schedules[0].title = '최근 업무';
+  const bytes = Buffer.from(JSON.stringify(record));
+  const info = {
+    version: 2,
+    alias: '설계',
+    uid: record.uid,
+    revision: require('../src/projects/capture').checksum(bytes),
+    size: bytes.length,
+    schedules: 1,
+    reports: 0,
+    attachments: 0,
+  };
+  t.mock.method(devices, 'company', async (code, uid, opts) =>
+    opts.part === 'chunk' ? { bytes: bytes.toString('base64') } : info
+  );
+  const missing = await inspect('freeze');
+  assert.equal(missing.missing.length, 2);
+  assert.equal(missing.ready, false);
+  db.exec("DELETE FROM attachments WHERE kind='local_path'");
+  fs.writeFileSync(path.join(root, 'sample.txt'), 'hello');
   const preview = await inspect('freeze');
-  assert.equal((await call(freeze, preview)).status, 400);
+  fs.unlinkSync(path.join(root, 'sample.txt'));
+  assert.equal((await call(freeze, preview)).status, 409);
   assert.equal(model.frozen(id), undefined);
   fs.writeFileSync(path.join(root, 'sample.txt'), 'hello');
   const live = await unpack(await call(archive, await inspect('archive')));
@@ -179,4 +231,76 @@ test('ZIP is project-only, immutable freeze preserves local files and fresh team
   const single = await (await call(check, { id: other, mode: 'freeze' })).json();
   assert.deepEqual(single.members, []);
   assert.equal(single.ready, true);
+});
+
+test('handoff approvals bind an exact project and device, expire and reject changes, revocation and damaged data', async (t) => {
+  const transfer = require('../src/projects/handoff');
+  const call = await api(t);
+  const id = model.save({ title: '회사 기록', alias: '소유자', ids: [], privateIds: [2] }).id;
+  const uid = model.project(id).uid;
+  db.exec(`INSERT INTO devices VALUES('collector','key-a','127.0.0.1','취합 PC','approved',0),('different','key-b','127.0.0.1','다른 기기','approved',0);
+ INSERT INTO reports(id,report_date,body,exclude_from_team) VALUES(31,'2026-01-01','내 종료 보고서',1);
+ INSERT INTO report_schedules VALUES(31,2);
+ INSERT INTO report_comments(report_id,author,body) VALUES(31,'소유자','최종 댓글');
+ INSERT INTO attachments(id,report_id,kind,path,display_name,size_bytes) VALUES(100,31,'local_path','/never-read/secret','결과물.txt',5);
+ INSERT INTO task_requests(id,direction,sender,recipient,body,schedule_id) VALUES(71,'inbound','가','나','내 작업',2);
+ INSERT INTO task_request_attachments(id,task_request_id,kind,path,display_name,size_bytes)VALUES(31,71,'upload','missing','참고.txt',5);`);
+  for (const device of ['collector', 'different'])
+    model.share({ id, device, rev: model.project(id).rev });
+  const [grant, other] = db
+    .prepare('SELECT id FROM device_shares WHERE project=? ORDER BY device')
+    .pluck()
+    .all(id);
+  const request = (part, more = {}) => transfer.handle('collector', { uid, part, ...more });
+  assert.deepEqual(request('info'), { error: 'consent' });
+  assert.throws(() => transfer.approve({ id: grant, action: 'review' }), /첨부/);
+  const list = await (await call('work/projects/' + id + '/originals')).json();
+  assert.deepEqual(
+    list.map((r) => r.key),
+    [100, -31]
+  );
+  for (const item of list) {
+    const form = new FormData();
+    form.append('file', new Blob(['12345']), item.name);
+    const base = (await call('auth/me')).url.split('/api/')[0];
+    const uploaded = await fetch(base + '/api/work/projects/' + id + '/originals/' + item.key, {
+      method: 'POST',
+      body: form,
+    });
+    assert.ok(uploaded.ok);
+  }
+  const approve = () => {
+    const { proof } = transfer.approve({ id: grant, action: 'review' });
+    assert.throws(() => transfer.approve({ id: other, action: 'approve', proof }));
+    return transfer.approve({ id: grant, action: 'approve', proof });
+  };
+  const { expires } = approve();
+  assert.equal(transfer.handle('different', { uid, part: 'info' }).error, 'consent');
+  assert.deepEqual(model.publish('collector', uid).rows, []);
+  const info = request('info');
+  const op = { revision: info.revision, offset: 0 };
+  const manifest = Buffer.from(request('chunk', { ...op, key: 0 }).bytes, 'base64').toString();
+  assert.doesNotMatch(manifest, /never-read|key-a|key-b/);
+  assert.match(manifest, /최종 댓글/);
+  assert.equal(JSON.parse(manifest).requests[0].body, '내 작업');
+  for (const key of [100, -31])
+    assert.equal(Buffer.from(request('chunk', { ...op, key }).bytes, 'base64').toString(), '12345');
+  const get = t.mock.method(devices, 'company', async (code, uid, body) => ({
+    ...request(body.part, body),
+    bytes: 'YQ==',
+  }));
+  await assert.rejects(
+    transfer.receive({ uid, code: 'collector', id: 1 }, info, root, new Map()),
+    /완료|검증/
+  );
+  get.mock.restore();
+  db.prepare("UPDATE reports SET body='바뀐 본문' WHERE id=31").run();
+  assert.equal(request('finish', op).error, 'changed');
+  assert.equal(request('info').error, 'consent');
+  approve();
+  transfer.approve({ id: grant, action: 'revoke' });
+  assert.equal(request('info').error, 'consent');
+  approve();
+  t.mock.method(Date, 'now', () => expires + 100000);
+  assert.equal(request('info').error, 'consent');
 });

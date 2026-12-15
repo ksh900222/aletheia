@@ -1,6 +1,11 @@
 module.exports = function installProjects(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS projects(
  id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE NOT NULL, name TEXT NOT NULL UNIQUE, alias TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS project_originals(attachment INTEGER PRIMARY KEY,content BLOB NOT NULL);
+CREATE TRIGGER IF NOT EXISTS clear_report_original AFTER DELETE ON attachments
+ BEGIN DELETE FROM project_originals WHERE attachment=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS clear_request_original AFTER DELETE ON task_request_attachments
+ BEGIN DELETE FROM project_originals WHERE attachment=-OLD.id; END;
 CREATE TABLE IF NOT EXISTS project_freezes(
  project INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE RESTRICT,
  captured TEXT NOT NULL, snapshot TEXT NOT NULL, overview TEXT NOT NULL);

@@ -135,7 +135,9 @@ post('forget', async ({ id }) => {
 });
 post('poll', () => refresh());
 post('share', model.share);
+post('company-consent', (body) => require('./handoff').approve(body));
 post('stop', ({ id }) => {
+  require('./handoff').revoke(id);
   check(net.validId(id));
   db.prepare('DELETE FROM device_shares WHERE id=?').run(id);
 });

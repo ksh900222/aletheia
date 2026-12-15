@@ -39,6 +39,8 @@ function label(value) {
   return value.trim();
 }
 function drop(id) {
+  for (const g of db.prepare('SELECT id FROM device_shares WHERE device=?').all(id))
+    require('./handoff').revoke(g.id);
   db.transaction(() => {
     // A remote disconnect may end permissions, never delete local history.
     db.prepare("UPDATE project_sources SET code='' WHERE code=?").run(id);
@@ -136,6 +138,7 @@ function handle(id, public_key, ip, body) {
   if (body.op === 'probe') return { confirmed: true };
   if (body.op === 'approved') void verifyAddress(d, ip);
   if (body.op === 'list' || body.op === 'approved') return { offers: model.offers(id) };
+  if (body.op === 'company') return require('./handoff').handle(id, body);
   check(body.op === 'read' && net.validId(body.uid));
   return { project: model.publish(id, body.uid) };
 }
@@ -190,7 +193,16 @@ async function read(device, uid) {
   check(result.source === uid);
   return result;
 }
+async function company(device, uid, options) {
+  const d = get(device);
+  check(d?.state === 'approved' && net.validId(uid), 'disconnected');
+  const data = await net.request(keys(), d, { ...options, op: 'company', uid });
+  check(get(device)?.state === 'approved' && get(device).public_key === d.public_key, 'disconnected');
+  if (data.error) throw Error(data.error);
+  return data;
+}
 module.exports = {
+  company,
   keys,
   allowed,
   handle,

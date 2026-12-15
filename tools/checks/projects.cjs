@@ -231,18 +231,110 @@ if (process.argv[2] === 'member') {
     home.on('dialog', (d) => d.accept());
     await home.click('#freeze-btn');
     await home.selectOption('#record-project', String(second.id));
+    await home.waitForSelector('#record-people .record-blocked');
+    assert.ok(await home.isDisabled('#record-submit'));
+    const privateTask = await p.request.post(b.base + '/api/schedules', {
+      headers: { 'X-Aletheia-Project': '1' },
+      data: {
+        category_id: 1,
+        title: '개발 중 비공개 업무',
+        planned_start: '2026-12-01',
+        planned_end: '2026-12-02',
+      },
+    });
+    assert.ok(privateTask.ok());
+    const { schedule: task } = await privateTask.json();
+    const decision = await p.request.post(b.base + '/api/work/knowledge/decision', {
+      data: { id: task.id, version: task.history_version ?? 0, reason: '검증 사유' },
+    });
+    assert.ok(decision.ok(), await decision.text());
+    const remoteReport = await (
+      await p.request.post(b.base + '/api/reports', {
+        data: {
+          report_date: '2026-01-01',
+          body: '팀원 최종 보고서',
+          schedule_ids: [1],
+          category_ids: [1],
+        },
+      })
+    ).json();
+    const original = Buffer.alloc(9 * 1024 * 1024 + 73, 94);
+    const upload = await p.request.post(
+      b.base + '/api/reports/' + remoteReport.id + '/attachments/upload',
+      {
+        multipart: {
+          file: { name: '기록.bin', mimeType: 'application/octet-stream', buffer: original },
+        },
+      }
+    );
+    assert.ok(upload.ok());
+    await p.click('[data-company]');
+    await p.getByText('보관 승인 취소', { exact: true }).waitFor();
+    await home.click('#record-retry');
     await home.waitForSelector('#record-submit:enabled');
     assert.match(await home.innerText('#record-summary'), /1 \/ 1/);
-    await home.click('#record-submit');
+    const [frozenDb] = await Promise.all([home.waitForEvent('download'), home.click('#record-submit')]);
+    assert.match(frozenDb.suggestedFilename(), /\.db$/);
+    const sqlite = new (require('better-sqlite3'))(await frozenDb.path(), { readonly: true });
+    assert.equal(sqlite.pragma('integrity_check', { simple: true }), 'ok');
+    assert.equal(
+      sqlite.prepare('SELECT reason FROM decisions WHERE source_id>0').pluck().get(),
+      '검증 사유'
+    );
+    assert.equal(sqlite.prepare('SELECT count(*) FROM participants').pluck().get(), 2);
+    assert.equal(
+      sqlite.prepare('SELECT body FROM reports WHERE source_id>0').pluck().get(),
+      '팀원 최종 보고서'
+    );
+    assert.equal(
+      sqlite
+        .prepare("SELECT count(*) FROM schedules WHERE source_id>0 AND title='개발 중 비공개 업무'")
+        .pluck()
+        .get(),
+      1
+    );
+    assert.deepEqual(
+      sqlite.prepare('SELECT content FROM attachments WHERE source_id>0').pluck().get(),
+      original
+    );
+    assert.equal(
+      sqlite
+        .prepare("SELECT count(*) FROM schedules WHERE title='공유하지 않을 개인 일정'")
+        .pluck()
+        .get(),
+      0
+    );
+    sqlite.close();
+    const viewer = await home.context().newPage();
+    viewer.setDefaultTimeout(7500);
+    viewer.on('pageerror', (e) => errors.push(e.message));
+    await viewer.goto(a.base + '/company.html');
+    await viewer.setInputFiles('#company-file', await frozenDb.path());
+    const frame = viewer.frameLocator('#reader');
+    await frame.getByText('팀원 최종 보고서', { exact: true }).waitFor();
+    const [extracted] = await Promise.all([
+      viewer.waitForEvent('download'),
+      frame.locator('a[data-id]').filter({ hasText: '기록.bin' }).click(),
+    ]);
+    assert.deepEqual(fs.readFileSync(await extracted.path()), original);
+    await viewer.close();
     await home.waitForSelector('#frozen-record');
     await home.frameLocator('#frozen-record').getByText('시제품 시험', { exact: true }).waitFor();
+    await home.frameLocator('#frozen-record').getByText('팀원 최종 보고서', { exact: true }).waitFor();
     assert.equal(await home.inputValue('#home-project'), String(second.id));
+    await p.click('[data-company]');
+    await p.getByText('회사 보관 승인', { exact: true }).waitFor();
     assert.equal(await home.isVisible('#add-category-btn'), false);
     await home.click('#archive-manage-btn');
     await home.waitForSelector('#record-submit:enabled');
     const [download] = await Promise.all([home.waitForEvent('download'), home.click('#record-submit')]);
     assert.match(download.suggestedFilename(), /동결 검증/);
-    assert.ok(fs.statSync(await download.path()).size > 0);
+    const offlineDb = new (require('better-sqlite3'))(await download.path(), { readonly: true });
+    assert.deepEqual(
+      offlineDb.prepare('SELECT content FROM attachments WHERE source_id>0').pluck().get(),
+      original
+    );
+    offlineDb.close();
     await home.selectOption('#home-project', '1');
     await home.waitForSelector('body.project-scope');
     await home.close();
@@ -255,7 +347,10 @@ if (process.argv[2] === 'member') {
     );
     await p.click('#update-links');
     await p.waitForSelector('#net-people .warn');
-    assert.equal(await p.locator('#net-timeline tbody tr').count(), 1);
+    // The two local tasks remain, including the private task added for handoff.
+    assert.equal(await p.locator('#net-timeline tbody tr').count(), 2);
+    assert.match(await p.innerText('#net-timeline'), /개발 중 비공개 업무/);
+    assert.doesNotMatch(await p.innerText('#net-timeline'), /부품 설계/);
     const blocked = await p.context().newPage();
     blocked.setDefaultTimeout(4500);
     await blocked.goto(b.base);

@@ -1,15 +1,15 @@
 const db = require('../db');
 const model = require('./model');
 const devices = require('./devices');
-const { scope } = require('./home');
+const { collect, entries, readFile, requirements, fileKey, checksum } = require('./capture');
+const company = require('./company');
+const transfer = require('./handoff');
+const os = require('node:os');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const router = require('express').Router();
-const uploads =
-  (db.memory && process.env.ALETHEIA_TEST_UPLOADS) || path.join(require('../storageRoot'), 'uploads');
-
 function roster(id) {
   const { uid, name, alias, rev } = model.project(id);
   // Do not silently count a disconnected, retired or outgoing-only participant as absent.
@@ -39,6 +39,7 @@ async function inspect(id, mode) {
         frozenAt: saved.captured,
         teamSize: saved.teamSize,
         ready: true,
+        legacy: saved.format !== 'aletheia-project-v2',
         members: saved.members.map(({ alias, id }) => ({ id, alias, state: 'frozen' })),
         token: digest([mode, id, saved.captured]),
       },
@@ -51,9 +52,22 @@ async function inspect(id, mode) {
       try {
         // Bypass polling and cached online flags on both preview and commit.
         const fresh = await devices.read(s.code, s.uid);
-        return { ...member, alias: fresh.alias, state: 'online', rows: fresh.rows };
+        const info = await devices.company(s.code, s.uid, { part: 'info' });
+        model.check(
+          info.version === 2 &&
+            info.uid === s.uid &&
+            typeof info.revision === 'string' &&
+            info.alias === fresh.alias,
+          'changed'
+        );
+        return { ...member, alias: fresh.alias, state: 'online', rows: fresh.rows, info };
       } catch (e) {
-        return { ...member, state: e.message === 'withdrawn' ? 'withdrawn' : 'offline' };
+        return {
+          ...member,
+          state: ['withdrawn', 'consent', 'changed', 'disconnected'].includes(e.message)
+            ? e.message
+            : 'offline',
+        };
       }
     })
   );
@@ -70,8 +84,17 @@ async function inspect(id, mode) {
     checks.set(key, checks.get(key) !== false && member.state === 'online');
   }
   const connected = Array.from(checks.values()).filter(Boolean).length;
-  const ready = connected === checks.size;
-  const people = members.map(({ id, alias, state }) => ({ id, alias, state }));
+  const missing = requirements(id);
+  const ready = connected === checks.size && !missing.length;
+  const people = members.map(({ id, alias, state, info }) => ({
+    id,
+    alias,
+    state,
+    project: info?.project,
+    schedules: info?.schedules,
+    reports: info?.reports,
+    attachments: info?.attachments,
+  }));
   return {
     current,
     members,
@@ -81,93 +104,10 @@ async function inspect(id, mode) {
       teamSize: checks.size,
       connected,
       ready,
+      missing,
       members: people,
-      token: ready ? digest([mode, current, people]) : null,
+      token: ready ? digest([mode, current, people, members.map((m) => m.info?.revision)]) : null,
     },
-  };
-}
-
-function collect(current, members, files) {
-  const { id, name, alias } = current;
-  const home = scope(id);
-  const all = (table) => db.prepare('SELECT * FROM ' + table).all();
-  const schedules = db
-    .prepare(
-      `SELECT s.*,t.baseline_start,t.baseline_end,t.performed_start,t.performed_end,
-    w.person,w.hours,w.target,w.milestone FROM schedules s LEFT JOIN schedule_tracking t ON s.id=t.schedule_id
-    LEFT JOIN work_info w ON s.id=w.schedule_id`
-    )
-    .all()
-    .filter(home.schedule);
-  const categories = all('categories').filter(home.category);
-  const reports = all('reports').filter(home.report);
-  const reportIds = new Set(reports.map((r) => r.id));
-  const selected = (table) => all(table).filter((r) => reportIds.has(r.report_id));
-  const attachments = selected('attachments')
-    .filter((a) => a.kind === 'upload')
-    .map((a) => {
-      const filename = path.join(uploads, a.path);
-      const stat = fs.lstatSync(filename, { throwIfNoEntry: false });
-      model.check(
-        path.basename(a.path) === a.path &&
-          !a.path.includes('\\') &&
-          stat?.isFile() &&
-          (a.size_bytes == null || a.size_bytes === stat.size),
-        '프로젝트 첨부 파일이 없거나 변경되었습니다. 파일을 확인하세요.'
-      );
-      files.set(a.id, filename);
-      const ext = path.extname(a.display_name);
-      return {
-        id: a.id,
-        report_id: a.report_id,
-        display_name: a.display_name,
-        size: stat.size,
-        file: 'uploads/' + a.id + (/^[.][a-z0-9]{1,12}$/i.test(ext) ? ext : '.bin'),
-      };
-    });
-  const groups = home.groups(
-    db
-      .prepare("SELECT * FROM sprint_groups WHERE creator=''")
-      .all()
-      .map((g) => ({
-        ...g,
-        members: db
-          .prepare("SELECT * FROM sprint_group_members WHERE group_creator='' AND group_id=?")
-          .all(g.id),
-      }))
-  );
-  const links = all('collab_links').filter(home.link);
-  const edges = db
-    .prepare(
-      'SELECT e.id,peer,remote,local,relation,lag_days FROM project_edges e JOIN project_sources p ON p.id=e.peer WHERE p.project=?'
-    )
-    .all(id)
-    .filter(
-      (e) =>
-        home.schedule({ id: e.local }) &&
-        members.some((m) => m.id === e.peer && m.rows.some((r) => r.id === e.remote))
-    );
-  return {
-    format: 'aletheia-project-v1',
-    id,
-    name,
-    alias,
-    captured: new Date().toISOString(),
-    rows: model.own(id).rows,
-    privateRows: model.own(id, true).rows,
-    teamSize: new Set(current.sources.map((s) => s.code)).size,
-    members: members.map(({ id, alias, rows }) => ({ id, alias, rows })),
-    edges,
-    categories,
-    schedules,
-    dependencies: all('dependencies').filter(home.dependency),
-    reports,
-    comments: selected('report_comments'),
-    attachments,
-    report_schedules: selected('report_schedules').filter((r) => home.schedule({ id: r.schedule_id })),
-    report_categories: selected('report_categories').filter((r) => home.category({ id: r.category_id })),
-    groups,
-    links,
   };
 }
 
@@ -177,10 +117,23 @@ const store = db.transaction((data, files) => {
     data.id,
     captured,
     JSON.stringify(data),
-    JSON.stringify({ captured, alias, rows, privateRows, members, teamSize })
+    JSON.stringify({
+      captured,
+      alias,
+      rows,
+      privateRows,
+      members: members.map(({ id, alias, rows }) => ({ id, alias, rows })),
+      teamSize,
+    })
   );
   const put = db.prepare('INSERT INTO project_freeze_files VALUES(?,?,?)');
-  for (const [id, filename] of files) put.run(data.id, id, fs.readFileSync(filename));
+  for (const { source, record } of entries(data))
+    for (const a of record.attachments) {
+      const key = fileKey(source, a.id);
+      const bytes = readFile(files.get(key));
+      model.check(checksum(bytes) === a.sha256, '첨부가 변경되어 동결을 취소했습니다.');
+      put.run(data.id, key, bytes);
+    }
   db.prepare('UPDATE projects SET rev=rev+1 WHERE id=?').run(data.id);
 });
 const content = (project, id) =>
@@ -196,27 +149,27 @@ function download(res, data, files) {
   zip.pipe(res);
   zip.append(JSON.stringify(data, null, 2), { name: 'project.json' });
   zip.append(require('./record-page')(data), { name: 'index.html' });
-  for (const a of data.attachments) {
-    // Open only the file currently being compressed.
-    const stream = Readable.from(
-      (async function* () {
-        if (files.has(a.id))
-          yield* fs.createReadStream(files.get(a.id), {
-            flags: fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0),
-          });
-        else yield content(data.id, a.id);
-      })()
-    );
-    stream.on('error', (error) => zip.destroy(error));
-    zip.append(stream, { name: a.file });
-  }
+  for (const { source, record } of entries(data))
+    for (const a of record.attachments) {
+      const key = fileKey(source, a.id);
+      const stream = Readable.from(
+        (function* () {
+          const bytes = files.has(key) ? readFile(files.get(key)) : content(data.id, key);
+          if (a.sha256) model.check(checksum(bytes) === a.sha256, '첨부 검증 실패');
+          yield bytes;
+        })()
+      );
+      stream.on('error', (error) => zip.destroy(error));
+      zip.append(stream, { name: a.file });
+    }
   return zip.finalize();
 }
 function action(kind) {
   return async (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     if (!req.isOwner) return res.sendStatus(403);
-    const { id, mode, token } = req.body || {};
+    const { id, mode, token, format } = req.body || {};
+    let folder;
     try {
       const previewOnly = kind === 'check';
       if (!previewOnly)
@@ -229,27 +182,85 @@ function action(kind) {
       if (previewOnly) return res.json(preview);
       if (!preview.ready)
         return res.status(409).json({
-          error: '모든 팀원의 공유 일정을 다시 확인할 수 없습니다. 연결 상태를 확인하세요.',
+          error: preview.missing?.length
+            ? '누락된 첨부 원본을 먼저 등록하세요.'
+            : '모든 팀원의 연결과 회사 보관 승인을 확인하세요.',
           members: preview.members,
         });
       model.check(token === preview.token, changed);
-      // No await between final roster validation and committing the immutable record.
+      folder = fs.mkdtempSync(path.join(os.tmpdir(), 'aletheia-company-'));
       const files = new Map();
+      if (!saved) {
+        for (const [n, source] of current.sources.entries()) {
+          const member = members[n];
+          member.record = await transfer.receive(source, member.info, folder, files);
+        }
+        // Confirm every permission once more after the slowest transfer.
+        await Promise.all(
+          current.sources.map(async (s, n) => {
+            const { revision } = members[n].info;
+            const done = await devices.company(s.code, s.uid, { part: 'finish', revision });
+            model.check(done.revision === revision, changed);
+          })
+        );
+        model.check(
+          !res.destroyed && !model.frozen(id) && digest(current) === digest(roster(id)),
+          changed
+        );
+      }
       const data = saved || collect(current, members, files);
+      if (kind === 'archive' && format !== 'db') {
+        await download(res, data, files);
+        return;
+      }
+      const file = path.join(folder, 'project.db');
+      company.build(file, data, (key) => (saved ? content(id, key) : readFile(files.get(key))));
       if (kind === 'freeze') {
         store.immediate(data, files);
-        return res.json({ id, name: data.name, frozen: true, frozenAt: data.captured });
+        if (format !== 'db')
+          return res.json({ id, name: data.name, frozen: true, frozenAt: data.captured });
       }
-      await download(res, data, files);
+      await new Promise((resolve, reject) =>
+        res.download(file, 'Aletheia-' + id + '.db', (err) => (err ? reject(err) : resolve()))
+      );
     } catch (e) {
       if (res.headersSent) return res.destroy(e);
       res.status(e.status || 400).json({
-        error: e.code ? '기록을 저장하지 못했습니다. 파일과 디스크 공간을 확인하세요.' : e.message,
+        error: e.code
+          ? '기록을 저장하지 못했습니다. 파일과 디스크 공간을 확인하세요.'
+          : ['changed', 'withdrawn', 'consent'].includes(e.message)
+            ? '승인된 참여자 자료 또는 공유 권한이 변경되었습니다. 다시 승인해 주세요.'
+            : e.message,
       });
+    } finally {
+      if (folder) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
     }
   };
 }
 const freeze = action('freeze');
+router.get('/:id/originals', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || !db.prepare('SELECT 1 FROM projects WHERE id=?').get(id))
+    return res.sendStatus(404);
+  res.json(model.frozen(id) ? [] : requirements(id));
+});
+const upload = require('multer')({
+  storage: require('multer').memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024, files: 1 },
+});
+router.post('/:id/originals/:key', upload.single('file'), (req, res) => {
+  try {
+    const item = requirements(Number(req.params.id)).find((a) => a.key === Number(req.params.key));
+    model.check(
+      item && req.file && (!item.size || item.size === req.file.size),
+      '첨부 항목이나 파일 크기를 확인하세요.'
+    );
+    db.prepare('INSERT INTO project_originals VALUES(?,?)').run(item.key, req.file.buffer);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
 router.post('/check-record', action('check'));
 router.post('/archive', action('archive'));
 router.get('/:id/record/', (req, res) => {
@@ -263,8 +274,16 @@ router.get('/:id/record/', (req, res) => {
 });
 router.get('/:id/record/uploads/:file', (req, res) => {
   const id = Number(req.params.id);
-  const a = model.snapshot(id)?.attachments.find((a) => a.file === 'uploads/' + req.params.file);
-  if (!a) return res.sendStatus(404);
-  res.attachment(a.display_name).type('application/octet-stream').send(content(id, a.id));
+  const data = model.snapshot(id);
+  if (data)
+    for (const { source, record } of entries(data)) {
+      const a = record.attachments.find((a) => a.file === 'uploads/' + req.params.file);
+      if (a)
+        return res
+          .attachment(a.display_name)
+          .type('application/octet-stream')
+          .send(content(id, fileKey(source, a.id)));
+    }
+  return res.sendStatus(404);
 });
 module.exports = { router, freeze };

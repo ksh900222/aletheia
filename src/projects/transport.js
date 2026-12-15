@@ -146,7 +146,7 @@ async function request(keys, device, data, listenPort = port) {
     method: 'POST',
     body: seal(key, 'request' + path, data),
     redirect: 'error',
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(data.op === 'company' && data.part === 'finish' ? 120000 : 5000),
   });
   if (!res.ok) throw Error('연결 요청 실패');
   return unseal(key, 'response' + path, await bytes(res.body, maxBytes));

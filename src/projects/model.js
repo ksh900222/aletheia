@@ -80,7 +80,7 @@ function own(id, privateOnly = false) {
 }
 function share({ id, device, rev }) {
   const p = editable(id);
-  check(p.rev === rev && own(id).rows.length, '저장된 공개 범위를 다시 확인하세요.');
+  check(p.rev === rev, '저장된 공개 범위를 다시 확인하세요.');
   check(
     typeof device === 'string' &&
       db.prepare("SELECT 1 FROM devices WHERE id=? AND state='approved'").get(device),
@@ -283,6 +283,7 @@ function list() {
           'SELECT g.id,d.label,g.device,g.title FROM device_shares g JOIN devices d ON d.id=g.device WHERE g.project=?'
         )
         .all(p.id);
+      for (const g of grants) g.companyUntil = require('./handoff').expiry(g.id);
       if (saved)
         return {
           ...p,
