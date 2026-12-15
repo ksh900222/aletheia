@@ -10,9 +10,6 @@ const graph='https://graph.microsoft.com/v1.0';
 const tz='Korea Standard Time';
 const keyPattern=/^\[([A-Z][A-Z0-9_]*-\d+)\]\s*/;
 const enc=encodeURIComponent;
-db.exec(`CREATE TABLE IF NOT EXISTS work_links(
- source TEXT NOT NULL, external TEXT NOT NULL, schedule_id INTEGER NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
- PRIMARY KEY(source,external),UNIQUE(source,schedule_id));`);
 const lookup=db.prepare('SELECT * FROM work_links WHERE source=? AND external=?');
 const reverse=db.prepare('SELECT * FROM work_links WHERE source=? AND schedule_id=?');
 const bind=db.prepare('INSERT OR IGNORE INTO work_links VALUES(?,?,?)');

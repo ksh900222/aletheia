@@ -25,6 +25,16 @@ function install(db){
   }
   if(first)db.exec("INSERT INTO schema_migrations(name) VALUES('journal_v1')");
  })();
+ // Publish only the final state of a cascade, never the temporary reset of a
+ // downstream forecast. The outer schedule transaction owns the checkpoint.
+ const current=db.prepare('SELECT coalesce(max(seq),0) AS seq FROM work_journal');
+ const remove=db.prepare(`DELETE FROM work_journal WHERE seq>? AND seq NOT IN
+    (SELECT MAX(seq) FROM work_journal WHERE seq>? GROUP BY kind,entity)`);
+ const stamp=db.prepare("UPDATE work_journal SET stamp=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE seq>?");
+ db.journalCheckpoint=()=>{
+   const {seq}=current.get();
+   return ()=>{remove.run(seq,seq);stamp.run(seq);};
+ };
 }
 function at(db,stamp){
  const state=Object.fromEntries(tables.map(t=>[t,[]]));

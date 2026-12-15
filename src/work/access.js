@@ -10,7 +10,7 @@ function prune(){
   for(const map of [attempts,sessions]) for(const [key,v] of map) if(v.until<=now)map.delete(key);
 }
 async function upsert(name,password,role){
-  if(!/^[\p{L}\p{N}._@-]{1,64}$/u.test(name)||!['read','comment','edit'].includes(role)||
+  if(typeof name!=='string'||!/^[\p{L}\p{N}._@-]{1,64}$/u.test(name)||!['read','comment','edit'].includes(role)||
       typeof password!=='string'||password.length<12||password.length>200)throw Error('계정명과 12~200자 비밀번호를 확인하세요.');
   const salt=crypto.randomBytes(16).toString('hex');
   const hash=(await scrypt(password,salt,64)).toString('hex');

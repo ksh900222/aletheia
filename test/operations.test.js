@@ -34,9 +34,10 @@ test('category restoration preserves original baseline and links',()=>{
  const trash=require('../src/work/trash');
  db.exec(`INSERT INTO categories(id,name) VALUES(1,'sample');INSERT INTO schedules(id,title,category_id,planned_start,planned_end)
  VALUES(1,'test',1,'2026-01-01','2026-01-02');
- INSERT INTO reports(id,report_date) VALUES(1,'2026-01-01');INSERT INTO report_schedules VALUES(1,1)`);
+ INSERT INTO work_links VALUES('server','key',1); INSERT INTO reports(id,report_date) VALUES(1,'2026-01-01');INSERT INTO report_schedules VALUES(1,1)`);
  trash.capture('categories',1);db.exec('DELETE FROM categories');
  trash.restore(1);
+ assert.equal(db.prepare('SELECT external FROM work_links WHERE schedule_id=1').get().external,'key');
  assert.equal(db.prepare('SELECT baseline_end FROM schedule_tracking').get().baseline_end,'2026-01-02');
  assert.equal(db.prepare('SELECT count(*) n FROM report_schedules').get().n,1);
 });

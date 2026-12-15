@@ -59,6 +59,7 @@ function install(db) {
     if (recording) return work();
     recording = true;
     try {
+      const publish = db.journalCheckpoint?.();
       clear.run();
       const result = work();
       for (const old of before.all()) {
@@ -74,6 +75,7 @@ function install(db) {
           log.run(row.id, kind, JSON.stringify(changes));
         }
       }
+      publish?.();
       clear.run();
       return result;
     } finally {

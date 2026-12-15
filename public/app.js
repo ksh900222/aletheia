@@ -208,6 +208,7 @@ function applyReadOnlyMode(ip, opts) {
   try {
     const me = await fetch('/api/auth/me').then((r) => r.json());
     if(me.account){
+      document.body.classList.add('remote-account');
       const logout=document.createElement('button');
       logout.className='btn';logout.textContent=me.account+' 로그아웃';
       logout.onclick=async()=>{await fetch('/session/logout',{method:'POST'});location.reload();};

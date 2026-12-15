@@ -21,7 +21,8 @@ export function box(title,html) {return '<section class="box"><h2>'+esc(title)+'
 export function dateStatus(r) {return r.performed_end||r.status==='done'?'완료':r.status==='blocked'?'차단':r.status==='in_progress'?'진행 중':r.status==='pending'?'대기':'미시작';}
 export function listen(selector,event,work) {
   $(selector).addEventListener(event,async e=>{
-    const b=e.target.closest('button');
+    const b=e.submitter||e.target.closest('button');
+    if(b?.disabled)return;
     if(b)b.disabled=true;
     try{await work(e);}catch(err){msg(err.message);window.scrollTo(0,0);}
     finally{if(b)b.disabled=false;}

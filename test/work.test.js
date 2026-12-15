@@ -58,3 +58,20 @@ test('Ollama requests stay on loopback and only use model output as text',async 
  });
  assert.equal(await generate('질문','자료'),'요약');
 });
+test('journal publishes a single final state for a cascade and none on rollback',()=>{
+ const before=db.prepare('SELECT max(seq) AS seq FROM work_journal').get().seq;
+ const cat=db.prepare("INSERT INTO categories(name) VALUES('journal-test')").run().lastInsertRowid;
+ const id=db.scheduleTransaction('edit',()=>{
+   const key=db.prepare("INSERT INTO schedules(category_id,title,planned_start,planned_end) VALUES(?,'before','2026-01-31','2026-01-31')").run(cat).lastInsertRowid;
+   db.prepare("UPDATE schedules SET title='after' WHERE id=?").run(key);
+   return key;
+ })();
+ const read=db.prepare("SELECT data FROM work_journal WHERE kind='schedules' AND seq>? AND entity=?");
+ assert.equal(read.all(before,String(id)).length,1);
+ assert.equal(JSON.parse(read.get(before,String(id)).data).title,'after');
+ assert.throws(db.scheduleTransaction('edit',()=>{
+   db.prepare("UPDATE schedules SET title='rolled back' WHERE id=?").run(id);
+   throw Error('cancel');
+ }));
+ assert.equal(read.all(before,String(id)).length,1);
+});

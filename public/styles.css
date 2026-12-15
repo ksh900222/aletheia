@@ -2855,3 +2855,6 @@ body.readonly [data-collab-action] { display: none !important; }
 .gantt-row{content-visibility:auto;contain-intrinsic-size:auto 36px}
 .gantt-day.period{font-size:11px;white-space:nowrap;overflow:hidden;display:grid;align-items:center}
 #schedule-table tbody tr {content-visibility:auto;contain-intrinsic-size:auto 38px}
+
+.remote-account :is(#team-manage-btn,#team-toggle-btn,#archive-manage-btn,#freeze-btn,
+ #task-request-launcher,#collab-btn,#team-refresh-topbar-btn){display:none!important}

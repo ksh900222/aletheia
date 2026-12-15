@@ -1,6 +1,6 @@
 const db=require('../db');
 const scheduler=require('../engine/scheduler');
-const tables=['categories','schedules','schedule_tracking','schedule_history','work_info','reports','attachments',
+const tables=['categories','schedules','schedule_tracking','schedule_history','work_info','work_links','reports','attachments',
   'report_comments','report_categories','report_schedules','dependencies','sprint_group_members'];
 function capture(type,id){
   const data={};
@@ -18,7 +18,7 @@ function capture(type,id){
     }
     const ids=data.schedules.map(r=>r.id);
     const slots=ids.map(()=>'?').join(',')||'NULL';
-    for(const t of ['schedule_tracking','schedule_history','work_info','report_schedules']){
+    for(const t of ['schedule_tracking','schedule_history','work_info','work_links','report_schedules']){
       collect(t,'schedule_id IN ('+slots+')',...ids);
     }
     collect('dependencies',`(pred_type='schedule' AND pred_id IN (${slots})) OR

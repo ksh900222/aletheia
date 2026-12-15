@@ -51,7 +51,7 @@ function render(){
     const tasks=active.filter(r=>r.person===person);
     return '<tr><td>'+esc(person)+'</td>'+dates.map(d=>{
       const list=tasks.filter(r=>r.actual_start<=d&&r.actual_end>=d);
-      return `<td><button data-ix="${pick(list)}" class="${list.length>=3?'hot':list.length?'warm':''}">${list.length||'·'}</button></td>`;
+      return `<td><button title="${esc(person)} · ${d}" data-ix="${pick(list)}" class="${list.length>=3?'hot':list.length?'warm':''}">${list.length||'·'}</button></td>`;
     }).join('')+'</tr>';
   });
   $('#stats').innerHTML=`<div class="kpis">${kpis}</div>

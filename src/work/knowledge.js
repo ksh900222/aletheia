@@ -29,9 +29,10 @@ function documents(){
 function search(q,exclude){
  const words=[...new Set(q.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[])].slice(0,30);
  if(!words.length)return [];
+ const stems=words.map(w=>w.length>=3?w.replace(/(으로|에서|까지|부터|은|는|이|가|을|를|의|에)$/u,''):w);
  return documents().filter(r=>!exclude||!(r.id===exclude&&r.owner==='내 기록')).map(r=>{
    const text=[r.owner,r.project,r.title,r.body].join(' ').toLowerCase();
-   const score=words.filter(w=>text.includes(w)).length;
+   const score=words.reduce((n,w,i)=>n+(text.includes(w)?2:text.includes(stems[i])?1:0),0);
    return {...r,score};
  }).filter(r=>r.score).sort((a,b)=>b.score-a.score||Number(b.kind!=='일정')-Number(a.kind!=='일정')||b.date.localeCompare(a.date)).slice(0,60);
 }

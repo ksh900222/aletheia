@@ -47,7 +47,14 @@ function briefing(days,now){
  const reports=db.prepare('SELECT report_date,body FROM reports WHERE report_date BETWEEN ? AND ? ORDER BY report_date DESC').all(start,now);
  const complete=rows.filter(r=>r.performed_end>=start&&r.performed_end<=now);
  const active=rows.filter(r=>!r.performed_end&&r.status!=='done');
- const risks=[];
+ const risks=[],history=new Map();
+ for(const r of rows){
+   if(!r.performed_end||r.performed_end>now)continue;
+   const stats=history.get(r.category_id)||{total:0,late:0};
+   stats.total++;
+   if(r.performed_end>r.baseline_end)stats.late++;
+   history.set(r.category_id,stats);
+ }
  for(const r of active){
    const due=r.target||r.baseline_end;
    const factors=[];
@@ -55,9 +62,8 @@ function briefing(days,now){
    if(r.actual_end>due)factors.push('예상 종료가 목표 초과');
    if(r.status==='blocked')factors.push('차단');
    if(['pending','not_started'].includes(r.status)&&r.actual_start<now)factors.push('예상 시작일 경과');
-   const past=rows.filter(s=>s.category_id===r.category_id&&s.performed_end&&s.performed_end<=now);
-   const late=past.filter(s=>s.performed_end>s.baseline_end).length;
-   if(past.length>=3&&late*2>=past.length)factors.push(`이전 지연 ${late}/${past.length}건`);
+   const stats=history.get(r.category_id);
+   if(stats?.total>=3&&stats.late*2>=stats.total)factors.push(`이전 지연 ${stats.late}/${stats.total}건`);
    if(factors.length)risks.push(`${r.title} · ${due} · ${factors.join(', ')}`);
  }
  const upcoming=active.filter(r=>r.actual_start<=add(now,7)&&r.actual_end>=now);

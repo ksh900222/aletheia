@@ -165,7 +165,7 @@ const COMMENT_OUT_PATHS = new Set([
 ]);
 app.use((req, res, next) => {
   if (req.method !== 'POST') return next();
-  if (!COMMENT_OUT_PATHS.has(req.path)) return next();
+  if (!COMMENT_OUT_PATHS.has(req.path.toLowerCase().replace(/\/$/,''))) return next();
   if (req.canComment) return next();
   return res.status(403).json({ error: 'forbidden_comment_from_ip', ip: clientIp(req) });
 });
