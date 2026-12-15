@@ -17,6 +17,9 @@ const SELECT_COLS = `
     FROM collab_links l
     LEFT JOIN categories c ON c.id = l.category_id`;
 
+const memberships = db.prepare('SELECT item,project FROM local_collab_links ORDER BY project');
+const forLink = db.prepare('SELECT project FROM local_collab_links WHERE item=? ORDER BY project').pluck();
+const projectExists = db.prepare('SELECT 1 FROM projects WHERE id=?');
 const listStmt = db.prepare(`${SELECT_COLS} ORDER BY l.created_at DESC, l.id DESC`);
 const getStmt = db.prepare(`${SELECT_COLS} WHERE l.id = ?`);
 const categoryExists = db.prepare(`SELECT 1 FROM categories WHERE id = ?`);
@@ -98,6 +101,9 @@ function parseBody(body, existing) {
 // GET /api/collab-links — 숨김 포함 전체. ?hidden=0 이면 숨기지 않은 것만, ?hidden=1 이면 숨긴 것만.
 router.get('/', (req, res) => {
   const rows = req.home ? listStmt.all().filter(req.home.link) : listStmt.all();
+  const byId = new Map(rows.map(row => [row.id, row]));
+  for (const row of rows) row.project_ids = [];
+  for (const { item, project } of memberships.all()) byId.get(item)?.project_ids.push(project);
   const h = req.query.hidden;
   if (h === '0' || h === '1') {
     const want = Number(h);
@@ -109,30 +115,42 @@ router.get('/', (req, res) => {
 router.get('/:id', (req, res) => {
   const row = getStmt.get(Number(req.params.id));
   if (!row) return res.status(404).json({ error: 'not_found' });
+  row.project_ids = forLink.all(row.id);
   res.json(row);
 });
 
-// POST /api/collab-links  body: { url, title?, description?, category_id?, tag? }
-router.post('/', (req, res) => {
-  const parsed = parseBody(req.body, null);
-  if (parsed.error) return res.status(400).json({ error: parsed.error });
+// Explicit choices are local only. With no choices, category rules apply.
+const save = db.transaction((req, existing) => {
+  const parsed = parseBody(req.body, existing);
+  if (parsed.error) return parsed;
+  const ids = req.body?.project_ids;
+  if (ids !== undefined && (!Array.isArray(ids) || new Set(ids).size !== ids.length ||
+      !ids.every(id => Number.isSafeInteger(id) && projectExists.get(id))))
+    return { error: 'invalid_project' };
   const v = parsed.value;
-  const info = insertStmt.run(v.url, v.title, v.description, v.category_id, v.tag);
-  req.home?.attach('collab_links',info.lastInsertRowid);
-  res.status(201).json(getStmt.get(info.lastInsertRowid));
+  const fields = [v.url, v.title, v.description, v.category_id, v.tag];
+  const id = existing ? existing.id : insertStmt.run(...fields).lastInsertRowid;
+  if (existing) updateStmt.run(...fields, v.hidden, id);
+  if (ids !== undefined) {
+    db.prepare('DELETE FROM local_collab_links WHERE item=?').run(id);
+    const attach = db.prepare('INSERT INTO local_collab_links(item,project) VALUES(?,?)');
+    for (const project of ids) attach.run(id, project);
+  } else if (!existing) req.home?.attach('collab_links', id);
+  return { ...getStmt.get(id), project_ids: forLink.all(id) };
 });
 
-// PUT /api/collab-links/:id — 부분 수정. 숨김/해제는 { hidden: true|false }.
+router.post('/', (req, res) => {
+  const row = save(req, null);
+  res.status(row.error ? 400 : 201).json(row);
+});
+
 router.put('/:id', (req, res) => {
   const id = Number(req.params.id);
-  if (!Number.isInteger(id)) return res.status(400).json({ error: 'invalid_id' });
+  if (!Number.isSafeInteger(id)) return res.status(400).json({ error: 'invalid_id' });
   const existing = getStmt.get(id);
   if (!existing) return res.status(404).json({ error: 'not_found' });
-  const parsed = parseBody(req.body, existing);
-  if (parsed.error) return res.status(400).json({ error: parsed.error });
-  const v = parsed.value;
-  updateStmt.run(v.url, v.title, v.description, v.category_id, v.tag, v.hidden, id);
-  res.json(getStmt.get(id));
+  const row = save(req, existing);
+  res.status(row.error ? 400 : 200).json(row);
 });
 
 router.delete('/:id', (req, res) => {

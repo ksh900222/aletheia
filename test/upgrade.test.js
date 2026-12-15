@@ -94,7 +94,8 @@ test('existing memberships and permissions survive upgrades, even with a name co
   const { open, boot } = fixture(t);
   boot();
   const db = open();
-  db.exec(`DELETE FROM schema_migrations WHERE name='private_inbox_v1';
+  db.exec(`DELETE FROM schema_migrations WHERE name IN ('private_inbox_v1','private_collab_v1');
+    INSERT INTO collab_links(url) VALUES('https://example.org/old');
     DROP TABLE app_release;
     INSERT INTO categories(name) VALUES('테스트');
     INSERT INTO schedules(category_id,title,planned_start,planned_end) VALUES
@@ -111,6 +112,7 @@ test('existing memberships and permissions survive upgrades, even with a name co
     [2, 1],
     [3, 2],
   ]);
+  assert.deepEqual(next.prepare('SELECT * FROM local_collab_links').raw().all(), [[1, 2]]);
   assert.deepEqual(next.prepare('SELECT * FROM project_tasks').raw().all(), [[1, 1]]);
   assert.deepEqual(next.prepare('SELECT project FROM device_shares').pluck().all(), [1]);
   next.close();
@@ -147,4 +149,66 @@ test('backup failure, lost rows, foreign key errors and downgrades leave the ori
   newer.exec("UPDATE app_release SET version='99.0.0'");
   newer.close();
   assert.match(boot(1), /최신 앱/);
+});
+
+test('0.2.2 recovers only orphan collaboration links once, preserving hidden rows and scopes', (t) => {
+  const { open, boot } = fixture(t);
+  boot();
+  const db = open();
+  db.exec(`UPDATE app_release SET version='0.2.2';
+    DELETE FROM schema_migrations WHERE name='private_collab_v1';
+    INSERT INTO projects(uid,name,alias) VALUES('one','기존 업무','가'),('two','기본 개인 프로젝트','나');
+    INSERT INTO categories(name) VALUES('사용 중'),('빈 분류'),('직접 배정');
+    INSERT INTO schedules(category_id,title,planned_start,planned_end) VALUES(1,'업무','2026-01-01','2026-01-02');
+    INSERT INTO local_schedules VALUES(1,1);
+    INSERT INTO local_categories VALUES(3,1);
+    INSERT INTO collab_links(url,title,category_id,hidden) VALUES
+      ('https://example.org/1','미분류',NULL,0),('https://example.org/2','숨김',2,1),
+      ('https://example.org/3','일정',1,0),('https://example.org/4','직접',NULL,0),
+      ('https://example.org/5','분류',3,0);
+    INSERT INTO local_collab_links VALUES(4,1);`);
+  db.close();
+  boot();
+  const next = open();
+  assert.deepEqual(next.prepare('SELECT * FROM local_collab_links ORDER BY item').raw().all(), [
+    [1, 2],
+    [2, 2],
+    [4, 1],
+  ]);
+  assert.deepEqual(next.prepare('SELECT * FROM collab_membership ORDER BY item').raw().all(), [
+    [1, 2],
+    [2, 2],
+    [3, 1],
+    [4, 1],
+    [5, 1],
+  ]);
+  assert.equal(next.prepare('SELECT title FROM collab_links WHERE hidden=1').pluck().get(), '숨김');
+  assert.equal(next.prepare('SELECT count(*) FROM device_shares').pluck().get(), 0);
+  next.exec("DELETE FROM local_collab_links WHERE item=1; UPDATE app_release SET version='0.2.2'");
+  next.close();
+  boot();
+  const again = open();
+  assert.equal(again.prepare('SELECT count(*) FROM local_collab_links').pluck().get(), 2);
+  again.close();
+});
+
+test('links follow a single renamed project and stay separate when several projects are ambiguous', (t) => {
+  for (const n of [0, 1, 2]) {
+    const { open, boot } = fixture(t);
+    boot();
+    const db = open();
+    db.exec(`UPDATE app_release SET version='0.2.2';
+      DELETE FROM schema_migrations WHERE name='private_collab_v1';
+      INSERT INTO collab_links(url) VALUES('https://example.org');`);
+    for (let i = 1; i <= n; i++)
+      db.prepare("INSERT INTO projects(uid,name,alias) VALUES(?,?,'나')").run(String(i), '업무' + i);
+    db.close();
+    boot();
+    const next = open();
+    assert.equal(
+      next.prepare('SELECT name FROM projects JOIN local_collab_links ON project=id').pluck().get(),
+      n === 1 ? '업무1' : '기본 개인 프로젝트'
+    );
+    next.close();
+  }
 });

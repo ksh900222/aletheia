@@ -208,6 +208,21 @@ if (process.argv[2] === 'member') {
     await home.waitForFunction(() =>
       document.querySelector('#category-list')?.innerText.includes('다른 카테고리')
     );
+    await home.click('#collab-btn');
+    const otherLink = home.locator('#collab-rows tr').filter({ hasText: '다른 범위' });
+    await otherLink.getByText('편집').click();
+    await home.check('#collab-project-list input[value="1"]');
+    await home.click('#collab-form [type=submit]');
+    await otherLink.locator('.collab-tag').waitFor();
+    await home.selectOption('#home-project', '1');
+    await home.waitForSelector('body.project-scope');
+    await home.click('#collab-btn');
+    await otherLink.getByText('편집').click();
+    assert.ok(await home.isChecked('#collab-project-list input[value="1"]'));
+    assert.equal(await home.inputValue('#collab-form [name=category_id]'), String(outside.id));
+    await home.uncheck('#collab-project-list input[value="1"]');
+    await home.click('#collab-form [type=submit]');
+    await otherLink.waitFor({ state: 'detached' });
     await home.close();
     await p.click('#update-links');
     await p.waitForSelector('#net-people .ok');

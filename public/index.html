@@ -320,6 +320,11 @@
           </label>
           <label>태그<input name="tag" maxlength="100" autocomplete="off" placeholder="예: 회의, 문서" /></label>
         </div>
+        <fieldset id="collab-projects" class="hidden">
+          <legend>표시할 프로젝트</legend>
+          <div id="collab-project-list"></div>
+          <small class="muted">내 화면에만 표시됩니다. 아무것도 선택하지 않으면 관련 카테고리를 따릅니다.</small>
+        </fieldset>
         <p id="collab-modal-meta" class="muted hidden" style="margin: 0 0 8px; font-size: 12px;"></p>
         <div class="modal-actions">
           <button type="button" class="btn" data-collab-close>취소</button>

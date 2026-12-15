@@ -142,12 +142,24 @@ test(
     git(src, 'add', '.');
     git(src, 'commit', '-m', 'broken');
     const perform = () => update(local, (dir) => put(dir, 'node_modules/new', '1'), /source$/, true);
+    const personal = ['note.py', '근무 시간.xlsx', 'public/app.js.bak', 'src/server.js.bak-10_115'];
+    for (const file of personal) put(local, file, 'mine');
+    const checkPersonal = () => {
+      for (const file of personal) assert.equal(fs.readFileSync(path.join(local, file), 'utf8'), 'mine');
+    };
+    put(local, 'src/upgrade.js', 'personal');
     assert.equal(perform(), false);
+    assert.equal(fs.readFileSync(path.join(local, 'src/upgrade.js'), 'utf8'), 'personal');
+    assert.ok(!fs.readdirSync(base).some((f) => f.startsWith('Aletheia-backup-')));
+    fs.unlinkSync(path.join(local, 'src/upgrade.js'));
+    assert.equal(perform(), false);
+    checkPersonal();
     assert.ok(!fs.existsSync(path.join(local, 'src/upgrade.js')));
     assert.equal(fs.readFileSync(path.join(local, csv), 'utf8'), 'team');
     put(src, 'src/db.js', 'process.exit(0)');
     git(src, 'commit', '-am', 'fixed');
     assert.equal(perform(), true);
+    checkPersonal();
     const copies = fs.readdirSync(base).filter((f) => f.startsWith('Aletheia-backup-'));
     assert.equal(copies.length, 2);
     for (const folder of [local, ...copies.map((f) => path.join(base, f))]) {

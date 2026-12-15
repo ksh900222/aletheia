@@ -21,8 +21,9 @@ test(
       other.close();
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     });
-    const unrelated = await bind(other, 3031);
-    if (unrelated) fs.writeFileSync(path.join(root, '.desktop-port'), '3031');
+    assert.ok(await bind(other, 0));
+    const unrelated = other.address().port;
+    fs.writeFileSync(path.join(root, '.desktop-port'), String(unrelated));
     const env = { ...process.env, ALETHEIA_HOME: root, ALETHEIA_NO_BROWSER: '1', ALETHEIA_OFFLINE: '1' };
     for (const name of [
       'ALETHEIA_TEST_MEMORY',
@@ -35,10 +36,14 @@ test(
     ])
       delete env[name];
     async function start() {
-      const child = spawn(process.execPath, [path.resolve(__dirname, '../src/desktop.js')], {
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      const child = spawn(
+        process.execPath,
+        ['-e', 'require(process.argv[1]).launch({ephemeral:true})', require.resolve('../src/desktop')],
+        {
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }
+      );
       running.add(child);
       const exit = once(child, 'exit').then(([code]) => {
         running.delete(child);
@@ -57,12 +62,14 @@ test(
         if (child.exitCode !== null) break;
         await wait(20);
       }
-      throw Error(output);
+      throw Error(
+        'desktop startup failed · exit=' + child.exitCode + ' · ' + (output || 'no output after 10s')
+      );
     }
     const first = await start();
     assert.equal(first.kind, 'READY');
     const { url } = first;
-    if (unrelated) assert.notEqual(url, 'http://127.0.0.1:3031');
+    assert.notEqual(url, 'http://127.0.0.1:' + unrelated);
     const quit = async (proc) => {
       const res = await fetch(url + '/api/desktop/quit', {
         method: 'POST',

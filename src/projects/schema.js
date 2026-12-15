@@ -30,4 +30,15 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
  item INTEGER NOT NULL REFERENCES ${table}(id) ON DELETE CASCADE,
  project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  PRIMARY KEY(item,project))`);
+  // Local link assignments override category-derived membership. Both migration
+  // and the home page use this view to avoid assigning a visible link twice.
+  db.exec(`CREATE VIEW IF NOT EXISTS collab_membership AS
+    SELECT item, project FROM local_collab_links
+    UNION
+    SELECT l.id, c.project FROM collab_links l JOIN (
+      SELECT item AS category, project FROM local_categories
+      UNION SELECT s.category_id, t.project FROM schedules s JOIN local_schedules t ON s.id=t.item
+      UNION SELECT s.category_id, t.project FROM schedules s JOIN project_tasks t ON s.id=t.schedule
+    ) c ON c.category=l.category_id
+    WHERE NOT EXISTS(SELECT 1 FROM local_collab_links m WHERE m.item=l.id)`);
 };

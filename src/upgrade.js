@@ -43,7 +43,18 @@ function counts(db, tables) {
   return result;
 }
 
+function createPrivateProject(db) {
+  let label = '기본 개인 프로젝트';
+  const used = db.prepare('SELECT 1 FROM projects WHERE name=?');
+  for (let i = 2; used.get(label); i++) label = '기본 개인 프로젝트 (' + i + ')';
+  const { lastInsertRowid: id } = db
+    .prepare("INSERT INTO projects(uid,name,alias) VALUES(lower(hex(randomblob(16))),?,'나')")
+    .run(label);
+  return id;
+}
+
 function privateProject(db) {
+  let id;
   const marker = 'private_inbox_v1';
   if (db.prepare('SELECT 1 FROM schema_migrations WHERE name=?').get(marker)) return;
   db.exec('CREATE INDEX IF NOT EXISTS project_tasks_schedule ON project_tasks(schedule)');
@@ -51,12 +62,7 @@ function privateProject(db) {
     WHERE NOT EXISTS (SELECT 1 FROM local_schedules WHERE item=s.id)
       AND NOT EXISTS (SELECT 1 FROM project_tasks WHERE schedule=s.id)`;
   if (db.prepare(unassigned + ' LIMIT 1').get()) {
-    let label = '기본 개인 프로젝트';
-    const used = db.prepare('SELECT 1 FROM projects WHERE name=?');
-    for (let i = 2; used.get(label); i++) label = '기본 개인 프로젝트 (' + i + ')';
-    const { lastInsertRowid: id } = db
-      .prepare("INSERT INTO projects(uid,name,alias) VALUES(lower(hex(randomblob(16))),?,'나')")
-      .run(label);
+    id = createPrivateProject(db);
     db.prepare('INSERT INTO local_schedules(item,project) SELECT id,? FROM (' + unassigned + ')').run(
       id
     );
@@ -68,6 +74,26 @@ function privateProject(db) {
       throw Error('개인 프로젝트 비공개 배정 검증 실패');
   }
   db.prepare('INSERT INTO schema_migrations(name) VALUES(?)').run(marker);
+  return id;
+}
+
+// 0.2.1 and 0.2.2 already recorded private_inbox_v1 without migrating links.
+// Keep hidden rows hidden, and leave explicit and category-derived scopes intact.
+function recoverCollaboration(db, created) {
+  const marker = 'private_collab_v1';
+  if (db.prepare('SELECT 1 FROM schema_migrations WHERE name=?').get(marker)) return;
+  const missing = 'SELECT id FROM collab_links EXCEPT SELECT item FROM collab_membership';
+  const pending = db.prepare(missing).pluck().all();
+  if (pending.length) {
+    const projects = db.prepare('SELECT id,name FROM projects ORDER BY id').all();
+    const defaults = projects.filter((p) => /^기본 개인 프로젝트(?: \(\d+\))?$/.test(p.name));
+    const existing = projects.length === 1 ? projects[0] : defaults.length === 1 ? defaults[0] : null;
+    const project = created ?? existing?.id ?? createPrivateProject(db);
+    const put = db.prepare('INSERT INTO local_collab_links(item,project) VALUES(?,?)');
+    for (const item of pending) put.run(item, project);
+    if (db.prepare(missing).get()) throw Error('공동작업 링크 배정 검증 실패');
+  }
+  db.prepare('INSERT INTO schema_migrations(name) VALUES(?)').run(marker);
 }
 
 function verify(db, before) {
@@ -76,6 +102,7 @@ function verify(db, before) {
     'schema_migrations',
     'projects',
     'local_schedules',
+    'local_collab_links',
     'schedule_tracking',
     'work_journal',
   ]);
@@ -105,7 +132,8 @@ module.exports = function upgrade(db, install) {
       const before = changed ? counts(db, tables) : null;
       install();
       if (!changed) return;
-      privateProject(db);
+      const inbox = privateProject(db);
+      recoverCollaboration(db, inbox);
       db.exec(
         'CREATE TABLE IF NOT EXISTS app_release(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version TEXT NOT NULL)'
       );

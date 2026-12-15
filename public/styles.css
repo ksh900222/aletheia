@@ -2864,3 +2864,10 @@ body.readonly [data-collab-action] { display: none !important; }
 #home-scope label, #home-note { display:block; font-size:12px; color:var(--muted); }
 #home-project { width:100%; margin:6px 0; padding:8px; border:1px solid var(--primary); color:var(--text); background:var(--panel-2); border-radius:7px; }
 body.project-scope #delete-category-btn, body.project-scope #edit-category-btn { display:none; }
+
+#collab-projects { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 0 0 12px; min-width: 0; }
+#collab-projects legend { font-size: 13px; font-weight: 600; }
+#collab-project-list { display: flex; flex-wrap: wrap; gap: 8px 14px; max-height: 120px; overflow: auto; }
+#collab-project-list label { display: flex; align-items: center; gap: 6px; margin: 0; overflow-wrap: anywhere; cursor: pointer; }
+#collab-project-list input { width: auto; margin: 0; }
+#collab-projects small { display: block; margin-top: 8px; }

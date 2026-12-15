@@ -75,17 +75,23 @@ function renderCollabView() {
     if (collabLoadError) msg = collabLoadError;
     else if (q) msg = '검색 결과가 없습니다.';
     else if (all.length > 0) msg = '표시할 링크가 없습니다. 「숨긴 항목 보기」를 켜면 숨긴 링크가 보입니다.';
+    else if (state.projectId) msg = '이 프로젝트에 표시할 링크가 없습니다. 전체 보기 → 공동작업 → 편집에서 표시할 프로젝트를 선택하세요.';
     tr.innerHTML = `<td colspan="5" class="muted collab-empty">${escapeHtml(msg)}</td>`;
     els.collabRows.appendChild(tr);
     return;
   }
 
+  const projectNames = new Map(Array.from($('#home-project').options, opt => [Number(opt.value), opt.text]));
   for (const l of rows) {
     const tr = document.createElement('tr');
     if (l.hidden) tr.classList.add('collab-hidden-row');
     const safeUrl = escapeHtml(l.url);
     const titleText = l.title || collabHost(l.url) || l.url;
     const related = [];
+    if (!state.projectId) for (const id of l.project_ids || []) {
+      const name = projectNames.get(id);
+      if (name) related.push(`<span class="collab-tag">${escapeHtml(name)}</span>`);
+    }
     if (l.category_name) {
       const color = /^#[0-9a-f]{6}$/i.test(l.category_color || '') ? l.category_color : 'var(--primary)';
       related.push(`<span class="collab-cat"><span class="swatch" style="background:${color}"></span>${escapeHtml(l.category_name)}</span>`);
@@ -138,6 +144,24 @@ function openCollabModal(link) {
   f.description.value = link ? link.description : '';
   f.tag.value = link ? link.tag : '';
   fillCollabCategoryOptions(link ? link.category_id : null);
+  if (link?.category_id && !f.category_id.value) {
+    f.category_id.add(new Option(link.category_name, String(link.category_id), false, true));
+  }
+  const projects = $('#collab-project-list');
+  projects.replaceChildren();
+  const selected = new Set(link ? link.project_ids : [state.projectId]);
+  for (const option of $('#home-project').options) {
+    if (!option.value) continue;
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.name = 'project';
+    input.value = option.value;
+    input.defaultChecked = selected.has(Number(option.value));
+    label.append(input, option.text);
+    projects.append(label);
+  }
+  $('#collab-projects').classList.toggle('hidden', !projects.childElementCount);
   if (link) {
     const updated = link.updated_at && link.updated_at !== link.created_at
       ? ` · 수정 ${formatCommentTimestamp(link.updated_at)}`
@@ -167,6 +191,7 @@ const COLLAB_ERROR_MESSAGES = {
 };
 
 function collabErrorMessage(err) {
+  if (err?.message === 'invalid_project') return '프로젝트가 변경되었습니다. 새로고침하세요.';
   return COLLAB_ERROR_MESSAGES[err && err.message] || (err && err.message) || '알 수 없는 오류';
 }
 
@@ -206,6 +231,10 @@ els.collabForm.addEventListener('submit', async (e) => {
     category_id: f.category_id.value ? Number(f.category_id.value) : null,
   };
   const editingId = state.editingCollabId;
+  const projects = Array.from($('#collab-project-list').querySelectorAll('input'));
+  if (projects.length && (!editingId || projects.some(p => p.checked !== p.defaultChecked))) {
+    body.project_ids = projects.filter(p => p.checked).map(p => Number(p.value));
+  }
   try {
     if (editingId) {
       await api('PUT', `/api/collab-links/${editingId}`, body);

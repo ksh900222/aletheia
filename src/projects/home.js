@@ -13,9 +13,7 @@ const reports = `SELECT r.id FROM reports r WHERE
  EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id AND schedule_id IN (${tasks}))
  OR (NOT EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id) AND
  EXISTS(SELECT 1 FROM report_categories WHERE report_id=r.id AND category_id IN (${categories})))))`;
-const links = `SELECT id FROM collab_links l WHERE
- EXISTS(SELECT 1 FROM local_collab_links WHERE item=l.id AND project=@project)
- OR (NOT EXISTS(SELECT 1 FROM local_collab_links WHERE item=l.id) AND category_id IN (${categories}))`;
+const links = 'SELECT item FROM collab_membership WHERE project=@project';
 function scope(project) {
   const cache = new Map();
   function ids(query) {

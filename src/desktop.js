@@ -114,15 +114,17 @@ async function recover(root, error) {
   });
 }
 
-async function launch() {
+async function launch({ ephemeral = false } = {}) {
   if (!process.env.ALETHEIA_HOME) throw Error('데스크톱 앱의 데이터 폴더를 지정해주세요.');
   const root = require('./storageRoot');
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const key = createHash('sha256').update(fs.realpathSync(root)).digest('hex');
   const file = path.join(root, '.desktop-port');
   const previous = fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) : 0;
-  const ports = Array.from({ length: 32 }, (_, i) => 3000 + i);
-  if (ports.includes(previous)) ports.unshift(previous);
+  // Integration tests reserve a real listener on an OS-assigned port. They
+  // must never probe the synchronous updater's guard or unrelated services.
+  const ports = ephemeral ? [0] : Array.from({ length: 32 }, (_, i) => 3000 + i);
+  if (ephemeral ? previous > 0 : ports.includes(previous)) ports.unshift(previous);
   let app, port;
   const server = http.createServer((req, res) => {
     if (req.headers.host !== host + ':' + port) return res.writeHead(403).end();
@@ -148,14 +150,16 @@ async function launch() {
     app(req, res);
   });
   for (port of new Set(ports)) {
-    const url = 'http://' + host + ':' + port;
     // Only the process that acquired the port may restore a backup or open the DB.
     if (!(await bind(server, port))) {
       if (!(await probe(port, key, root))) continue;
+      const url = 'http://' + host + ':' + port;
       console.log('REOPEN ' + url);
       await ready(root, url);
       return;
     }
+    port = server.address().port;
+    const url = 'http://' + host + ':' + port;
     fs.writeFileSync(file, String(port));
     process.env.HOST = host;
     process.env.PORT = String(port);
@@ -190,4 +194,4 @@ if (require.main === module)
     console.error(err);
     process.exit(1);
   });
-module.exports = { bind, openBrowser };
+module.exports = { bind, openBrowser, launch };

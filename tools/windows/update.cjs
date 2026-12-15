@@ -52,27 +52,56 @@ function update(root, verify, allowed = official, first = false) {
       encoding: 'utf8',
       timeout: 90000,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    }).trim();
+    }).trimEnd();
   const skip = (message) => {
     console.warn('[update] ' + message);
     return false;
   };
-  const dirty = () =>
-    git('status', '--porcelain', '-z')
-      .split('\0')
-      .some((entry) => entry && !/^\?\? Update-Aletheia\.(cmd|sh|command)$/.test(entry));
+  // Git-tracked edits (including the index) always stop promotion. For new
+  // paths check the filesystem too, including ignored files and symlink parents.
+  const dirty = () => git('status', '--porcelain', '--untracked-files=no');
+  function conflict(addedPaths) {
+    for (const rel of addedPaths) {
+      const parts = rel.split('/');
+      let current = root;
+      for (const [i, part] of parts.entries()) {
+        current = path.join(current, part);
+        const entry = fs.lstatSync(current, { throwIfNoEntry: false });
+        if (!entry) break;
+        if (!entry.isDirectory() || i === parts.length - 1) return parts.slice(0, i + 1).join('/');
+      }
+    }
+  }
+  let additions;
+  const checkLocal = () => {
+    const branch = git('branch', '--show-current');
+    if (branch !== 'main')
+      return '현재 브랜치 ' + (branch || '(분리된 HEAD)') + ' · 공식 main에서 실행하세요.';
+    const edits = dirty();
+    if (edits) return 'Git에서 관리하는 파일이 변경되었습니다. git status -sb 로 확인하세요.\n' + edits;
+    const collision = additions && conflict(additions);
+    if (collision)
+      return (
+        '새 버전과 경로가 겹칩니다. 해당 항목만 설치 폴더 밖에 보관한 뒤 다시 실행하세요.\n' + collision
+      );
+  };
   let hash, old, removed;
   try {
-    if (git('branch', '--show-current') !== 'main' || dirty())
-      return skip('main 브랜치의 깨끗한 작업 폴더에서만 업데이트합니다.');
+    const reason = checkLocal();
+    if (reason) return skip(reason);
     if (!allowed.test(git('remote', 'get-url', 'origin'))) return skip('공식 저장소가 아닙니다.');
     git('fetch', '--no-tags', 'origin', 'refs/heads/main');
     hash = git('rev-parse', 'FETCH_HEAD');
     old = git('rev-parse', 'HEAD');
-    if (hash === old) return false;
+    if (hash === old) return skip('이미 최신 버전입니다.');
     if (fs.existsSync(path.join(process.env.ALETHEIA_HOME || root, 'data/vault/pending')))
       return skip('예약된 백업 복원을 먼저 진행합니다.');
     git('merge-base', '--is-ancestor', 'HEAD', hash);
+    additions = git('diff', '--no-renames', '--diff-filter=A', '--name-only', '-z', old, hash)
+      .split('\0')
+      .filter(Boolean);
+    const collision = checkLocal();
+    if (collision) return skip(collision);
     const changes = git(
       'diff',
       '--no-renames',
@@ -107,21 +136,20 @@ function update(root, verify, allowed = official, first = false) {
     } catch {
       return skip('새 버전 검증에 실패해 기존 버전을 유지합니다.');
     }
-    if (
-      !fs.existsSync(built) ||
-      dirty() ||
-      git('rev-parse', 'HEAD') !== old ||
-      git('branch', '--show-current') !== 'main'
-    )
+    const afterInstall = checkLocal();
+    if (afterInstall) return skip(afterInstall);
+    if (!fs.existsSync(built) || git('rev-parse', 'HEAD') !== old)
       return skip('설치 중 파일 변경을 감지했습니다.');
     const home = path.resolve(process.env.ALETHEIA_HOME || root);
     const existing = fs.existsSync(path.join(home, 'data/planner.db'));
-    if (existing && !fs.existsSync(path.join(temp, 'src/upgrade.js')))
+    if (!first && existing && !fs.existsSync(path.join(temp, 'src/upgrade.js')))
       return skip('새 버전에 DB 검증 절차가 없습니다.');
     if (first && !fs.existsSync(path.join(temp, 'src/upgrade.js')))
       return skip('아직 새 업데이트 버전이 배포되지 않았습니다.');
     const saved = first ? snapshot(root, old) : null;
-    if (dirty() || git('rev-parse', 'HEAD') !== old) return skip('백업 중 파일 변경을 감지했습니다.');
+    const afterBackup = checkLocal();
+    if (afterBackup) return skip(afterBackup);
+    if (git('rev-parse', 'HEAD') !== old) return skip('백업 중 파일 변경을 감지했습니다.');
     if (fs.existsSync(modules)) fs.renameSync(modules, previous);
     try {
       fs.renameSync(built, modules);
@@ -198,7 +226,9 @@ async function run(root, first) {
   });
   try {
     console.log('[update] GitHub main 확인 중');
-    update(root, verifyCandidate, official, first);
+    const changed = update(root, verifyCandidate, official, first);
+    if (!changed && first && fs.existsSync(path.join(root, 'src/upgrade.js')))
+      console.log('[update] 현재 설치된 버전을 실행합니다.');
   } finally {
     await new Promise((resolve) => guard.close(resolve));
   }
