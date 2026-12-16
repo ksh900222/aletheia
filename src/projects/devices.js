@@ -114,7 +114,7 @@ function issue({ ip, name, personal: own = false }) {
   personal.canIssue(own);
   check(net.addresses().includes(ip), '사용 가능한 사설망 주소를 선택하세요.');
   const pub = keys().pub;
-  const owner = personal.profile()?.name;
+  const owner = (own ? personal.saved() : personal.profile())?.name;
   invite = {
     name: label(owner || name),
     own,
@@ -163,20 +163,40 @@ function handle(id, public_key, ip, body, localAddress) {
   if (body.op === 'join' || body.op === 'personal-join') {
     const own = body.op === 'personal-join';
     check(invite && invite.id === id && invite.own === own && body.token === invite.token);
-    check(
-      !personal.registered(public_key) &&
-        !db.prepare('SELECT 1 FROM devices WHERE public_key=?').get(public_key)
-    );
+    check(!db.prepare('SELECT 1 FROM devices WHERE public_key=?').get(public_key));
     const { name } = invite;
-    if (own) personal.add({ id, public_key, ip }, name, 'incoming', body.machine, localAddress);
-    else add({ id, public_key, ip }, body.name, 'incoming');
+    if (own) {
+      const group = personal.describe(keys(), public_key);
+      if (!body.mesh && group) return { error: '두 PC 모두 0.2.22 이상으로 업데이트하세요.' };
+      let reverse;
+      try {
+        reverse = personal.plan(group, body.group);
+        personal.canIssue(true);
+      } catch (error) {
+        return { error: error.message };
+      }
+      const owner = (reverse ? body.group : group)?.name || name;
+      personal.add(
+        { id, public_key, ip },
+        owner,
+        'incoming',
+        body.machine,
+        localAddress,
+        body.group,
+        reverse
+      );
+      invite = null;
+      return { name: owner, personal: true, mesh: true, group };
+    }
+    check(!personal.registered(public_key));
+    add({ id, public_key, ip }, body.name, 'incoming');
     invite = null;
-    return own ? { name, personal: true } : { name };
+    return { name };
   }
   const mine = personal.get(id);
   if (mine) {
     check(mine.public_key === public_key);
-    return personal.handle(mine, body, ip, localAddress);
+    return personal.handle(mine, body, ip, localAddress, keys());
   }
   const d = get(id);
   check(d && d.public_key === public_key);
@@ -211,34 +231,48 @@ function handle(id, public_key, ip, body, localAddress) {
 }
 async function join({ code, name }) {
   const d = net.parse(code);
-  if (d.personal) personal.canJoin();
-  else personal.canIssue(false);
-  check(!personal.registered(d.public_key), '이미 내 컴퓨터로 연결되어 있습니다.');
+  personal.canIssue(d.personal);
+  if (!d.personal) check(!personal.registered(d.public_key), '이미 내 컴퓨터로 연결되어 있습니다.');
   check(
     !db.prepare('SELECT 1 FROM devices WHERE public_key=? OR id=?').get(d.public_key, d.id),
     '이미 등록된 기기입니다.'
   );
   keys().derive(d.id, d.public_key);
+  const group = d.personal ? personal.describe(keys(), d.public_key) : null;
   const body = d.personal
-    ? { op: 'personal-join', token: d.token, machine: machines.local() }
+    ? { op: 'personal-join', token: d.token, machine: machines.local(), mesh: true, group }
     : { op: 'join', name: label(personal.profile()?.name || name), token: d.token };
+  let result;
   try {
-    const result = await net.request(keys(), d, body);
-    if (d.personal) {
-      check(result.personal === true);
-      personal.add(d, label(result.name), 'waiting', undefined, result.localAddress);
-      invite = null;
-      return;
-    }
-    add(d, result.name, 'waiting');
+    result = await net.request(keys(), d, body);
   } catch {
     throw Error(
       '코드가 만료되었거나 이미 사용됐습니다. 사설망과 양쪽 앱의 3177 포트도 확인하세요.'
     );
   }
+  if (d.personal) {
+    check(!result.error, result.error);
+    check(
+      result.personal === true && (!group || result.mesh),
+      '두 PC 모두 0.2.22 이상으로 업데이트하세요.'
+    );
+    const reverse = personal.plan(result.group, group);
+    personal.add(
+      d,
+      label(result.name),
+      'waiting',
+      undefined,
+      result.localAddress,
+      result.group,
+      reverse
+    );
+    invite = null;
+    return;
+  }
+  add(d, result.name, 'waiting');
 }
-async function forget(id) {
-  if (personal.get(id)) return personal.forget(id, keys());
+async function forget(id, leave) {
+  if (personal.get(id)) return personal.forget(id, keys(), leave);
   const d = get(id);
   check(d);
   drop(id);

@@ -41,6 +41,19 @@ if (!isMainThread) {
     join: (code) => devices.join({ code, name: '다른 이름' }),
     approve: ({ id, own = true }) => devices.approve(id, 'incoming', own),
     forget: (id) => devices.forget(id),
+    detach: (id) => devices.forget(id, false),
+    profile: () => db.prepare('SELECT gid,slot FROM personal_profile').get(),
+    legacyGroup: () => {
+      db.exec('DROP TABLE personal_members; DROP TABLE personal_pairings;');
+    },
+    sources: (title) => {
+      const row = db
+        .prepare(
+          'SELECT r.* FROM reports r JOIN report_schedules rs ON r.id=rs.report_id JOIN schedules s ON s.id=rs.schedule_id WHERE s.title=?'
+        )
+        .get(title);
+      return require('../src/projects/personalReports').ownerView()(row)?.personalSources;
+    },
     info: () => devices.info(),
     rename: (hostname) => {
       os.hostname = () => hostname;
@@ -149,7 +162,9 @@ if (!isMainThread) {
     }
   });
 } else {
-  async function setup(t) {
+  // Keep the native addon loaded while worker isolates are being torn down.
+  new (require('better-sqlite3'))(':memory:').close();
+  async function setup(t, names = ['a', 'b', 'c']) {
     const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'personal-check-'));
     const ports = {},
       workers = [];
@@ -158,7 +173,7 @@ if (!isMainThread) {
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
     });
     const peers = await Promise.all(
-      ['a', 'b', 'c'].map(async (name) => {
+      names.map(async (name) => {
         let worker;
         async function start() {
           worker = new Worker(__filename, { workerData: path.join(root, name) });
@@ -369,5 +384,200 @@ if (!isMainThread) {
     await b('edit', ['A', 'changed']);
     await poll(a);
     assert.equal((await a('read'))[0].body, 'A');
+  });
+
+  const settled = async (...peers) => {
+    for (const peer of peers) {
+      const { devices } = await poll(peer);
+      for (const d of devices) {
+        assert.equal(d.state, 'approved');
+        assert.equal(d.conflicts, undefined);
+      }
+    }
+  };
+  test('every PC can issue and register AL2 without changing its personal identity', async (t) => {
+    const [a, b, c] = await setup(t);
+    await approve(a, b);
+    await settled(b, a);
+    await a.stop();
+    const profile = await b('profile');
+    for (const [from, to] of [
+      [b, c],
+      [c, b],
+    ]) {
+      const code = await from('code', false);
+      assert.match(code, /^AL2:/);
+      await to('join', code);
+      const id = code.split(':')[2];
+      assert.equal((await c('info')).devices[0].label, '김석현');
+      await from('approve', { id, own: false });
+      assert.equal((await from('info')).devices[0].state, 'approved');
+      assert.equal((await c('info')).personal.devices.length, 0);
+      await from('forget', id);
+      assert.deepEqual(await b('profile'), profile);
+    }
+  });
+  for (const reverse of [false, true])
+    test(
+      'B can ' + (reverse ? 'register a code from' : 'issue a code to') + ' C while A is offline',
+      async (t) => {
+        const [a, b, c] = await setup(t);
+        await a('seed', { title: 'A', project: 'one' });
+        await c('seed', { title: 'C', project: 'three' });
+        await approve(a, b);
+        await settled(b, a);
+        const original = await b('profile');
+        await a.stop();
+        const [from, to] = reverse ? [c, b] : [b, c];
+        const code = await from('code');
+        await to('join', code);
+        await poll(b);
+        await poll(c);
+        assert.equal((await c('read')).length, 1);
+        assert.equal((await b('read')).length, 1);
+        await from('approve', { id: code.split(':')[2] });
+        await settled(c, b, c);
+        assert.deepEqual(await b('profile'), original);
+        assert.equal((await c('profile')).gid, original.gid);
+        assert.equal((await c('info')).personal.devices.length, 2);
+        assert.equal((await c('read')).length, 2);
+        assert.deepEqual(await c('read'), await b('read'));
+        await a.restart();
+        await settled(a, b, c);
+        assert.equal((await a('info')).personal.devices.length, 2);
+        await b.stop();
+        await c('move', '2026-12-11');
+        await settled(a, c);
+        assert.deepEqual(await a('dates'), await c('dates'));
+      }
+    );
+  test('rejoining either way preserves row identities, edits, deletions and report attribution over restarts', async (t) => {
+    const [a, b] = await setup(t);
+    await a('seed', { title: 'A', project: 'VnV' });
+    await b('seed', { title: 'B', project: 'two' });
+    const original = await approve(a, b);
+    await settled(b, a);
+    const profiles = await Promise.all([a('profile'), b('profile')]);
+    await a('forget', original);
+    await a('move', '2026-12-10');
+    await a('edit', ['A', '수정됨']);
+    await b('remove', 'B');
+    await b('seed', { title: 'C', project: 'three' });
+    await a('report', ['A2', 'A 기록', '2026-12-16 14:00:00']);
+    await b('report', ['A2', 'B 기록', '2026-12-16 19:00:00']);
+    await a.stop();
+    await a.restart();
+    await b.stop();
+    await b.restart();
+    for (const p of [a, b]) assert.equal((await p('info')).personal.devices.length, 0);
+    const renewed = await approve(b, a);
+    assert.notEqual(renewed, original);
+    await settled(a, b, a);
+    assert.deepEqual(await a('dates'), await b('dates'));
+    assert.equal((await b('dates'))[0].planned_start, '2026-12-10');
+    for (const p of [a, b]) {
+      assert.deepEqual(
+        (await p('read')).map((x) => x.body),
+        ['수정됨', 'C']
+      );
+      assert.deepEqual(await p('bodies', 'B'), []);
+      assert.deepEqual(
+        (await p('sources', 'A2')).map((x) => [x.text, x.machine.hostname]),
+        [
+          ['A 기록', 'VNV-WIN'],
+          ['B 기록', 'LAB-b'],
+        ]
+      );
+    }
+    await a('forget', renewed);
+    await b('edit', ['수정됨', '두 번째']);
+    await approve(a, b);
+    await settled(b, a, b);
+    assert.deepEqual(await a('bodies', 'A'), ['두 번째']);
+    assert.deepEqual(await Promise.all([a('profile'), b('profile')]), profiles);
+    assert.equal((await a('sources', 'A2')).length, 2);
+  });
+  test('simultaneous additions on separate PCs have distinct author IDs and exchange data', async (t) => {
+    const peers = await setup(t, ['a', 'b', 'c', 'd']);
+    const [a, b, c, d] = peers;
+    await approve(a, b);
+    await settled(b, a);
+    await Promise.all([approve(a, c), approve(b, d)]);
+    await settled(c, d, a, b, c, d);
+    const profiles = await Promise.all(peers.map((p) => p('profile')));
+    assert.equal(new Set(profiles.map((p) => p.slot)).size, 4);
+    assert.equal(new Set(profiles.map((p) => p.gid)).size, 1);
+    await a.stop();
+    await b.stop();
+    await c('seed', { title: 'C', project: 'C' });
+    await d('seed', { title: 'D', project: 'D' });
+    await settled(c, d, c);
+    assert.deepEqual(
+      (await c('read')).map((r) => r.body),
+      ['C', 'D']
+    );
+    assert.deepEqual(await c('read'), await d('read'));
+  });
+  test('reconnecting preserves both versions of incompatible schedule dates until the owner chooses', async (t) => {
+    const [a, b] = await setup(t);
+    await a('seed', { title: 'A', project: 'one' });
+    const id = await approve(a, b);
+    await settled(b, a);
+    await a('detach', id);
+    await a('move', '2026-12-08');
+    await b('move', '2026-12-09');
+    const next = await approve(b, a);
+    const conflict = (await poll(a)).devices[0];
+    assert.deepEqual(
+      conflict.conflicts.map((c) => c.title),
+      ['일정']
+    );
+    assert.equal((await a('dates'))[0].planned_start, '2026-12-08');
+    assert.equal((await b('dates'))[0].planned_start, '2026-12-09');
+    await a('resolve', { id: next, answers: { [conflict.conflicts[0].token]: 'local' } });
+    await settled(a, b, a);
+    assert.deepEqual(await a('dates'), await b('dates'));
+    assert.equal((await b('dates'))[0].planned_start, '2026-12-08');
+  });
+  test('old approved group upgrades in place and re-pairs after a missed disconnect', async (t) => {
+    const [a, b] = await setup(t);
+    await a('seed', { title: 'A', project: 'one' });
+    const id = await approve(a, b);
+    await settled(b, a);
+    for (const p of [a, b]) {
+      await p('legacyGroup');
+      await p.stop();
+      await p.restart();
+    }
+    await settled(a, b);
+    assert.equal((await b('info')).personal.devices[0].id, id);
+    await b.stop();
+    assert.equal((await a('forget', id)).offline, true);
+    await a('move', '2026-12-10');
+    await b.restart();
+    await approve(a, b);
+    await settled(a, b, a);
+    assert.deepEqual(await b('dates'), await a('dates'));
+    assert.equal((await b('info')).personal.devices.length, 1);
+  });
+  test('an offline directory cannot re-admit a removed PC, a fresh code can', async (t) => {
+    const [a, b, c] = await setup(t);
+    await approve(a, b);
+    await settled(b, a);
+    const id = await approve(b, c);
+    await settled(c, b, a, c);
+    await a.stop();
+    await b('detach', id);
+    await a.restart();
+    await settled(b, a, b);
+    for (const p of [a, b]) assert.equal((await p('info')).personal.devices.length, 1);
+    assert.equal((await c('info')).personal.devices.length, 0);
+    await approve(a, c);
+    await settled(c, b, a, c, b);
+    for (const p of [a, b, c]) assert.equal((await p('info')).personal.devices.length, 2);
+    await a.stop();
+    await b('seed', { title: 'B', project: 'two' });
+    await settled(c);
+    assert.deepEqual(await c('read'), await b('read'));
   });
 }

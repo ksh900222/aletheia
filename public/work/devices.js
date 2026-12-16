@@ -13,10 +13,11 @@ function machineLabel(machine) {
 }
 function personalList(group) {
   if (!group?.devices?.length) return '';
+  const linked = group.devices.filter((d) => d.state === 'approved');
   return box(
     '내 컴퓨터' + (group.name ? ' · ' + esc(group.name) : ''),
-    `<div class="pair"><span class="ok">이 PC</span>${machineLabel(group.computer)}</div>` +
-      '<p class="note">팀원 연결과 기기 추가는 처음 코드를 발급한 PC에서 관리하세요.</p>' +
+    `<div class="pair"><span class="ok">이 PC</span>${machineLabel(group.computer)}
+      ${linked.length > 1 ? `<button data-personal data-leave data-forget="${linked[0].id}">이 PC 분리</button>` : ''}</div>` +
       group.devices
         .map((d) => {
           const incoming = d.state === 'incoming',
@@ -35,7 +36,7 @@ function personalList(group) {
       <span class="${d.online && !d.error && !d.conflicts ? 'ok' : 'gold'}">${esc(status)}</span>
       <span>확인 번호 <b>${esc(d.number)}</b></span>
       ${incoming ? `<button class="main" data-personal data-approve="${d.id}">내 컴퓨터 승인</button>` : ''}
-      ${!d.sibling ? `<button data-personal data-forget="${d.id}">${approved ? '연결 해제' : incoming ? '거절' : '요청 취소'}</button>` : ''}
+      <button data-personal data-forget="${d.id}" ${approved ? '' : 'data-cancel'}>${approved ? '연결 해제' : incoming ? '거절' : '요청 취소'}</button>
       ${d.last ? `<small>최근 수신 ${esc(new Date(d.last).toLocaleString('ko-KR'))}</small>` : ''}</div>
       ${
         d.conflicts?.length
@@ -132,7 +133,7 @@ export function devices() {
     box(
       '받은 코드로 연결',
       `<form id="join" class="tools">${displayName}<label>받은 연결 코드<input name="code" type="password" autocomplete="off" required placeholder="AL2:… 또는 ALM1:…"></label><button class="main">연결 요청</button></form>
- <p id="personal-join" hidden>내 컴퓨터 전용 코드입니다. 발급한 컴퓨터의 이름으로 맞추고 두 PC의 업무 자료를 병합합니다.</p>
+ <p id="personal-join" hidden>내 컴퓨터 전용 코드입니다. 기존 그룹이 있으면 그 이름을 유지하고, 처음 연결할 때는 발급한 PC의 이름을 사용합니다.</p>
  <small>같은 사설망에서 두 앱을 켜고 양쪽 TCP 3177 통신을 허용하세요. 구버전 AL1 코드는 사용할 수 없습니다.</small>`
     ) +
     '</div>';
@@ -143,15 +144,12 @@ export function devices() {
   function draw(network) {
     if (panel !== $('#device-list')) return;
     state.network.personal = network.personal;
-    if (network.personal?.name) {
-      for (const name of panel.parentNode.querySelectorAll(
-        '#issue [name=name],#join [name=name]'
-      )) {
-        name.value = network.personal.name;
-        name.readOnly = true;
-      }
+    for (const name of panel.parentNode.querySelectorAll('#issue [name=name],#join [name=name]')) {
+      const useGroup = name.form.id === 'issue' && $('#personal-mode').checked;
+      const owner = useGroup ? network.personal?.savedName : network.personal?.name;
+      if (owner) name.value = owner;
+      name.readOnly = !!owner;
     }
-    $('#device-actions').hidden = !!network.personal?.secondary;
     const html = list(network);
     if (last !== html) {
       const chosen = Array.from(panel.querySelectorAll('input:checked'), (input) => [
@@ -190,8 +188,9 @@ export function devices() {
   function applyMode() {
     mode.checked = acknowledged;
     $('#issue button').textContent = acknowledged ? '내 컴퓨터용 코드 발급' : '코드 발급';
-    if (acknowledged && state.network.personal?.name) issueName.value = state.network.personal.name;
-    issueName.readOnly = !!state.network.personal?.name;
+    const owner = acknowledged ? state.network.personal?.savedName : state.network.personal?.name;
+    if (owner) issueName.value = owner;
+    issueName.readOnly = !!owner;
   }
   mode.onchange = () => {
     acknowledged = false;
@@ -255,7 +254,7 @@ export function devices() {
     if (
       personal &&
       !confirm(
-        '본인이 발급한 내 컴퓨터용 코드인가요? 요청할 때 이 PC의 컴퓨터 이름과 OS를 전달합니다. 승인 후 이름을 발급한 PC와 동일하게 맞추고 비공개 리포트와 첨부파일을 포함해 양쪽 자료를 합칩니다. 같은 프로젝트의 자료는 기존 공유 대상에게도 보일 수 있습니다.'
+        '본인이 발급한 내 컴퓨터용 코드인가요? 요청할 때 이 PC의 컴퓨터 이름과 OS를 전달합니다. 승인 후 비공개 리포트와 첨부파일을 포함한 업무 자료가 내 컴퓨터 그룹 전체에 동기화됩니다. 같은 프로젝트의 자료는 기존 공유 대상에게도 보일 수 있습니다.'
       )
     )
       return;
@@ -283,22 +282,26 @@ export function devices() {
       if (
         !confirm(
           personal
-            ? '두 컴퓨터의 확인 번호가 같고, 모두 본인만 사용하는 컴퓨터인가요? 승인하면 이름을 통일하고 비공개 자료까지 양쪽에 동기화합니다.'
+            ? '두 컴퓨터의 확인 번호가 같고, 모두 본인만 사용하는 컴퓨터인가요? 승인하면 같은 이름으로 비공개 자료까지 내 컴퓨터 그룹 전체에 동기화합니다.'
             : '상대와 확인 번호가 일치하나요? 승인하면 두 기기가 연결됩니다.'
         )
       )
         return;
       await post('approve', { id: approve, personal });
     } else if (forget) {
+      const leave = btn.hasAttribute('data-leave');
       if (
         !confirm(
           personal
-            ? '내 컴퓨터 연결을 종료할까요? 이미 동기화한 자료는 각 PC에 남습니다.'
+            ? btn.hasAttribute('data-cancel')
+              ? '이 연결 요청을 종료할까요?'
+              : (leave ? '이 PC를' : '선택한 PC를') +
+                ' 내 컴퓨터 그룹에서 분리할까요? 기존 자료와 동기화 이력은 각 PC에 남습니다. 다시 연결하려면 새 코드와 승인이 필요합니다.'
             : '이 기기와 연결된 모든 프로젝트의 공유를 중지할까요? 한 프로젝트에서만 제외하려면 프로젝트 → 구성원 관리에서 변경하세요. 기존 명단과 수신 기록은 남습니다.'
         )
       )
         return;
-      const result = await post('forget', { id: forget });
+      const result = await post('forget', { id: forget, leave });
       if (result.offline)
         msg('이 기기에서 연결을 해제했습니다. 상대에게는 해제 사실이 전달되지 않았습니다.');
     } else if (btn.id === 'poll-devices') await post('poll');

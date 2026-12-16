@@ -202,7 +202,7 @@ router.post('/', (req, res) => {
   const id = db.transaction(() => {
     // A peer may have saved and synced this day's first report while the
     // local editor was already open. Keep both entries and the same links.
-    if (req.body.daily === true && sv.ok.length === 1 && require('../projects/personal').profile()) {
+    if (req.body.daily === true && sv.ok.length === 1 && require('../projects/personal').saved()) {
       const current = db.prepare(`SELECT r.* FROM reports r JOIN report_schedules rs ON r.id=rs.report_id
         WHERE r.report_date=? AND rs.schedule_id=?
         AND (SELECT count(*) FROM report_schedules WHERE report_id=r.id)=1

@@ -44,7 +44,7 @@ function visibleBody(body, parts) {
 const entryKey = ({ at, slot, text }) => digest(JSON.stringify([at, slot, text]));
 function ownerView() {
   const personal = require('./personal');
-  const p = personal.profile();
+  const p = personal.saved();
   if (!p) return;
   const machines = require('./personalMachines');
   const bySlot = new Map([[p.slot, machines.self()]]);

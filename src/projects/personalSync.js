@@ -42,7 +42,8 @@ function filename(name) {
 }
 function uploads(entries) {
   // Inbound task attachments refer to the sender's server, not our uploads folder.
-  const names = new Set(), outbound = new Set();
+  const names = new Set(),
+    outbound = new Set();
   for (const x of entries)
     if (x.row?.direction === 'outbound' && JSON.parse(x.entity)[0] === 'task_requests')
       outbound.add(x.row.id);
@@ -245,14 +246,15 @@ function mergeClock(a, b) {
   for (const [k, v] of Object.entries(b)) result[k] = Math.max(result[k] || 0, v);
   return result;
 }
-function merge(p, entries, initial, answers) {
+function merge(p, entries, { initial, resume, answers }) {
   const ids = rows.mapping(p.slot),
     conflicts = [];
-  if (initial) {
+  if (initial && !resume) {
     bootstrap(entries, ids, p, conflicts, answers);
     if (conflicts.length) return conflicts;
-    db.prepare('UPDATE projects SET alias=?,rev=rev+1 WHERE alias<>?').run(p.name, p.name);
   }
+  if (initial)
+    db.prepare('UPDATE projects SET alias=?,rev=rev+1 WHERE alias<>?').run(p.name, p.name);
   const current = rows.scan(p.slot, ids),
     incoming = [];
   for (const x of entries) {
@@ -265,7 +267,7 @@ function merge(p, entries, initial, answers) {
         const t = JSON.parse(x.entity)[0];
         const combined =
           t === 'reports' &&
-          (!initial || (local.row && x.row && local.row.body === x.row.body)) &&
+          (!initial || resume || (local.row && x.row && local.row.body === x.row.body)) &&
           require('./personalReports').merge(local.row, x.row);
         if (combined) {
           next = { ...x, row: combined, digest: rows.digest(combined) };
@@ -300,7 +302,8 @@ function merge(p, entries, initial, answers) {
     );
   return [];
 }
-async function receive(p, remote, request, initial, answers, before, finish) {
+async function receive(p, remote, request, options) {
+  const { initial, before, finish } = options;
   if (!initial && snapshot(p).rev === remote.rev) {
     db.transaction(finish)();
     return;
@@ -317,7 +320,9 @@ async function receive(p, remote, request, initial, answers, before, finish) {
   const preview = {};
   function transaction(dry) {
     return db.transaction(() => {
-      const conflicts = merge(p, entries, initial, answers);
+      // A reunion still needs approval, preview and backup, but already has
+      // shared IDs and clocks. Never bootstrap numeric IDs a second time.
+      const conflicts = merge(p, entries, options);
       if (conflicts.length || dry) {
         preview.conflicts = conflicts;
         throw preview;

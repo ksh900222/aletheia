@@ -1,11 +1,12 @@
-// A personal device has a separate trust relationship. Only the issuing
-// computer admits new devices and distributes their authenticated public keys.
+// Each approved personal PC can introduce another device. Team credentials
+// and one-time pairing secrets always remain local.
 const db = require('../db');
 const net = require('./transport');
 const { check } = require('./model');
 const sync = require('./personalSync');
-const profile = () => db.prepare('SELECT * FROM personal_profile').get();
-const rows = () => db.prepare('SELECT * FROM personal_devices ORDER BY slot').all();
+const group = require('./personalGroup');
+const { rows, saved } = group;
+const profile = () => (group.active() ? saved() : undefined);
 const get = (id) =>
   net.validId(id) && db.prepare('SELECT * FROM personal_devices WHERE id=?').get(id);
 const needed = () => !!db.prepare('SELECT 1 FROM personal_devices').get();
@@ -19,7 +20,7 @@ function info(number) {
   const p = profile();
   return {
     name: p?.name,
-    secondary: !!p?.slot,
+    savedName: saved()?.name,
     computer: p || needed() ? machines.self() : null,
     devices: rows().map((d) => {
       const s = status.get(d.id);
@@ -29,7 +30,6 @@ function info(number) {
         ip: d.ip,
         state: d.state,
         computer: machines.peer(d),
-        sibling: d.path === 'sibling',
         number: number(d),
         last: s?.last,
         online: !!s?.at && Date.now() - s.at < 35000,
@@ -40,32 +40,36 @@ function info(number) {
   };
 }
 function canIssue(own) {
-  check(
-    !profile()?.slot && !rows().some((d) => d.state === 'waiting'),
-    '추가 컴퓨터 등록과 팀원 연결은 처음 코드를 발급한 컴퓨터에서 진행하세요.'
-  );
   if (own)
     check(
-      !rows().some((d) => d.state === 'incoming'),
-      '먼저 내 컴퓨터 연결 요청을 승인하거나 거절하세요.'
+      !rows().some((d) => d.state !== 'approved'),
+      '먼저 진행 중인 내 컴퓨터 연결 요청을 완료하거나 취소하세요.'
     );
 }
-function canJoin() {
-  check(!profile() && !needed(), '이미 내 컴퓨터 그룹에 연결됐거나 요청이 진행 중입니다.');
-}
-function add({ id, public_key, ip }, name, state, machine, localAddress) {
-  if (state === 'waiting') canJoin();
-  else canIssue(true);
-  db.prepare('INSERT INTO personal_devices VALUES (?,?,?,?,?,?,0,?)').run(
-    id,
-    public_key,
-    ip,
-    name,
-    state,
-    Date.now() + 600000,
-    state === 'waiting' ? 'leader' : 'child'
-  );
-  machines.remember(id, machine);
+function add({ id, public_key, ip }, name, state, machine, localAddress, peer, reverse) {
+  canIssue(true);
+  const receives = (state === 'waiting') !== reverse;
+  db.transaction(() => {
+    // After a disconnect while offline, only the other end may still
+    // remember this link. Replace it only after an authenticated handshake.
+    const stale = group.byKey(public_key);
+    if (stale) {
+      check(saved() && peer?.gid === saved().gid && !peer.linked);
+      remove(stale.id);
+    }
+    db.prepare('INSERT INTO personal_devices VALUES (?,?,?,?,?,?,?,?)').run(
+      id,
+      public_key,
+      ip,
+      name,
+      state,
+      Date.now() + 600000,
+      peer?.slot ?? 0,
+      receives ? 'leader' : 'child'
+    );
+    group.reserve(id, peer);
+    machines.remember(id, machine);
+  })();
   machines.connected(id, localAddress);
 }
 function install(gid, name, leader, slot) {
@@ -75,22 +79,27 @@ function install(gid, name, leader, slot) {
 function backup() {
   if (!db.memory) require('../work/vault')().create(db);
 }
-function approve(id, pub) {
-  const d = get(id);
-  check(d?.state === 'incoming' && d.path === 'child', '만료되거나 변경된 요청입니다.');
-  const first = !profile();
+function admit(d, pub) {
+  const first = !saved();
   backup();
   db.transaction(() => {
     if (first) install(net.hex(16), d.label, pub, 0);
-    const p = profile();
-    check(p.slot === 0 && p.name === d.label && p.leader === pub);
-    db.prepare('UPDATE personal_profile SET serial=serial+1').run();
-    db.prepare("UPDATE personal_devices SET state='approved',expires=0,slot=? WHERE id=?").run(
-      p.serial + 1,
-      id
-    );
-    if (first) require('../team/settings').setSelfName(d.label);
+    const p = saved();
+    check(p.name === d.label);
+    group.admitPeer(d, p, pub, first);
+    if (!first)
+      db.prepare('UPDATE projects SET alias=?,rev=rev+1 WHERE alias<>?').run(p.name, p.name);
+    if (first || require('../team/settings').get().self.name !== p.name)
+      require('../team/settings').setSelfName(p.name);
   })();
+}
+function approve(id, pub) {
+  const d = get(id);
+  check(d?.state === 'incoming', '만료되거나 변경된 요청입니다.');
+  if (d.path === 'child') return admit(d, pub);
+  // The issuing PC is joining the recipient's existing group. Only now
+  // may it request that group's snapshot and begin its own initial merge.
+  db.prepare("UPDATE personal_devices SET state='waiting' WHERE id=?").run(id);
 }
 function remove(id) {
   db.prepare('DELETE FROM personal_devices WHERE id=?').run(id);
@@ -99,41 +108,62 @@ function remove(id) {
   alternate.delete(id);
   machines.disconnected(id);
 }
-const drop = db.transaction((d) => {
-  if (d.path === 'leader') {
+const drop = db.transaction((d, leave, pub) => {
+  if (d.state !== 'approved') return remove(d.id);
+  if (leave) {
+    group.revoke(pub, saved().slot);
     for (const row of rows()) remove(row.id);
-  } else remove(d.id);
-  if (!needed()) {
-    db.exec(
-      'DELETE FROM personal_profile; DELETE FROM personal_ids; DELETE FROM personal_versions; DELETE FROM personal_notes'
-    );
-    sync.reset();
+  } else {
+    group.revoke(d.public_key, d.slot);
+    remove(d.id);
   }
+  // Membership is gone. Keep row IDs, deletion clocks and report entries
+  // for a future approved reunion, including edits made while detached.
+  sync.reset();
 });
 function prune() {
-  for (const d of rows()) if (d.expires && d.expires <= Date.now()) drop(d);
+  for (const d of rows()) if (d.expires && d.expires <= Date.now()) remove(d.id);
 }
-async function forget(id, keys) {
+async function forget(id, keys, detachSelf) {
   const d = get(id);
-  check(d && d.path !== 'sibling', '기기 관리는 처음 코드를 발급한 컴퓨터에서 진행하세요.');
-  const targets = d.path === 'leader' ? rows() : [d];
-  drop(d);
+  check(d);
+  check(detachSelf === undefined || typeof detachSelf === 'boolean');
+  const leave = d.state === 'approved' && (detachSelf ?? d.path === 'leader');
+  const targets = leave ? rows() : [d];
+  drop(d, leave, keys.pub);
   const results = await Promise.allSettled(
-    targets.map((peer) => net.request(keys, peer, { op: 'personal-forget' }))
+    targets.map((peer) =>
+      net.request(keys, peer, { op: 'personal-forget', leave: d.state === 'approved' && !leave })
+    )
   );
   return { ok: true, offline: results.some((r) => r.status === 'rejected') };
 }
-function handle(d, body, ip, localAddress) {
+function handle(d, body, ip, localAddress, keys) {
   if (body.op === 'personal-forget') {
-    drop(d);
+    drop(d, body.leave ?? d.path === 'leader', keys.pub);
+    return { ok: true };
+  }
+  if (body.op === 'personal-ready') {
+    check(d.state === 'approved' && body.gid === saved().gid);
+    group.ready(d.id);
     return { ok: true };
   }
   check(body.op === 'personal');
+  if (
+    d.state === 'waiting' &&
+    d.path === 'child' &&
+    body.accepted === true &&
+    body.part === 'info'
+  ) {
+    admit(d, keys.pub);
+    d = get(d.id);
+  }
   if (d.state !== 'approved') return { pending: true };
   const p = profile();
   check(p && (body.gid === p.gid || (!body.gid && d.path === 'child')));
   if (ip !== d.ip && net.lan(ip)) alternate.set(d.id, ip);
   if (body.part !== 'info') return sync.chunk(body);
+  if (body.gid && !body.accepted && group.pending(d.id)) group.ready(d.id);
   machines.connected(d.id, localAddress);
   let meta;
   try {
@@ -141,45 +171,13 @@ function handle(d, body, ip, localAddress) {
   } catch (error) {
     return { error: error.code ? '상대 PC에서 자료를 읽을 수 없습니다.' : error.message };
   }
-  meta.machine = machines.local();
-  if (d.path !== 'child') return { ...meta, gid: p.gid };
-  // Never send another device's pairing secret or private key.
-  const nodes = rows()
-    .filter((x) => x.state === 'approved' && x.id !== d.id)
-    .map(({ id, slot, public_key, ip }) => ({
-      slot,
-      public_key,
-      ip,
-      machine: machines.lookup(id),
-    }));
-  return { ...meta, gid: p.gid, name: p.name, slot: d.slot, nodes };
-}
-function directory(p, nodes, keys) {
-  check(Array.isArray(nodes));
-  const keep = new Set();
-  for (const n of nodes) {
-    check(Number.isSafeInteger(n.slot) && n.slot > 0 && n.slot !== p.slot && net.lan(n.ip));
-    const pair = [keys.pub + ':' + p.slot, n.public_key + ':' + n.slot].sort();
-    const id = sync.hash(JSON.stringify([p.gid, ...pair])).slice(0, 32);
-    keys.derive(id, n.public_key);
-    keep.add(id);
-    if (!get(id))
-      db.prepare("INSERT INTO personal_devices VALUES(?,?,?,?,'approved',0,?,'sibling')").run(
-        id,
-        n.public_key,
-        n.ip,
-        p.name,
-        n.slot
-      );
-    else if (get(id).ip !== n.ip) alternate.set(id, n.ip);
-    if (!machines.lookup(id)) machines.remember(id, n.machine);
-  }
-  for (const d of rows()) if (d.path === 'sibling' && !keep.has(d.id)) remove(d.id);
+  return { ...meta, machine: machines.local(), gid: p.gid, ...group.directory(p, d, keys.pub) };
 }
 let busy;
 async function pull(keys, d) {
   if (d.state === 'incoming' || !get(d.id)) return;
   const initial = d.state === 'waiting';
+  if (initial && d.path === 'child') return;
   const old = status.get(d.id);
   let connected = false;
   try {
@@ -192,10 +190,16 @@ async function pull(keys, d) {
         '연결이 종료되었습니다.'
       );
     };
-    const gid = profile()?.gid;
+    const previous = saved();
+    const gid = previous?.gid;
     const request = async (part) => {
       live();
-      const result = await net.request(keys, d, { op: 'personal', gid, ...part });
+      const result = await net.request(keys, d, {
+        op: 'personal',
+        gid,
+        accepted: initial,
+        ...part,
+      });
       live();
       return result;
     };
@@ -209,36 +213,41 @@ async function pull(keys, d) {
     if (remote.pending) return;
     connected = true;
     if (remote.error) throw Error(remote.error);
-    check(net.validId(remote.gid) && (initial || remote.gid === gid));
-    if (d.path === 'leader')
-      check(remote.name === d.label && Number.isSafeInteger(remote.slot) && remote.slot > 0);
+    check(net.validId(remote.gid) && (!previous || remote.gid === gid));
+    if (initial)
+      check(
+        remote.name === d.label &&
+          Number.isSafeInteger(remote.slot) &&
+          remote.slot >= 0 &&
+          (!previous || remote.slot === previous.slot)
+      );
     if (other) db.prepare('UPDATE personal_devices SET ip=? WHERE id=?').run(other, d.id);
     machines.remember(d.id, remote.machine);
-    const p = initial
-      ? { gid: remote.gid, name: d.label, leader: d.public_key, slot: remote.slot }
-      : profile();
-    const result = await sync.receive(
-      p,
-      remote,
-      request,
+    const p = previous || {
+      gid: remote.gid,
+      name: d.label,
+      leader: d.public_key,
+      slot: remote.slot,
+    };
+    const result = await sync.receive(p, remote, request, {
       initial,
-      choices.get(d.id),
-      () => {
+      resume: initial && !!previous,
+      answers: choices.get(d.id),
+      before() {
         live();
-        if (initial) {
-          backup();
-        }
+        if (initial) backup();
       },
-      () => {
+      finish() {
         live();
         if (initial) {
-          install(p.gid, p.name, p.leader, p.slot);
+          if (!previous) install(p.gid, p.name, p.leader, p.slot);
           db.prepare("UPDATE personal_devices SET state='approved',expires=0 WHERE id=?").run(d.id);
         }
-        if (d.path === 'leader') directory(p, remote.nodes, keys);
+        if (group.pending(d.id)) group.ready(d.id);
+        group.learn(p, d, remote, keys, remove, alternate);
         if (initial) require('../team/settings').setSelfName(p.name);
-      }
-    );
+      },
+    });
     if (result?.conflicts) {
       // A confirmed device can spend longer than the code lifetime comparing data.
       if (initial)
@@ -246,6 +255,9 @@ async function pull(keys, d) {
       status.set(d.id, { last: old?.last, at: Date.now(), conflicts: result.conflicts });
       return;
     }
+    if (initial && remote.sender !== undefined)
+      await net.request(keys, d, { op: 'personal-ready', gid: p.gid }).catch(() => {});
+    if (!get(d.id)) return;
     choices.delete(d.id);
     status.set(d.id, { last: Date.now(), at: Date.now() });
   } catch (e) {
@@ -286,6 +298,7 @@ async function resolve({ id, answers }, keys) {
 }
 module.exports = {
   profile,
+  saved,
   rows,
   get,
   needed,
@@ -293,7 +306,8 @@ module.exports = {
   info,
   prune,
   canIssue,
-  canJoin,
+  describe: group.describe,
+  plan: group.plan,
   add,
   approve,
   forget,

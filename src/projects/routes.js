@@ -134,8 +134,8 @@ post('approve', async ({ id, personal }) => {
   devices.approve(id, 'incoming', personal === true);
   await refresh();
 });
-post('forget', async ({ id }) => {
-  const result = await devices.forget(id);
+post('forget', async ({ id, leave }) => {
+  const result = await devices.forget(id, leave);
   closeUnused();
   return result;
 });

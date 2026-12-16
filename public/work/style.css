@@ -526,6 +526,6 @@ summary {
   justify-content: flex-end;
   margin-top: 18px;
 }
-#device-actions[hidden], #join [hidden], #personal-join[hidden] {
+#join [hidden], #personal-join[hidden] {
   display: none;
 }

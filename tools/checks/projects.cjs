@@ -499,7 +499,21 @@ if (process.argv[2] === 'member') {
     await b.p.waitForFunction(() =>
       document.querySelector('#device-list').innerText.includes('내 컴퓨터 · 김석현')
     );
-    assert.equal(await b.p.locator('#issue').isVisible(), false);
+    assert.equal(await b.p.locator('#issue').isVisible(), true);
+    assert.equal(await b.p.locator('#join').isVisible(), true);
+    assert.equal(await b.p.inputValue('#issue [name=name]'), '김석현');
+    await b.p.click('#issue button');
+    await b.p.waitForSelector('#grant-code input');
+    assert.match(await b.p.inputValue('#grant-code input'), /^AL2:/);
+    await b.p.click('#personal-mode');
+    await b.p.click('#personal-warning [value=ok]');
+    await b.p.waitForFunction(() =>
+      document.querySelector('#issue button').innerText.includes('내 컴퓨터')
+    );
+    await b.p.click('#issue button');
+    await b.p.waitForFunction(() =>
+      document.querySelector('#grant-code input')?.value.startsWith('ALM1:')
+    );
     const labels = await b.p.locator('#device-list .machine-details').allTextContents();
     assert.equal(labels.length, 2);
     assert.doesNotMatch(labels.join(' '), /10\.123\.45\.67/);
