@@ -52,7 +52,9 @@ if (process.argv[2] === 'member') {
     child.stderr.pipe(process.stderr);
     children.push(child);
     const base = 'http://127.0.0.1:' + (await once(child, 'message'))[0];
-    const p = await (await browser.newContext({ viewport: { width: 1440, height: 980 } })).newPage();
+    const p = await (
+      await browser.newContext({ viewport: { width: 1440, height: 980 } })
+    ).newPage();
     p.setDefaultTimeout(5500);
     p.on('pageerror', (e) => {
       errors.push(e.message);
@@ -71,23 +73,31 @@ if (process.argv[2] === 'member') {
     }
     const day = (n) => new Date(Date.now() + 9 * 3600000 + 86400000 * n).toISOString().slice(0, 10);
     await post('categories', { name: '검증 프로젝트' });
-    for (const title of [name === '설계' ? '부품 설계' : '시제품 시험', '공유하지 않을 개인 일정']) {
-      await post('schedules', {
-        title,
-        description: name + ' 일정 설명',
-        category_id: 1,
-        planned_start: day(0),
-        planned_end: day(3),
-      });
-    }
+    await post('schedules', {
+      title: name === '설계' ? '부품 설계' : '시제품 시험',
+      description: name + ' 일정 설명',
+      category_id: 1,
+      planned_start: day(0),
+      planned_end: day(3),
+    });
     await p.goto(base);
     await p.click('#projects-link');
     await p.fill('#project-editor [name=title]', '시제품 개발');
     await p.fill('#project-editor [name=alias]', name);
-    await p.check('#project-editor [name=items][value="1"]');
+    assert.equal(await p.locator('#project-editor input[type=checkbox]').count(), 0);
     await p.click('#project-editor button');
-    await p.waitForSelector('#update-links');
-    await p.click('[data-key=devices]');
+    await p.waitForSelector('#goto-share');
+    await p.goto(base);
+    await p.click('#home-legacy');
+    await p.waitForSelector('#category-list li');
+    await post('categories', { name: '개인 기록' });
+    await post('schedules', {
+      title: '공유하지 않을 개인 일정',
+      category_id: 2,
+      planned_start: day(0),
+      planned_end: day(3),
+    });
+    await p.goto(base + '/work.html#devices');
     await p.waitForSelector('#issue');
     return { child, p, base };
   }
@@ -96,10 +106,11 @@ if (process.argv[2] === 'member') {
     const linux = await member('Linux', 0, true);
     const { p, base, post } = linux;
     await post('categories', { name: '시험', description: '성능 검증 범위' });
+    await post('categories', { name: '개인 일정' });
     for (const title of ['검증 계획', '개인 일정'])
       await post('schedules', {
         title,
-        category_id: 1,
+        category_id: title === '개인 일정' ? 2 : 1,
         planned_start: '2026-01-01',
         planned_end: '2026-01-05',
       });
@@ -109,8 +120,14 @@ if (process.argv[2] === 'member') {
       schedule_ids: [1],
       category_ids: [1],
     });
-    await post('work/projects/save', { title: 'VnV', alias: 'Linux', ids: [1], privateIds: [2] });
-    await post('collab-links', { title: '내 링크', url: 'https://example.org/local', project_ids: [1] });
+    await post('work/projects/save', { title: 'VnV', alias: 'Linux' });
+    await post('work/projects/save', { title: '개인', alias: 'Linux', ids: [2] });
+    await post('work/projects/save', { title: '기본 개인 프로젝트', alias: '나', ids: [1] });
+    await post('collab-links', {
+      title: '내 링크',
+      url: 'https://example.org/local',
+      project_ids: [1],
+    });
     const opened = once(linux.child, 'message');
     await p.fill('#issue [name=name]', 'Linux');
     await p.click('#issue button');
@@ -130,6 +147,10 @@ if (process.argv[2] === 'member') {
     assert.equal(await receiver.locator('#home-project option').count(), 1);
     await p.goto(base);
     await p.selectOption('#home-project', '1');
+    await p.click('#home-legacy');
+    await p.waitForFunction(() =>
+      document.querySelector('#home-offers')?.textContent.includes('내 프로젝트 일정 1건')
+    );
     await p.click('#home-offers button');
     await p.waitForFunction(() =>
       document.querySelector('#home-received')?.textContent.includes('수락 대기')
@@ -407,12 +428,11 @@ if (process.argv[2] === 'member') {
       members: [{ report_id: 1 }, { report_id: 2, snapshot_body: '다른 범위' }],
     });
     await create('collab-links', { title: '프로젝트 전용', url: 'https://example.org/test' }, true);
-    const cat = await create('categories', { name: '프로젝트 비공개' }, true);
+    const cat = await create('categories', { name: '프로젝트 카테고리' }, true);
     await create(
       'schedules',
       {
         title: '홈에서 생성',
-        private_project: true,
         category_id: cat.id,
         planned_start: old,
         planned_end: old,
@@ -426,7 +446,7 @@ if (process.argv[2] === 'member') {
     await home.waitForSelector('#schedule-gantt [data-owner]');
     assert.equal(await home.locator('#schedule-gantt .gantt-bar').count(), 3);
     assert.doesNotMatch(await home.innerText('#category-list'), /다른 카테고리/);
-    assert.match(await home.innerText('#category-list'), /프로젝트 비공개/);
+    assert.match(await home.innerText('#category-list'), /프로젝트 카테고리/);
     await home.click('#collab-btn');
     await home.waitForSelector('#collab-rows a');
     assert.match(await home.innerText('#collab-rows'), /프로젝트 전용/);
@@ -459,27 +479,34 @@ if (process.argv[2] === 'member') {
     await home.click('#collab-form [type=submit]');
     await otherLink.waitFor({ state: 'detached' });
     // A second project receives the same teammate. Freeze only that project.
-    const second = await create('work/projects/save', { title: '동결 검증', alias: '설계', ids: [1] });
+    const second = await create('work/projects/save', {
+      title: '동결 검증',
+      alias: '설계',
+      ids: [1],
+    });
     const network = await (await home.request.get(a.base + '/api/work/projects')).json();
     const received = network.projects[0].members[0];
-    await create('work/projects/receive', { id: second.id, device: received.device, uid: received.uid });
+    await create('work/projects/receive', {
+      id: second.id,
+      device: received.device,
+      uid: received.uid,
+    });
     home.on('dialog', (d) => d.accept());
     await home.click('#freeze-btn');
     await home.selectOption('#record-project', String(second.id));
     await home.waitForSelector('#record-people .record-blocked');
     assert.ok(await home.isDisabled('#record-submit'));
-    const privateTask = await p.request.post(b.base + '/api/schedules', {
+    const projectTask = await p.request.post(b.base + '/api/schedules', {
       headers: { 'X-Aletheia-Project': '1' },
       data: {
         category_id: 1,
-        title: '개발 중 비공개 업무',
-        private_project: true,
+        title: '개발 중 업무',
         planned_start: '2026-12-01',
         planned_end: '2026-12-02',
       },
     });
-    assert.ok(privateTask.ok());
-    const { schedule: task } = await privateTask.json();
+    assert.ok(projectTask.ok());
+    const { schedule: task } = await projectTask.json();
     const decision = await p.request.post(b.base + '/api/work/knowledge/decision', {
       data: { id: task.id, version: task.history_version ?? 0, reason: '검증 사유' },
     });
@@ -564,7 +591,8 @@ if (process.argv[2] === 'member') {
     assert.ok(reverse.ok(), await reverse.text());
     const contents = await reverse.json();
     assert.equal(contents.reports[0].body, '현재 범위');
-    assert.doesNotMatch(JSON.stringify(contents), /다른 범위|혼합 리뷰|홈에서 생성/);
+    assert.doesNotMatch(JSON.stringify(contents), /다른 범위|혼합 리뷰/);
+    assert.match(JSON.stringify(contents), /홈에서 생성/);
     await p.click('[data-collaboration]');
     await p.getByText('리포트 공유 켜기', { exact: true }).waitFor();
     assert.ok(!(await live.request.get(link)).ok());
@@ -581,7 +609,10 @@ if (process.argv[2] === 'member') {
     await home.click('#record-retry');
     await home.waitForSelector('#record-submit:enabled');
     assert.match(await home.innerText('#record-summary'), /1 \/ 1/);
-    const [frozenDb] = await Promise.all([home.waitForEvent('download'), home.click('#record-submit')]);
+    const [frozenDb] = await Promise.all([
+      home.waitForEvent('download'),
+      home.click('#record-submit'),
+    ]);
     assert.match(frozenDb.suggestedFilename(), /\.db$/);
     const sqlite = new (require('better-sqlite3'))(await frozenDb.path(), { readonly: true });
     assert.equal(sqlite.pragma('integrity_check', { simple: true }), 'ok');
@@ -596,7 +627,7 @@ if (process.argv[2] === 'member') {
     );
     assert.equal(
       sqlite
-        .prepare("SELECT count(*) FROM schedules WHERE source_id>0 AND title='개발 중 비공개 업무'")
+        .prepare("SELECT count(*) FROM schedules WHERE source_id>0 AND title='개발 중 업무'")
         .pluck()
         .get(),
       1
@@ -628,19 +659,28 @@ if (process.argv[2] === 'member') {
     await viewer.close();
     await home.waitForSelector('#frozen-record');
     await home.frameLocator('#frozen-record').getByText('시제품 시험', { exact: true }).waitFor();
-    await home.frameLocator('#frozen-record').getByText('팀원 최종 보고서', { exact: true }).waitFor();
+    await home
+      .frameLocator('#frozen-record')
+      .getByText('팀원 최종 보고서', { exact: true })
+      .waitFor();
     assert.equal(await home.inputValue('#home-project'), String(second.id));
     // Refresh the original tab while Home is showing the second, frozen project.
     await a.p.click('#reload');
     await a.p.waitForSelector('[data-stop]');
     assert.equal(await a.p.inputValue('#project-choice'), '1');
-    assert.equal(await home.evaluate(() => localStorage.getItem('home-project')), String(second.id));
+    assert.equal(
+      await home.evaluate(() => localStorage.getItem('home-project')),
+      String(second.id)
+    );
     await p.click('[data-company]');
     await p.getByText('회사 보관 승인', { exact: true }).waitFor();
     assert.equal(await home.isVisible('#add-category-btn'), false);
     await home.click('#archive-manage-btn');
     await home.waitForSelector('#record-submit:enabled');
-    const [download] = await Promise.all([home.waitForEvent('download'), home.click('#record-submit')]);
+    const [download] = await Promise.all([
+      home.waitForEvent('download'),
+      home.click('#record-submit'),
+    ]);
     assert.match(download.suggestedFilename(), /동결 검증/);
     const offlineDb = new (require('better-sqlite3'))(await download.path(), { readonly: true });
     assert.deepEqual(
@@ -653,16 +693,16 @@ if (process.argv[2] === 'member') {
     await home.close();
     await p.click('#update-links');
     await p.waitForSelector('#net-people .ok');
-    assert.doesNotMatch(await p.innerText('#net-timeline'), /홈에서 생성/);
+    await p.locator('#net-timeline').getByText('홈에서 생성', { exact: true }).waitFor();
     await a.p.click('[data-stop]');
     await a.p.waitForFunction(
       () => document.querySelector('[data-configure]') && !document.querySelector('[data-stop]')
     );
     await p.click('#update-links');
     await p.waitForSelector('#net-people .warn');
-    // The two local tasks remain, including the private task added for handoff.
+    // The two local tasks remain, including the task added for handoff.
     assert.equal(await p.locator('#net-timeline tbody tr').count(), 2);
-    assert.match(await p.innerText('#net-timeline'), /개발 중 비공개 업무/);
+    assert.match(await p.innerText('#net-timeline'), /개발 중 업무/);
     assert.doesNotMatch(await p.innerText('#net-timeline'), /부품 설계/);
     const blocked = await p.context().newPage();
     blocked.setDefaultTimeout(4500);
@@ -727,7 +767,10 @@ if (process.argv[2] === 'member') {
     assert.equal(joined[2].rows.length, 0);
     assert.equal(joined[2].members.length, 1);
     assert.equal(joined[2].team, 'member');
-    assert.equal(await p.evaluate(() => localStorage.getItem('home-project')), String(joined[2].id));
+    assert.equal(
+      await p.evaluate(() => localStorage.getItem('home-project')),
+      String(joined[2].id)
+    );
     await a.p.click('[data-key=devices]');
     await a.p.click('[data-forget]');
     await a.p.waitForFunction(() =>
@@ -740,7 +783,7 @@ if (process.argv[2] === 'member') {
     assert.ok(!(await a.p.request.get(link)).ok());
     assert.deepEqual(errors, []);
     console.log(
-      'Two desktops passed: one approval, bidirectional sharing, home scope, private tasks, reports, sprint, collaboration, timeline, consent, mobile, revocation and disconnect'
+      'Two desktops passed: one approval, bidirectional sharing, home scope, separate projects, reports, sprint, collaboration, timeline, consent, mobile, revocation and disconnect'
     );
   })()
     .catch((e) => {

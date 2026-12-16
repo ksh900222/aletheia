@@ -173,6 +173,8 @@ router.post('/', (req, res) => {
   }
   if (status === 'done') prio = null; // done 은 우선순위를 가질 수 없음
 
+  if (req.body.private_project)
+    return res.status(409).json({ error: '일정별 비공개 설정이 없어졌습니다. 새로고침하세요.' });
   const performed = tracking.validate(req.body || {}, null, req.isOwner);
   if (performed.error) return res.status(performed.status || 400).json({ error: performed.error });
 
@@ -190,7 +192,8 @@ router.post('/', (req, res) => {
       prio
     );
     const newId = info.lastInsertRowid;
-    req.home?.addSchedule(newId, req.body.private_project !== undefined && req.body.private_project !== false);
+    const project = req.home || (req.isOwner && require('../projects/home').categoryScope(cid));
+    if (project) project.addSchedule(newId);
     if (performed.dates) setDates.run(...performed.dates, newId);
     return { newId, cascade: scheduler.recomputeFromScheduleChange(newId) };
   })();

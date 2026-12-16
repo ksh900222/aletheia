@@ -21,7 +21,7 @@ after(() => {
   db.close();
   fs.rmSync(root, { recursive: true, force: true });
 });
-test('project schedules are shared by default, but private tasks, other projects and write APIs stay local', async (t) => {
+test('all project schedules are shared, while other projects and write APIs stay local', async (t) => {
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -30,10 +30,14 @@ test('project schedules are shared by default, but private tasks, other projects
   const other = model.save({ title: 'private', alias: 'private', ids: [] }).id;
   db.exec("INSERT INTO categories(name) VALUES ('범주'),('private')");
   let cookie = '';
-  function call(url, body, method = body ? 'POST' : 'GET') {
+  function call(url, body, method = body ? 'POST' : 'GET', project = id) {
     return fetch(base + url, {
       method,
-      headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-Aletheia-Project': String(id) },
+      headers: {
+        Cookie: cookie,
+        'Content-Type': 'application/json',
+        'X-Aletheia-Project': String(project),
+      },
       body: JSON.stringify(body),
     });
   }
@@ -42,20 +46,43 @@ test('project schedules are shared by default, but private tasks, other projects
     ['private', true],
     ['공개2', false],
   ]) {
-    const r = await call('/api/schedules', {
-      category_id: isPrivate ? 2 : 1,
-      title,
-      private_project: isPrivate,
-      planned_start: '2026-01-03',
-      planned_end: '2026-01-04',
-    });
+    const r = await call(
+      '/api/schedules',
+      {
+        category_id: isPrivate ? 2 : 1,
+        title,
+        planned_start: '2026-01-03',
+        planned_end: '2026-01-04',
+      },
+      'POST',
+      isPrivate ? other : id
+    );
     assert.equal(r.status, 201);
   }
   assert.deepEqual(
     model.own(id).rows.map((r) => r.title),
     ['공개', '공개2']
   );
-  assert.equal(model.own(id, true).rows.length, 1);
+  assert.equal(model.own(id, true).rows.length, 0);
+  const draft = {
+    category_id: 1,
+    title: '전체 보기',
+    planned_start: '2026-01-03',
+    planned_end: '2026-01-03',
+  };
+  assert.equal((await call('/api/schedules', { ...draft, private_project: true })).status, 409);
+  const createInAll = () =>
+    fetch(base + '/api/schedules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(draft),
+    });
+  assert.equal((await createInAll()).status, 201);
+  assert.equal(model.own(id).rows.at(-1).title, '전체 보기');
+  db.prepare('INSERT INTO local_categories VALUES(1,?)').run(other);
+  assert.equal((await createInAll()).status, 201);
+  assert.equal(model.own(id).rows.length, 3);
+  assert.equal(model.own(other).rows.length, 1);
   db.exec(`INSERT INTO dependencies(pred_type,pred_id,succ_type,succ_id,link_type) VALUES('schedule',1,'schedule',3,'strong'),('schedule',1,'schedule',2,'weak');
  INSERT INTO reports(report_date,body,exclude_from_team) VALUES ('2026-01-03','공개 리포트',0),('2026-01-03','private',0),('2026-01-03','private',1);
  INSERT INTO report_schedules VALUES(1,1),(2,2),(3,1);
@@ -82,7 +109,10 @@ test('project schedules are shared by default, but private tasks, other projects
   assert.equal((await call(url + '/2/files/2')).status, 404);
   assert.equal((await call('/view/' + other)).status, 403);
   assert.equal((await call(url + '/2/comments', { text: 'hidden' })).status, 404);
-  assert.equal((await call(url + '/1/comments', { text: '확인했습니다', author: 'fake' })).status, 201);
+  assert.equal(
+    (await call(url + '/1/comments', { text: '확인했습니다', author: 'fake' })).status,
+    201
+  );
   assert.equal((await (await call(url)).json()).reports[0].comments[0].author, 'reader');
   for (const route of [
     '/api/schedules',

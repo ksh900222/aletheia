@@ -24,7 +24,7 @@ function fixture(t) {
   return { root, file, open, boot };
 }
 
-test('upgrade preserves legacy WAL reports, creates a verified restorable backup and assigns only private tasks once', (t) => {
+test('upgrade preserves legacy WAL reports, creates a verified restorable backup and assigns old tasks to an unconnected inbox once', (t) => {
   const { root, file, open, boot } = fixture(t);
   const legacy = open();
   t.after(() => {
@@ -63,12 +63,12 @@ test('upgrade preserves legacy WAL reports, creates a verified restorable backup
   assert.equal(db.prepare('select body from reports').pluck().get(), '중요');
   assert.equal(
     db
-      .prepare('select name from projects join local_schedules on project=id where item=1')
+      .prepare('select name from projects join project_tasks on project=id where schedule=1')
       .pluck()
       .get(),
     '기본 개인 프로젝트'
   );
-  for (const table of ['project_tasks', 'device_shares'])
+  for (const table of ['local_schedules', 'device_shares'])
     assert.equal(
       db
         .prepare('select count(*) from ' + table)
@@ -108,12 +108,13 @@ test('existing memberships and permissions survive upgrades, even with a name co
   db.close();
   boot();
   const next = open();
-  assert.deepEqual(next.prepare('SELECT * FROM local_schedules ORDER BY item').raw().all(), [
-    [2, 1],
-    [3, 2],
-  ]);
+  assert.deepEqual(next.prepare('SELECT * FROM local_schedules').all(), []);
   assert.deepEqual(next.prepare('SELECT * FROM local_collab_links').raw().all(), [[1, 2]]);
-  assert.deepEqual(next.prepare('SELECT * FROM project_tasks').raw().all(), [[1, 1]]);
+  assert.deepEqual(next.prepare('SELECT * FROM project_tasks ORDER BY schedule').raw().all(), [
+    [1, 1],
+    [1, 2],
+    [2, 3],
+  ]);
   assert.deepEqual(next.prepare('SELECT project FROM device_shares').pluck().all(), [1]);
   next.close();
 });
@@ -122,7 +123,9 @@ test('backup failure, lost rows, foreign key errors and downgrades leave the ori
   const { open, file, boot } = fixture(t);
   boot();
   const db = open();
-  db.exec("UPDATE app_release SET version='0.2.0'; INSERT INTO categories(name) VALUES('original')");
+  db.exec(
+    "UPDATE app_release SET version='0.2.0'; INSERT INTO categories(name) VALUES('original')"
+  );
   db.close();
   fs.writeFileSync(file('data/vault'), 'blocked');
   assert.match(boot(1), /업데이트를 중단/);
@@ -201,7 +204,10 @@ test('links follow a single renamed project and stay separate when several proje
       DELETE FROM schema_migrations WHERE name='private_collab_v1';
       INSERT INTO collab_links(url) VALUES('https://example.org');`);
     for (let i = 1; i <= n; i++)
-      db.prepare("INSERT INTO projects(uid,name,alias) VALUES(?,?,'나')").run(String(i), '업무' + i);
+      db.prepare("INSERT INTO projects(uid,name,alias) VALUES(?,?,'나')").run(
+        String(i),
+        '업무' + i
+      );
     db.close();
     boot();
     const next = open();
@@ -242,13 +248,60 @@ test('0.2.6 feeds and grants become distinct roster entries once, with unchanged
     0
   );
   assert.equal(
-    migrated.prepare("SELECT count(DISTINCT person) FROM project_sources WHERE code='d1'").pluck().get(),
+    migrated
+      .prepare("SELECT count(DISTINCT person) FROM project_sources WHERE code='d1'")
+      .pluck()
+      .get(),
     1
   );
-  assert.deepEqual(migrated.prepare('SELECT grant_id FROM project_collaboration').pluck().all(), ['g1']);
+  assert.deepEqual(migrated.prepare('SELECT grant_id FROM project_collaboration').pluck().all(), [
+    'g1',
+  ]);
   assert.equal(migrated.prepare('SELECT count(*) FROM device_shares').pluck().get(), 2);
   assert.equal(migrated.prepare('SELECT count(*) FROM project_invitations').pluck().get(), 0);
   assert.deepEqual(migrated.pragma('foreign_key_check'), []);
   migrated.close();
   assert.equal(vault(root).list().items.length, 1);
+});
+
+test('0.2.11 converts previous private tasks in place, without widening frozen projects', (t) => {
+  const { open, boot } = fixture(t);
+  boot();
+  const before = open();
+  before.exec(`UPDATE app_release SET version='0.2.11';
+    INSERT INTO projects(uid,name,alias) VALUES('v','VnV','Linux'),('archived','Archive','Linux');
+    INSERT INTO project_freezes VALUES(2,'2026-01-01','{}','{}');
+    INSERT INTO categories(name) VALUES('시험'),('과거');
+    INSERT INTO local_categories VALUES(1,1),(2,2);
+    INSERT INTO schedules(category_id,title,planned_start,planned_end) VALUES
+      (1,'기존 공개','2026-01-01','2026-01-02'),(1,'기존 비공개','2026-01-01','2026-01-02'),
+      (2,'동결','2026-01-01','2026-01-02'),(1,'전체 보기','2026-01-01','2026-01-02');
+    INSERT INTO project_tasks VALUES(1,1);
+    INSERT INTO local_schedules VALUES(2,1),(3,2);
+    INSERT INTO reports(report_date,body) VALUES('2026-01-01','이전 리포트');
+    INSERT INTO report_schedules VALUES(1,2);
+    INSERT INTO attachments(report_id,kind,path,display_name) VALUES(1,'upload','f','첨부.txt');`);
+  before.close();
+  boot();
+  boot();
+  const next = open();
+  assert.deepEqual(next.prepare('SELECT * FROM local_schedules').raw().all(), [[3, 2]]);
+  assert.deepEqual(next.prepare('SELECT * FROM project_tasks ORDER BY schedule').raw().all(), [
+    [1, 1],
+    [1, 2],
+    [1, 4],
+  ]);
+  assert.deepEqual(
+    next
+      .prepare(
+        `SELECT s.title,r.body,a.display_name FROM project_tasks t
+     JOIN schedules s ON t.schedule=s.id JOIN report_schedules l ON l.schedule_id=s.id
+     JOIN reports r ON l.report_id=r.id JOIN attachments a ON a.report_id=r.id WHERE t.project=1`
+      )
+      .raw()
+      .all(),
+    [['기존 비공개', '이전 리포트', '첨부.txt']]
+  );
+  assert.equal(next.prepare('SELECT rev FROM projects WHERE id=2').pluck().get(), 0);
+  next.close();
 });

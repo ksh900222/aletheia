@@ -2,8 +2,8 @@ import { $, api, box, esc, listen, opts, state, dateStatus } from './base.js';
 
 const target = 'work/projects/';
 const fullText =
-  '공유 대상 일정의 카테고리와 설명, 직접 선택한 공동작업 링크, 선후행 관계, 우선순위, 설명과 실제 수행일, 기존·새 리포트, 업로드 첨부, 댓글과 스프린트 리뷰를 공개합니다. 비공개 업무와 공유 제외 리포트는 제외됩니다.';
-const summaryText = '선택한 업무의 제목, 상태, 계획일과 예상일만 공개합니다.';
+  '프로젝트 전체 일정의 카테고리와 설명, 직접 선택한 공동작업 링크, 선후행 관계, 우선순위, 설명과 실제 수행일, 기존·새 리포트, 업로드 첨부, 댓글과 스프린트 리뷰를 공개합니다. 공유 제외 리포트는 제외됩니다.';
+const summaryText = '프로젝트 전체 일정의 제목, 상태, 계획일과 예상일만 공개합니다.';
 const person = (d) => d.label + ' · ' + d.number;
 const scopeName = (g) => (g.collaboration ? '일정 상세·리포트' : '일정 요약');
 const teamText =
@@ -14,7 +14,7 @@ export function rosterBox(p) {
   return box(
     '프로젝트 구성원 · ' + (p.roster.length + 1) + '명',
     `
-    <div class="pair"><span><strong>${esc(p.alias)}</strong> · 나 &nbsp; <small>공유 대상 업무 ${p.rows.length}건</small></span>
+    <div class="pair"><span><strong>${esc(p.alias)}</strong> · 나 &nbsp; <small>프로젝트 일정 ${p.rows.length}건</small></span>
     <div class="pair"><a href="#devices">기기 연결 관리 →</a><button class="main" id="add-member">${p.team === 'member' ? '개별 연결 추가' : '구성원 추가'}</button></div></div>
     <p class="note">${p.team === 'member' ? '팀에 참여 중입니다. 팀원끼리 자동으로 연결됩니다. 새 팀원은 처음 초대한 사람이 추가할 수 있습니다.' : '구성원 추가 시 팀 전체 공유가 기본입니다. 각자 한 번 수락하면 팀원끼리 자동으로 연결됩니다.'} 팀 전체 공유에는 모두 0.2.8 이상이 필요합니다.</p>
     <button type="button" id="share-roster" ${p.team === 'member' || !candidates(p).length ? 'hidden' : ''}>기존 구성원 팀 초대 (${candidates(p).length}명)</button>
@@ -30,7 +30,7 @@ export function rosterBox(p) {
       <p id="member-explain" class="note" aria-live="polite"></p>
     </form>
     <div id="net-people"></div>
-    <p class="note">회사 보관 승인은 별도입니다. 승인한 기기는 30분 동안 비공개 업무와 공유 제외 자료를 포함한 이 프로젝트의 전체 기록을 받을 수 있습니다.</p>`
+    <p class="note">회사 보관 승인은 별도입니다. 승인한 기기는 30분 동안 공유 제외 자료를 포함한 이 프로젝트의 전체 기록을 받을 수 있습니다.</p>`
   );
 }
 
@@ -328,7 +328,7 @@ export function invitations(select) {
     const message = [
       '「' + o.title + '」 · ' + person(d),
       p
-        ? '같은 이름의 내 프로젝트에 참여합니다. 공유 대상 일정 ' +
+        ? '같은 이름의 내 프로젝트에 참여합니다. 프로젝트 전체 일정 ' +
           p.rows.length +
           '건과 해당 리포트의 공개 범위를 확인하세요.'
         : '새 프로젝트를 만들고 참여합니다. 기존 프로젝트의 업무는 가져오지 않습니다.',

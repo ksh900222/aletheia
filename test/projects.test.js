@@ -114,8 +114,10 @@ test('one-use device invitation, approval, private projection and independent re
   const base = 'http://127.0.0.1:' + port;
   assert.equal((await fetch(base + '/api/schedules')).status, 404);
   assert.equal((await fetch(base + '/project/' + d.id + '/' + net.hex(16))).status, 404);
-  model.save({ id, rev: model.project(id).rev, title: '기구', alias: '본인', ids: [], privateIds: [1] });
-  assert.deepEqual((await send(b, read)).project.rows, []);
+  const update = { id, rev: model.project(id).rev, title: '기구', alias: '본인' };
+  assert.throws(() => model.save({ ...update, ids: [], privateIds: [1] }), /새로고침/);
+  model.save(update);
+  assert.deepEqual((await send(b, read)).project.rows, view.rows);
   await send(b, { op: 'forget' });
   await assert.rejects(send(b, read));
   assert.equal(model.offers(d.id).length, 0);

@@ -47,7 +47,8 @@
       <div id="home-scope" class="hidden">
         <label for="home-project">홈 표시 범위</label>
         <select id="home-project"><option value="">전체 보기</option></select>
-        <small id="home-note"></small>
+        <small id="home-note">프로젝트를 선택하면 소속이 없는 기존 자료를 연결할 수 있습니다.</small>
+        <button type="button" id="home-legacy" class="btn hidden">기존 자료 연결</button>
         <div id="home-sharing" class="hidden">
           <div id="home-offers"></div>
           <div id="home-received" aria-live="polite"></div>
@@ -270,7 +271,7 @@
         <div id="record-missing"></div>
         <p id="record-hint"></p>
       </section>
-      <p class="muted">내 비공개 업무, 숨긴 링크, 리포트와 업로드한 첨부도 포함합니다. 경로로 연결한 파일은 원본을 지정해야 합니다. 참여자가 승인한 프로젝트의 비공개 업무와 공유 제외 리포트도 포함됩니다. 회사 보관 권한이 있는 사람에게만 전달하세요.</p>
+      <p class="muted">내 프로젝트 일정, 숨긴 링크, 리포트와 업로드한 첨부도 포함합니다. 경로로 연결한 파일은 원본을 지정해야 합니다. 참여자가 승인한 프로젝트의 공유 제외 리포트도 포함됩니다. 회사 보관 권한이 있는 사람에게만 전달하세요.</p>
       <button class="btn hidden" id="legacy-archive">이전 팀 보관소 열기</button>
       <div class="modal-actions">
         <button class="btn" id="record-close">취소</button>
@@ -382,7 +383,6 @@
     <div class="modal-card">
       <h3 id="schedule-modal-title">스케줄 추가</h3>
       <form id="schedule-form">
-        <label id="schedule-privacy" class="hidden"><input type="checkbox" name="private_project"> 이 프로젝트에서 비공개 · 체크하지 않으면 팀원에게 공유됩니다</label>
         <label>제목<input name="title" required maxlength="200" /></label>
         <label>설명<textarea name="description" rows="2"></textarea></label>
         <div class="row">

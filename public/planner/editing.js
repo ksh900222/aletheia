@@ -115,7 +115,6 @@ function openScheduleModal(schedule, options = {}) {
     ? (readOnly ? `스케줄 (읽기 전용)${ownerLabel}` : '스케줄 편집')
     : '스케줄 추가';
   els.scheduleForm.reset();
-  $('#schedule-privacy').classList.toggle('hidden',!state.projectId || !!schedule);
   els.scheduleForm.dataset.originalStart = schedule?.planned_start || '';
   els.scheduleForm.dataset.originalEnd = schedule?.planned_end || '';
   els.scheduleForm.dataset.editId = schedule ? schedule.id : '';
@@ -238,7 +237,6 @@ els.scheduleForm.addEventListener('submit', async (e) => {
       ...scheduleTracking.values(fd),
     };
     const editId = els.scheduleForm.dataset.editId;
-    if(!editId && state.projectId)payload.private_project=fd.has('private_project');
     // 우선순위 1~3 은 스케줄 하나씩만 가질 수 있다. 다른 스케줄이 이미
     // 갖고 있으면 서버가 자동 이전하므로, 옮기기 전에 사용자에게 확인.
     if (priority) {

@@ -1,6 +1,6 @@
-// Local display membership is independent of the publication allowlist.
+// Live projects use project_tasks. Retain old local membership for archived records.
 const db = require('../db');
-const tables = ['categories', 'schedules', 'reports', 'collab_links'];
+const tables = ['categories', 'reports', 'collab_links'];
 const tasks = `SELECT schedule id FROM project_tasks WHERE project=@project
  UNION SELECT item FROM local_schedules WHERE project=@project`;
 const categories = `SELECT category_id id FROM schedules WHERE id IN (${tasks})
@@ -22,16 +22,13 @@ function scope(project) {
   }
   const endpoint = (type, id) => ids(type === 'schedule' ? tasks : categories).has(id);
   return {
-    addSchedule(item, privateOnly) {
-      if (privateOnly)
-        db.prepare('INSERT INTO local_schedules(item,project) VALUES(?,?)').run(item, project);
-      else db.prepare('INSERT INTO project_tasks(schedule,project) VALUES(?,?)').run(item, project);
+    addSchedule(item) {
+      db.prepare('INSERT INTO project_tasks(schedule,project) VALUES(?,?)').run(item, project);
       db.prepare('UPDATE projects SET rev=rev+1 WHERE id=?').run(project);
     },
     attach(table, item) {
       if (!tables.includes(table)) throw Error('unknown table');
       db.prepare(`INSERT INTO local_${table}(item,project) VALUES(?,?)`).run(item, project);
-      if (table === 'schedules') db.prepare('UPDATE projects SET rev=rev+1 WHERE id=?').run(project);
     },
     category: (r) => ids(categories).has(r.id),
     schedule: (r) => ids(tasks).has(r.id),
@@ -80,4 +77,16 @@ function mount(req, res, next) {
   req.home = scope(id);
   next();
 }
-module.exports = { mount, scope };
+// All view has no explicit project. Inherit only an unambiguous category.
+function categoryScope(category) {
+  const ids = db
+    .prepare(
+      `SELECT project FROM local_categories WHERE item=?
+    UNION SELECT t.project FROM project_tasks t JOIN schedules s ON s.id=t.schedule WHERE s.category_id=?
+    UNION SELECT t.project FROM local_schedules t JOIN schedules s ON s.id=t.item WHERE s.category_id=?`
+    )
+    .pluck()
+    .all(category, category, category);
+  if (ids.length === 1 && !require('./model').frozen(ids[0])) return scope(ids[0]);
+}
+module.exports = { mount, scope, categoryScope };

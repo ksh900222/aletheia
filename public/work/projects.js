@@ -50,7 +50,7 @@ export function summary(p) {
  <div><small>완료 · 공유 범위</small><b>${done} / ${rows.length}건</b></div>
  <div><small>기한 초과·지연 예상</small><b class="${due.length ? 'warn' : ''}">${due.length}건</b></div>
  <div><small>내가 검토할 변경</small><b class="gold">${review.length}건</b></div></div>
- <p class="note">내 프로젝트 업무(비공개 포함)와 현재 연결된 팀원의 공유 일정만 집계합니다. ${p.roster.length - count ? '수신 중인 자료가 없는 팀원은 업무 집계에서 제외합니다.' : ''}</p>`;
+ <p class="note">내 프로젝트 업무와 현재 연결된 팀원의 공유 일정만 집계합니다. ${p.roster.length - count ? '수신 중인 자료가 없는 팀원은 업무 집계에서 제외합니다.' : ''}</p>`;
 }
 function timeline(p, filter) {
   const rows = projectRows(p).filter((t) => !filter || t.person === filter);
@@ -99,24 +99,12 @@ function decisions(p) {
   );
 }
 function editor(p) {
-  const ids = new Set(p?.rows.map((s) => s.id));
-  const privateIds = new Set(p?.privateRows.map((r) => r.id));
-  const cat = new Map(state.cats.map((c) => [c.id, c.name]));
   return `<form id="project-editor">
  <div class="tools"><label>프로젝트 이름 · 공유 시 상대에게 표시<input required maxlength="50" name="title" value="${esc(p?.name)}"></label>
  <label>공유할 내 표시 이름<input required maxlength="50" name="alias" value="${esc(p?.alias)}"></label></div>
- <p>내 업무마다 비공개 또는 공유 대상을 고르세요. 공유 대상으로 선택한 업무는 팀 공유 참여자와 개별 공유한 기기에 공개됩니다. 업무명, 계획일, 예상일, 상태가 공유됩니다.</p>
- <p class="note">일정·리포트 공유를 켠 기기에는 카테고리와 업무 설명, 실제 수행일, 직접 선택한 공동작업 링크도 보입니다. 프로젝트 홈에서 만든 새 일정은 비공개를 선택하지 않으면 공유됩니다.</p>
- <div class="net-pick">${
-   state.rows
-     .map(
-       (t) => `<div class="task-scope"><span>${esc(cat.get(t.category_id))} · ${esc(t.title)}</span>
- <label><input type="checkbox" name="private" value="${t.id}" ${privateIds.has(t.id) ? 'checked' : ''}>비공개</label>
- <label><input type="checkbox" name="items" value="${t.id}" ${ids.has(t.id) ? 'checked' : ''}>공유 대상</label></div>`
-     )
-     .join('') || '<a href="/">플래너에서 내 업무 추가</a>'
- }</div>
- <div class="tools"><button class="main">${p ? '선택 저장' : '프로젝트 만들기'}</button>${p ? '<button type="button" id="remove-project">프로젝트 삭제</button>' : ''}</div></form>`;
+ <p class="note">프로젝트에 속한 기존 일정과 새 일정은 팀원 모두에게 보입니다. 개인 업무는 팀원을 연결하지 않은 별도 프로젝트에 기록하세요.</p>
+ <p class="note">홈에서 프로젝트를 선택하고 기존 자료를 한 번에 연결할 수 있습니다.</p>
+ <div class="tools"><button class="main">${p ? '이름 저장' : '프로젝트 만들기'}</button>${p ? '<button type="button" id="remove-project">프로젝트 삭제</button>' : ''}</div></form>`;
 }
 function approval(g) {
   const granted = g.companyUntil > Date.now();
@@ -141,7 +129,7 @@ async function approve(p, g) {
     const r = await post('company-consent', { id: g.id, action });
     if (
       !confirm(
-        `「${r.project}」의 내 자료를 ${r.device} 기기에 회사 보관용으로 제공할까요?\n\n일정 ${r.schedules}건(비공개 ${r.privateCount}건 포함), 리포트 ${r.reports}건, 첨부 ${r.attachments}개, 링크 ${r.links}건과 댓글·결정 사유·이력·스프린트·업무 요청이 포함됩니다.\n공유 제외 리포트와 숨긴 링크도 포함됩니다. 다른 프로젝트와 다른 팀원의 자료는 제외됩니다.\n\n지금 검토한 자료만 30분간 받을 수 있습니다. 이미 저장한 사본은 회수할 수 없습니다.`
+        `「${r.project}」의 내 자료를 ${r.device} 기기에 회사 보관용으로 제공할까요?\n\n일정 ${r.schedules}건, 리포트 ${r.reports}건, 첨부 ${r.attachments}개, 링크 ${r.links}건과 댓글·결정 사유·이력·스프린트·업무 요청이 포함됩니다.\n공유 제외 리포트와 숨긴 링크도 포함됩니다. 다른 프로젝트와 다른 팀원의 자료는 제외됩니다.\n\n지금 검토한 자료만 30분간 받을 수 있습니다. 이미 저장한 사본은 회수할 수 없습니다.`
       )
     )
       return;
@@ -232,14 +220,14 @@ export function projects() {
         ) +
         box(
           '업무 연결과 변경 검토',
-          `<p class="note">팀원 일정은 읽기 전용입니다. 내 후속 업무를 연결해도 자동으로 공유되거나 이동하지 않습니다.</p>
+          `<p class="note">팀원 일정은 읽기 전용입니다. 내 후속 업무는 변경안을 수락해야 이동합니다.</p>
  <form class="tools" id="add-edge"><label>팀원 선행 업무<select name="remote" required></select></label>
  <label>관계<select name="relation"><option value="FS">종료 → 시작</option><option value="SS">시작 → 시작</option><option value="FF">종료 → 종료</option></select></label>
  <label>대기일<input type="number" name="lag" min="0" max="3650" required value="0"></label>
  <label>내 후속 업무<select name="local" required>${taskOptions}</select></label><button>연결</button></form>
  <div id="edge-list"></div>`
         ) +
-        box('내 업무 선택과 공개 범위', editor(p))
+        box('프로젝트 이름과 표시 이름', editor(p))
     );
     const renderRoster = setupRoster(p, approval, approve);
     renderRoster(p, state.network);
@@ -247,10 +235,6 @@ export function projects() {
       $('#net-people').closest('section').scrollIntoView({ block: 'start' });
     $('#analyze').onclick = () => sessionStorage.setItem('analysis-scope', 'project-' + id);
     setupEditor(p);
-    if (Number(new URLSearchParams(location.search).get('editShare')) === id) {
-      $('#project-editor').scrollIntoView({block: 'start'});
-      history.replaceState(null, '', location.pathname + location.hash);
-    }
     let dirty = false;
     $('#project-editor').addEventListener('input', () => {
       dirty = true;
@@ -376,27 +360,14 @@ export function projects() {
 }
 const post = (route, data) => api(root + '/' + route, data);
 function setupEditor(p) {
-  $('#project-editor').onchange = (e) => {
-    const row = e.target.closest('.task-scope');
-    if (row && e.target.checked)
-      for (const c of row.querySelectorAll('input')) if (c !== e.target) c.checked = false;
-  };
   listen('#project-editor', 'submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const ids = fd.getAll('items').map(Number);
-    if (
-      p?.grants.length &&
-      !confirm('연결된 기기 ' + p.grants.length + '대에 선택한 업무 ' + ids.length + '건을 공개할까요?')
-    )
-      return;
     const r = await post('save', {
       id: p?.id,
       rev: p?.rev,
       title: fd.get('title'),
       alias: fd.get('alias'),
-      privateIds: fd.getAll('private').map(Number),
-      ids,
     });
     select(r.id);
     await state.reload();

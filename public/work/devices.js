@@ -61,7 +61,7 @@ export function devices() {
   stopDevices();
   const { addresses } = state.network;
   view.innerHTML =
-    `<p>두 기기 중 한쪽에서만 코드를 발급하세요. 상대가 요청하고 내가 승인하면 서로 연결됩니다. 업무는 직접 선택해 공유할 때까지 비공개입니다.</p>
+    `<p>두 기기 중 한쪽에서만 코드를 발급하세요. 상대가 요청하고 내가 승인하면 서로 연결됩니다. 프로젝트에 초대하면 해당 프로젝트의 기존 일정과 새 일정이 공유됩니다.</p>
  <div id="device-list"></div><div class="split">` +
     box(
       '일회용 코드 발급',

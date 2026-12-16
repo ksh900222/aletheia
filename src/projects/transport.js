@@ -30,7 +30,8 @@ function validate(data) {
     !data.alias.trim() ||
     data.alias.length > 50 ||
     !Array.isArray(data.rows) ||
-    data.rows.length > 2000
+    // Legacy imports can exceed the old manual picker limit. Packets are still capped at 8 MiB.
+    data.rows.length > 20000
   )
     throw Error('공유 형식 오류');
   const ids = new Set();

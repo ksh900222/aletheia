@@ -236,7 +236,7 @@ test('ZIP is project-only, immutable freeze preserves local files and fresh team
 test('handoff approvals bind an exact project and device, expire and reject changes, revocation and damaged data', async (t) => {
   const transfer = require('../src/projects/handoff');
   const call = await api(t);
-  const id = model.save({ title: '회사 기록', alias: '소유자', ids: [], privateIds: [2] }).id;
+  const id = model.save({ title: '회사 기록', alias: '소유자', ids: [2] }).id;
   const uid = model.project(id).uid;
   db.exec(`INSERT INTO devices VALUES('collector','key-a','127.0.0.1','취합 PC','approved',0),('different','key-b','127.0.0.1','다른 기기','approved',0);
  INSERT INTO reports(id,report_date,body,exclude_from_team) VALUES(31,'2026-01-01','내 종료 보고서',1);
@@ -276,7 +276,7 @@ test('handoff approvals bind an exact project and device, expire and reject chan
   };
   const { expires } = approve();
   assert.equal(transfer.handle('different', { uid, part: 'info' }).error, 'consent');
-  assert.deepEqual(model.publish('collector', uid).rows, []);
+  assert.deepEqual(model.publish('collector', uid).rows.map(r => r.id), [2]);
   const info = request('info');
   const op = { revision: info.revision, offset: 0 };
   const manifest = Buffer.from(request('chunk', { ...op, key: 0 }).bytes, 'base64').toString();

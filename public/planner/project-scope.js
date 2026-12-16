@@ -6,7 +6,10 @@ async function initHomeProject() {
   const selector = $('#home-project');
   const network = await api('GET', '/api/work/projects');
   for (const project of network.projects) {
-    const option = new Option(project.name + (project.frozenAt ? ' · 동결' : ''), String(project.id));
+    const option = new Option(
+      project.name + (project.frozenAt ? ' · 동결' : ''),
+      String(project.id)
+    );
     if (project.frozenAt) option.dataset.frozen = '1';
     selector.add(option);
   }
@@ -24,7 +27,8 @@ async function initHomeProject() {
   if (current) {
     state.projectId = current.id;
     localStorage.setItem('project-id', String(current.id));
-    $('#work-link').onclick = () => sessionStorage.setItem('analysis-scope', 'project-' + current.id);
+    $('#work-link').onclick = () =>
+      sessionStorage.setItem('analysis-scope', 'project-' + current.id);
     if (current.frozenAt) {
       document.body.classList.add('frozen-view');
       state.frozen = true;
@@ -40,12 +44,13 @@ async function initHomeProject() {
       $('.content').append(frame);
       return;
     }
+    setupLegacyAssignment(current);
     document.body.classList.add('project-scope');
     els.allViewBtn.textContent = '프로젝트 간트';
     els.allReportsBtn.textContent = '프로젝트 리포트';
     els.deleteCategoryBtn.classList.add('hidden');
     els.editCategoryBtn.classList.add('hidden');
-    $('#home-note').textContent = '새 일정은 기본 공유 · 일정 추가 시 비공개 선택 가능';
+    $('#home-note').textContent = '프로젝트의 기존 일정과 새 일정 모두 참여한 팀원에게 보입니다.';
   }
   mergeTeamViews();
   const views = new Map();
@@ -54,7 +59,7 @@ async function initHomeProject() {
     $('#report-project-sharing').textContent = names.length
       ? '리포트 공유 대상 · ' +
         names.join(', ') +
-        ' · 공유 제외를 체크하면 본문과 첨부를 공개하지 않습니다. 비공개 일정에 연결한 리포트는 자동으로 제외됩니다.'
+        ' · 공유 제외를 체크하면 본문과 첨부를 공개하지 않습니다.'
       : '';
   }
   if (current) sharingNote(current);
@@ -155,7 +160,9 @@ async function initHomeProject() {
       const source = sources.find((s) => s.m.id === m.id);
       const name = (current ? '' : m.title + ' · ') + m.alias;
       if (!source || source.withdrawn)
-        return name + ' · ' + (m.state === 'withdrawn' || source?.withdrawn ? '공유 종료' : '수신 끊김');
+        return (
+          name + ' · ' + (m.state === 'withdrawn' || source?.withdrawn ? '공유 종료' : '수신 끊김')
+        );
       const view = source.view;
       if (!view)
         return (
@@ -173,7 +180,7 @@ async function initHomeProject() {
         view.reports.length +
         ' · 링크 ' +
         (view.links?.length || 0) +
-        (!view.rows.length ? ' · 상대 PC에서 공유 대상 일정을 확인하세요.' : '')
+        (!view.rows.length ? ' · 상대 PC의 프로젝트에 등록된 일정이 없습니다.' : '')
       );
     });
     for (const p of projects)
@@ -209,11 +216,13 @@ async function initHomeProject() {
       const keys = state.sprintGroups.map((g) => g.creator + ':' + g.id);
       if (!keys.includes(state.activeSprintGroupKey)) state.activeSprintGroupKey = keys[0] || null;
     }
-    if (['all', 'all-reports', 'sprint-review', 'collab'].includes(state.scope)) renderCategoryView();
+    if (['all', 'all-reports', 'sprint-review', 'collab'].includes(state.scope))
+      renderCategoryView();
     const modal = $('#team-report-viewer-modal');
     if (modal.dataset.source && !modal.classList.contains('hidden')) {
       const r = merged.reports.find(
-        (r) => r.sourceId === Number(modal.dataset.source) && r.id === Number(modal.dataset.reportId)
+        (r) =>
+          r.sourceId === Number(modal.dataset.source) && r.id === Number(modal.dataset.reportId)
       );
       if (!r) {
         modal.classList.add('hidden');
@@ -235,7 +244,11 @@ async function initHomeProject() {
     await peers(data);
     if (!current) return;
     if (initialRev !== next.rev && !document.querySelector('.modal:not(.hidden),dialog[open]')) {
-      if (state.sprintReview.mode || state.depDraft || document.querySelector('.batch-id:checked')) {
+      if (
+        state.sprintReview.mode ||
+        state.depDraft ||
+        document.querySelector('.batch-id:checked')
+      ) {
         $('#home-note').textContent = '프로젝트가 변경됐습니다. 새로고침하세요.';
         return;
       }
@@ -296,13 +309,18 @@ async function projectComment(action, id, text) {
   const source = Number(modal.dataset.source),
     report = Number(modal.dataset.reportId);
   if (!source || !report) return;
-  if (text && text.length > 4000) return showToast('댓글은 4,000자까지 입력할 수 있습니다.', 'error');
+  if (text && text.length > 4000)
+    return showToast('댓글은 4,000자까지 입력할 수 있습니다.', 'error');
   try {
-    await api('POST', memberUrl(Number(modal.dataset.project), source) + '/' + report + '/comments', {
-      action,
-      id,
-      text,
-    });
+    await api(
+      'POST',
+      memberUrl(Number(modal.dataset.project), source) + '/' + report + '/comments',
+      {
+        action,
+        id,
+        text,
+      }
+    );
     if (Number(modal.dataset.source) === source && Number(modal.dataset.reportId) === report) {
       if (action === 'add' && $('#team-comments-input').value.trim() === text)
         $('#team-comments-input').value = '';
@@ -313,6 +331,50 @@ async function projectComment(action, id, text) {
     showToast('댓글을 변경할 수 없습니다. ' + err.message, 'error');
   }
   await state.refreshMembers().catch(() => showToast('팀원 현황을 다시 확인하세요.', 'error'));
+}
+
+function setupLegacyAssignment(project) {
+  const button = $('#home-legacy');
+  const preview = () => api('POST', '/api/work/projects/legacy-preview', { id: project.id });
+  const count = (p) => p.tasks + p.reports + p.categories.length;
+  preview()
+    .then((p) => {
+      if (count(p)) button.classList.remove('hidden');
+    })
+    .catch(() => button.classList.remove('hidden'));
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const p = await preview();
+      if (!count(p)) {
+        button.classList.add('hidden');
+        return showToast('연결할 기존 자료가 없습니다.');
+      }
+      const source = [...p.sources, '미배정 자료'].join(' · ');
+      const lines = [
+        '「' + p.name + '」에 기존 자료를 모두 연결할까요?',
+        source,
+        '카테고리 ' +
+          p.categories.length +
+          '개 · 일정 ' +
+          p.tasks +
+          '건 · 리포트 ' +
+          p.reports +
+          '건',
+        p.categories.slice(0, 8).join(', ') + (p.categories.length > 8 ? ' 외' : ''),
+        '자료의 소속을 이 프로젝트로 변경합니다. 기존 일정과 연결된 리포트, 업로드한 첨부가 팀원에게 공개됩니다.',
+        '다른 프로젝트 소속 자료와 공동작업 링크는 그대로 둡니다.' +
+          (p.excluded ? ' 공유 제외 리포트 ' + p.excluded + '건은 계속 제외됩니다.' : ''),
+      ];
+      if (!confirm(lines.filter(Boolean).join('\n'))) return;
+      await api('POST', '/api/work/projects/legacy-assign', { id: project.id, token: p.token });
+      location.reload();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  };
 }
 
 // A blank installation must be able to receive its first project from Home.
@@ -356,7 +418,10 @@ function homeOffers(data, projects) {
       action(d.label + ' · ' + o.title + (o.invite ? ' 수락하고 열기' : ' 현황 받기'), async () => {
         const alias =
           p?.alias ||
-          prompt('「' + o.title + '」에서 사용할 내 표시 이름', data.projects[0]?.alias || '')?.trim();
+          prompt(
+            '「' + o.title + '」에서 사용할 내 표시 이름',
+            data.projects[0]?.alias || ''
+          )?.trim();
         if (!alias) return;
         const message = o.invite
           ? '현재와 앞으로 공유할 일정, 카테고리 설명, 리포트, 첨부, 댓글과 직접 선택한 공동작업 링크를 ' +
@@ -399,16 +464,8 @@ function homeOffers(data, projects) {
   const project = projects.find((p) => p.id === state.projectId);
   if (project) {
     const note = document.createElement('div');
-    note.textContent =
-      '내 일정 · 공유 대상 ' + project.rows.length + ' · 비공개 ' + project.privateRows.length;
+    note.textContent = '내 프로젝트 일정 ' + project.rows.length + '건';
     root.append(note);
-    if (!project.rows.length) {
-      const edit = document.createElement('a');
-      edit.href = '/work.html?editShare=' + project.id + '#projects';
-      edit.textContent = '기존 일정 공유 대상 선택 →';
-      edit.onclick = () => localStorage.setItem('project-id', String(project.id));
-      root.append(edit);
-    }
     if (project.grants.some((g) => !g.collaboration)) {
       const settings = document.createElement('a');
       settings.href = '/work.html#projects';
@@ -433,8 +490,6 @@ function homeOffers(data, projects) {
                 project.name +
                 '」 공유 일정 ' +
                 project.rows.length +
-                '건 · 비공개 ' +
-                project.privateRows.length +
                 '건\n공유 일정과 카테고리 설명, 리포트, 첨부, 댓글 및 선택한 링크를 공개합니다. 수락한 팀원끼리 표시 이름, 사설망 주소, 기기 공개키를 교환하고 자동 연결됩니다. 팀 초대를 보낼까요?'
             )
           )

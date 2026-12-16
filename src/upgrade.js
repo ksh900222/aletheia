@@ -96,6 +96,25 @@ function recoverCollaboration(db, created) {
   db.prepare('INSERT INTO schema_migrations(name) VALUES(?)').run(marker);
 }
 
+// Run after the old count checks and inside the same backup-protected transaction.
+// Frozen snapshots must retain their original visibility and archived membership.
+function unifySchedules(db) {
+  const active = 'project NOT IN (SELECT project FROM project_freezes)';
+  const pending = 'SELECT project,item FROM local_schedules WHERE ' + active;
+  db.exec(`UPDATE projects SET rev=rev+1 WHERE id IN (SELECT project FROM local_schedules WHERE ${active});
+    INSERT OR IGNORE INTO project_tasks(project,schedule) ${pending}`);
+  if (db.prepare(pending + ' EXCEPT SELECT project,schedule FROM project_tasks').get())
+    throw Error('프로젝트 일정 연결 검증 실패');
+  db.exec('DELETE FROM local_schedules WHERE ' + active);
+  // Schedules entered via All can have a project-owned category but no direct assignment.
+  db.exec(`INSERT INTO project_tasks(project,schedule)
+    SELECT min(c.project),s.id FROM schedules s JOIN local_categories c ON c.item=s.category_id
+    WHERE NOT EXISTS(SELECT 1 FROM project_tasks WHERE schedule=s.id)
+      AND NOT EXISTS(SELECT 1 FROM local_schedules WHERE item=s.id)
+    GROUP BY s.id HAVING count(*)=1 AND min(c.project) NOT IN (SELECT project FROM project_freezes)`);
+  if (db.pragma('foreign_key_check').length) throw Error('프로젝트 일정 무결성 검사 실패');
+}
+
 function verify(db, before) {
   const after = counts(db, before.keys());
   const canGrow = new Set([
@@ -139,6 +158,7 @@ module.exports = function upgrade(db, install) {
       );
       db.prepare('INSERT OR REPLACE INTO app_release VALUES(1,?)').run(version);
       verify(db, before);
+      unifySchedules(db);
       console.log('[upgrade] verified', previous || 'initial', '→', version);
     }).immediate();
   } catch (cause) {

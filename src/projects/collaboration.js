@@ -8,8 +8,7 @@ const { checksum, locate } = require('./capture');
 const fs = require('node:fs');
 const chunk = 3 * 1024 * 1024;
 
-// Categories are shared through public tasks or explicit project membership.
-// A category used only for private tasks cannot disclose its name or description.
+// Include empty categories created in this project as well as schedule categories.
 const publishedCategories = `SELECT s.category_id id FROM project_tasks t
   JOIN schedules s ON s.id=t.schedule WHERE t.project=@project
   UNION SELECT c.item FROM local_categories c WHERE c.project=@project

@@ -29,7 +29,7 @@ test('project grants expose only shared records, with comments bound to project 
     INSERT INTO report_schedules VALUES(1,1),(2,1),(2,2),(3,1),(4,1),(7,2);
     INSERT INTO attachments(report_id,kind,path,display_name) VALUES
       (1,'local_path','/private/name','private'),(2,'upload','secret','private'),(3,'upload','secret','private');`);
-  const create = (title) => model.save({ title, alias: 'owner', ids: [1], privateIds: [2] }).id;
+  const create = (title) => model.save({ title, alias: 'owner', ids: [1] }).id;
   const id = create('project'),
     other = create('other');
   db.exec(`INSERT INTO local_reports VALUES(4,${other}),(5,${id}),(7,${id})`);
@@ -77,17 +77,21 @@ test('project grants expose only shared records, with comments bound to project 
   );
   assert.deepEqual(view(a, other).links, []);
   assert.equal(
-    require('../src/projects/collaboration').projectView(id, model.project(id).uid, 'web/test').links,
+    require('../src/projects/collaboration').projectView(id, model.project(id).uid, 'web/test')
+      .links,
     undefined
   );
-  db.exec('UPDATE collab_links SET hidden=1 WHERE id=1; UPDATE collab_links SET hidden=0 WHERE id=1');
+  db.exec(
+    'UPDATE collab_links SET hidden=1 WHERE id=1; UPDATE collab_links SET hidden=0 WHERE id=1'
+  );
   assert.deepEqual(view(a).links, []);
   db.exec(
     `INSERT INTO shared_collab_links VALUES(1,${id}); DELETE FROM local_collab_links WHERE item=1 AND project=${id}`
   );
   assert.deepEqual(view(a).links, []);
   const comment = { part: 'comment', report: 1 };
-  const challenge = (d, project = id) => call(d, { ...comment, action: 'challenge' }, project).nonce;
+  const challenge = (d, project = id) =>
+    call(d, { ...comment, action: 'challenge' }, project).nonce;
   const add = { ...comment, action: 'add', author: 'fake', text: 'hello', nonce: challenge(a) };
   assert.ok(call(a, add).ok);
   assert.throws(() => call(a, add));
@@ -145,4 +149,46 @@ test('paired projects include empty categories and unambiguous category-only rep
   assert.ok(!visibleReport(project, 71, true));
   db.exec('DELETE FROM schedules WHERE id=70');
   assert.ok(!visibleReport(project, 73, true));
+});
+
+test('legacy assignment moves only inbox and unassigned data, preserving reports and attachments', () => {
+  const legacy = require('../src/projects/legacy');
+  const { projectView } = require('../src/projects/collaboration');
+  const id = model.save({ title: 'test VnV', alias: 'Linux' }).id;
+  const inbox = model.save({ title: '기본 개인 프로젝트', alias: '나' }).id;
+  const other = model.save({ title: 'separate', alias: '나' }).id;
+  db.exec(`INSERT INTO categories(id,name) VALUES(101,'장기검증'),(102,'별개');
+    INSERT INTO schedules(id,category_id,title,planned_start,planned_end) VALUES
+      (101,101,'과거','2025-01-01','2025-01-02'),(102,102,'외부','2025-01-01','2025-01-02');
+    INSERT INTO project_tasks VALUES(${inbox},101),(${other},102);
+    INSERT INTO reports(id,report_date,body,exclude_from_team) VALUES
+      (101,'2025-01-01','기존 보고',0),(102,'2025-01-01','다른 프로젝트',0),
+      (103,'2025-01-01','공유 제외',1),(104,'2025-01-01','혼합',0),(105,'2025-01-01','개인함 기록',0);
+    INSERT INTO report_schedules VALUES(101,101),(102,102),(103,101),(104,101),(104,102);
+    INSERT INTO local_reports VALUES(105,${inbox});
+    INSERT INTO attachments(report_id,kind,path,display_name) VALUES(101,'upload','file','이전.txt');`);
+  const prev = legacy.preview({ id });
+  db.exec("INSERT INTO categories(name) VALUES('추가')");
+  assert.throws(() => legacy.assign({ id, token: prev.token }), /변경/);
+  assert.equal(model.own(inbox).rows.length, 1);
+  const { token } = legacy.preview({ id });
+  assert.throws(() => legacy.assign({ id: other, token }), /변경/);
+  legacy.assign({ id, token });
+  assert.throws(() => legacy.assign({ id, token }), /변경/);
+  const data = projectView(id, model.project(id).uid, 'Windows', true);
+  assert.deepEqual(
+    data.rows.map((s) => s.id),
+    [101]
+  );
+  assert.deepEqual(
+    data.reports.filter((r) => r.id >= 101).map((r) => r.id),
+    [101, 105]
+  );
+  assert.equal(data.reports.find((r) => r.id === 101).attachments[0].display_name, '이전.txt');
+  assert.equal(model.own(inbox).rows.length, 0);
+  assert.deepEqual(
+    model.own(other).rows.map((s) => s.id),
+    [102]
+  );
+  assert.equal(legacy.preview({ id }).tasks, 0);
 });

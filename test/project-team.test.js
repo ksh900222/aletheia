@@ -34,7 +34,7 @@ if (!isMainThread) {
     db.prepare(
       "INSERT INTO schedules(category_id,title,planned_start,planned_end) VALUES(1,?,'2026-12-15','2026-12-16')"
     ).run(title);
-  const { id } = model.save({ title: '동명 프로젝트', alias: name, ids: [1], privateIds: [2] });
+  const { id } = model.save({ title: '동명 프로젝트', alias: name, ids: [1] });
   model.save({ title: '별도 프로젝트', alias: name, ids: [2] });
   for (const [body, scope, exclude] of [
     ['공유', id, 0],

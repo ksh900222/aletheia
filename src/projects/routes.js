@@ -107,6 +107,8 @@ const post = (route, fn) =>
     }
   });
 post('save', model.save);
+post('legacy-preview', require('./legacy').preview);
+post('legacy-assign', require('./legacy').assign);
 async function pairing(work) {
   pairingCount++;
   try {

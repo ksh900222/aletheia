@@ -35,34 +35,26 @@ function editable(id) {
   if (frozen(id)) throw Object.assign(Error('동결한 프로젝트는 읽기 전용입니다.'), { status: 423 });
   return p;
 }
-function save({ id, title, alias, ids, rev, privateIds = [] }) {
+function save({ id, title, alias, ids, rev, privateIds }) {
   return db.transaction(() => {
     const label = name(title),
       owner = name(alias);
-    check(
-      Array.isArray(ids) &&
-        ids.length <= 2000 &&
-        ids.every(Number.isSafeInteger) &&
-        new Set(ids).size === ids.length
-    );
+    check(privateIds === undefined, '일정별 공개 설정이 없어졌습니다. 새로고침하세요.');
     if (id) {
-      check(editable(id).rev === rev, '다른 화면에서 공유 범위가 바뀌었습니다. 새로고침하세요.');
+      check(editable(id).rev === rev, '다른 화면에서 프로젝트가 바뀌었습니다. 새로고침하세요.');
+      check(ids === undefined, '프로젝트 설정이 변경되었습니다. 새로고침하세요.');
       db.prepare('UPDATE projects SET name=?,alias=?,rev=rev+1 WHERE id=?').run(label, owner, id);
       db.prepare('UPDATE device_shares SET title=? WHERE project=?').run(label,id);
     } else
       id = db
         .prepare('INSERT INTO projects(uid,name,alias) VALUES(?,?,?)')
         .run(hex(16), label, owner).lastInsertRowid;
-    db.prepare('DELETE FROM project_tasks WHERE project=?').run(id);
-    const put = db.prepare('INSERT INTO project_tasks VALUES(?,?)');
-    for (const sid of ids) put.run(id, sid);
-    check(
-      Array.isArray(privateIds) && privateIds.every(Number.isSafeInteger) && privateIds.length <= 2000
-    );
-    db.prepare('DELETE FROM local_schedules WHERE project=?').run(id);
-    const hidden = db.prepare('INSERT INTO local_schedules VALUES(?,?)');
-    const selected = new Set(ids);
-    for (const sid of privateIds) if (!selected.has(sid)) hidden.run(sid, id);
+    // Editing project metadata must never reset existing memberships, even from a stale form.
+    if (ids !== undefined) {
+      check(Array.isArray(ids) && ids.every(Number.isSafeInteger) && new Set(ids).size === ids.length);
+      const put = db.prepare('INSERT OR IGNORE INTO project_tasks VALUES(?,?)');
+      for (const sid of ids) put.run(id, sid);
+    }
     return { id };
   })();
 }
