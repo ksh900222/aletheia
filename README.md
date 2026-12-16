@@ -8,6 +8,8 @@ Node.js, Express, SQLite와 Vanilla JS를 사용합니다.
 
 ## 앱 파일 하나로 시작하기
 
+**이미 `npm start`로 사용하고 계신가요?** Windows와 Ubuntu에서는 [기존 자료를 옮기고 앱으로 전환하기](#npm-start에서-데스크톱-앱으로-전환하기)를 먼저 진행하세요.
+
 [최신 정식 버전과 기존 Git 설치용 업데이트 파일 다운로드](https://github.com/ksh900222/aletheia/releases/latest)
 
 배포 파일에는 Node.js와 SQLite가 들어 있습니다. 사용하는 컴퓨터에 맞는 파일 하나만 열면 됩니다.
@@ -100,42 +102,35 @@ Windows와 Ubuntu 모두 기본 웹 수신 주소는 `0.0.0.0`입니다. 브라�
 
 ## 기존 설치를 업데이트할 때
 
+### npm start에서 데스크톱 앱으로 전환하기
+
+**같은 PC와 사용자 계정에서 한 번만** 진행합니다. 기존 `npm start` 또는 `Update-Aletheia.sh` 사용자는 먼저 버전을 맞추거나 `git pull`을 할 필요가 없습니다. 이전에 쓰던 Node.js가 필요합니다. **새 EXE나 DEB를 먼저 실행하면 빈 데스크톱 DB가 생기므로 전환 도구부터 실행하세요.**
+
+1. 가능하면 **관리·복원 → 통합 백업**을 별도로 보관합니다. 기존 서버를 실행한 터미널에서 **Ctrl+C**를 누릅니다. 데스크톱 앱도 실행 중이면 상단의 **앱 종료**를 누르세요. 브라우저 탭을 닫아도 서버는 계속 실행됩니다.
+2. 아래 파일 **하나**를 내려받아 기존 Aletheia 폴더의 `package.json` 옆에 놓습니다. 이 폴더에 `data/planner.db`가 있어야 합니다.
+
+   | 환경 | 한 번만 실행할 파일 | 다음부터 실행하는 방법 |
+   | --- | --- | --- |
+   | Windows x64 | [Migrate-Aletheia.cmd](https://github.com/ksh900222/aletheia/releases/latest/download/Migrate-Aletheia.cmd) 더블클릭 | 시작 메뉴 또는 바탕화면의 **Aletheia** |
+   | Ubuntu amd64 | [Migrate-Aletheia.sh](https://github.com/ksh900222/aletheia/releases/latest/download/Migrate-Aletheia.sh)를 받은 폴더에서 `sh Migrate-Aletheia.sh` | 앱 메뉴의 **Aletheia** |
+
+3. 도구가 기존 자료를 복사하고 GitHub에서 해당 버전의 EXE 또는 DEB를 내려받아 SHA-256을 확인합니다. Ubuntu는 패키지 설치 때만 관리자 암호를 요청할 수 있습니다. 전환 도구 자체에는 `sudo`를 붙이지 마세요.
+4. 앱이 자동으로 열리면 프로젝트, 최근 일정과 리포트, 첨부 다운로드, 팀원 연결을 확인하세요. **기존 폴더는 백업으로 보관하고 이후에는 데스크톱 앱만 사용하세요.** 두 폴더의 기록은 따로 저장됩니다. 앱을 완전히 종료했다 다시 열면 기본 설정에서 자동 업데이트를 확인합니다.
+
+<details>
+<summary>이전 범위와 오류 해결</summary>
+
+- 원본 `data/`와 `uploads/`에서 업무 DB, 팀원 DB, 기기 키와 설정, 백업, 업로드 파일을 복사합니다. 파일 해시와 SQLite 무결성을 검사합니다. 외부 경로로만 등록한 파일, 다른 PC에 있는 원본은 경로만 유지됩니다. 기기 키가 포함된 백업을 다른 사람에게 전달하지 마세요.
+- **데스크톱 폴더가 이미 있습니다**가 나오면 자동 이전을 중단합니다. 두 앱을 종료하고 [데스크톱 데이터 폴더](WORKSPACE.md#데스크톱-앱)와 기존 설치 폴더를 각각 백업하세요. 데스크톱 앱을 먼저 열어 빈 DB만 만들어진 경우에는 해당 데스크톱 폴더 전체를 다른 이름으로 보관한 뒤 다시 시도할 수 있습니다. 양쪽에 작업 기록이 있는 경우 자동 병합하지 않습니다.
+- **다운로드 실패** 시 [같은 릴리스](https://github.com/ksh900222/aletheia/releases/latest)에서 전환 파일과 해당 OS의 EXE 또는 DEB를 받아 파일명 그대로 함께 둔 뒤 전환 도구를 실행하세요. 파일 검증에 실패하면 설치하지 않습니다.
+- **원본 변경, 누락된 첨부, 예약된 복원** 안내가 나오면 먼저 기존 설치에서 문제를 해결하세요. 데이터 위치를 환경변수로 바꿨거나 링크로 연결했다면 수동 이전이 필요합니다.
+- **이전 완료** 후 바로가기가 보이지 않으면 Windows에서 `%LOCALAPPDATA%\Aletheia\Aletheia.exe`, Ubuntu에서 `/usr/bin/aletheia`를 실행합니다. 앱이 열리지 않으면 데이터 폴더의 `desktop.log`를 확인하세요. 전환을 반복하거나 기존 폴더를 지우지 마세요.
+
+</details>
+
 ### Ubuntu에서 Git 설치를 deb로 전환하기
 
-`sh Update-Aletheia.sh`로 업데이트한 설치를 같은 Ubuntu PC의 데스크톱 앱으로 옮길 수 있습니다. **버전을 맞추는 것만으로 데이터가 이동하지 않습니다.** 기존 Git 폴더에 데이터가 있고 데스크톱 앱을 처음 쓰는 경우에만 아래 순서를 따르세요. 데이터 위치를 환경변수로 변경했거나 이미 양쪽에 기록이 있다면 먼저 각 폴더를 따로 백업하고 덮어쓰지 마세요.
-
-1. 기존 설치에서 **관리·복원 → 통합 백업**을 만들고 실행한 터미널에서 **Ctrl+C**로 종료합니다. 데스크톱 앱도 실행 중이라면 **앱 종료**로 닫습니다.
-2. [Ubuntu amd64 설치 파일](https://github.com/ksh900222/aletheia/releases/latest/download/Aletheia-Ubuntu-amd64.deb)을 설치합니다. **아직 앱을 열지 마세요.**
-3. 기존 `package.json`이 있는 폴더에서 평소 사용하는 계정으로 다음 블록을 한 번 실행합니다. `sudo`는 사용하지 마세요. 대상 폴더가 이미 있으면 복사를 시작하지 않습니다.
-
-```sh
-(
-  set -eu
-  umask 077
-  base="${XDG_DATA_HOME:-$HOME/.local/share}"
-  dest="$base/aletheia"
-  if [ ! -s data/planner.db ] || [ ! -f package.json ]; then
-    echo "기존 Aletheia 설치 폴더에서 실행하세요."
-    exit 1
-  fi
-  if [ -e data/vault/pending ]; then
-    echo "예약된 복원을 먼저 처리하세요."
-    exit 1
-  fi
-  mkdir -p "$base"
-  if ! mkdir "$dest"; then
-    echo "새 데이터 폴더를 만들 수 없어 중단했습니다. 기존 폴더를 덮어쓰지 마세요."
-    exit 1
-  fi
-  cp -a data "$dest/"
-  if [ -d uploads ]; then cp -a uploads "$dest/"; fi
-  cmp data/planner.db "$dest/data/planner.db"
-  echo "복사 완료 · $dest"
-)
-```
-
-4. **복사 완료**를 확인한 후 앱 메뉴에서 Aletheia를 열고 프로젝트, 일정, 리포트, 첨부파일, 팀원 연결을 확인합니다. 복사가 중단됐다면 앱을 시작하거나 원본을 삭제하지 마세요.
-5. 전환 후 데스크톱 앱만 사용하세요. 이전 Git 폴더는 백업으로 두고 `Update-Aletheia.sh`를 다시 실행하지 않습니다. 기본 설정에서는 앱을 완전히 종료했다가 다시 열면 자동 업데이트를 확인합니다.
+[한 번만 실행하는 전환 도구](#npm-start에서-데스크톱-앱으로-전환하기)가 DEB 설치와 자료 이전을 함께 처리합니다. 소스 설치를 계속 사용할 경우에만 아래 업데이트 방법을 이용하세요.
 
 ### 기존 Git 설치 업데이트
 

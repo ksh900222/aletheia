@@ -37,8 +37,9 @@ Ubuntu 대상 패키지를 Linux에서 만들 때는 ImageMagick의 convert가 �
    서명에 필요한 개인 키는 기본적으로 `~/.config/aletheia-release/signing.pem`에 있으며
    `ALETHEIA_SIGNING_KEY`로 별도 경로를 지정할 수 있습니다. 개인 키는 안전한 외부 장소에 백업하고 저장소와 릴리스에 넣지 마세요.
    기존 앱은 다른 공개 키로 서명한 업데이트를 수락하지 않습니다. 키 또는 Go 실행기의 교체에는 신규 설치 파일이 필요합니다.
-4. 테스트 후 main과 릴리스를 배포합니다. 최신 정식 GitHub Release에 `dist/updates/`의 여섯 파일을
-   원래 이름 그대로 개별 첨부합니다. 새 설치용 앱과 첫 업데이트 스크립트도 함께 제공합니다.
+4. 최종 EXE와 DEB 빌드 후 `npm run migration:build`를 실행합니다. 두 파일의 SHA-256과 현재 버전으로 `dist/Migrate-Aletheia.cmd`, `dist/Migrate-Aletheia.sh`, `dist/Migration-SHA256SUMS.txt`를 만듭니다. 앱을 다시 빌드하면 전환 파일도 재생성하세요. 배포 전에 이전 소스 설치 사본과 같은 버전의 배포 파일로 전환을 검증합니다.
+5. 테스트 후 main과 릴리스를 배포합니다. 최신 정식 GitHub Release에 `dist/updates/`의 여섯 파일을
+   원래 이름 그대로 개별 첨부합니다. 새 설치용 앱과 첫 업데이트 스크립트, 전환 도구와 검증 파일도 함께 제공합니다.
    빌드만으로 GitHub에 공개되지 않습니다. 새 버전이 확인되면 사용자 폴더에 설치하고 임시 데이터로 먼저 검사합니다.
    DB 오류로 이전 앱이 복구되면 해당 업데이트의 재시도는 24시간 유예됩니다.
 

@@ -55,3 +55,7 @@ output/
 # Desktop packaging cache and generated application bundles
 /.desktop-build/
 /dist/
+
+# One-time desktop migration launchers
+/Migrate-Aletheia.cmd
+/Migrate-Aletheia.sh

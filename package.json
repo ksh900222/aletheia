@@ -17,7 +17,8 @@
     "test:ui": "node tools/checks/work.cjs && node tools/checks/gantt.cjs && node tools/checks/projects.cjs && node tools/checks/viewer.cjs",
     "source:build": "node tools/windows/build.cjs",
     "desktop:release": "npm run desktop:build && node tools/desktop/release.cjs",
-    "desktop:build": "python3 tools/desktop/build.py"
+    "desktop:build": "python3 tools/desktop/build.py",
+    "migration:build": "node tools/migrate/build.cjs"
   },
   "dependencies": {
     "archiver": "^7.0.1",
