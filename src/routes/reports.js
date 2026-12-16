@@ -195,8 +195,23 @@ router.post('/', (req, res) => {
   const excludeFlag = exclude_from_team ? 1 : 0;
 
   const id = db.transaction(() => {
+    // A peer may have saved and synced this day's first report while the
+    // local editor was already open. Keep both entries and the same links.
+    if (req.body.daily === true && sv.ok.length === 1 && require('../projects/personal').profile()) {
+      const current = db.prepare(`SELECT r.* FROM reports r JOIN report_schedules rs ON r.id=rs.report_id
+        WHERE r.report_date=? AND rs.schedule_id=?
+        AND (SELECT count(*) FROM report_schedules WHERE report_id=r.id)=1
+        ORDER BY r.id DESC LIMIT 1`).get(report_date, sv.ok[0]);
+      if (current && (!req.home || req.home.report(current)) && !home.reportFrozen(current.id)) {
+        updateReport.run(report_date,body,Math.max(excludeFlag,current.exclude_from_team),current.id);
+        require('../projects/personalReports').record(current.id,body,current,'');
+        for (const cid of cv.ok) insertReportCategory.run(current.id, cid);
+        return current.id;
+      }
+    }
     const info = insertReport.run(report_date, body, excludeFlag);
     const newId = info.lastInsertRowid;
+    require('../projects/personalReports').record(newId,body);
     req.home?.attach('reports',newId);
     for (const cid of cv.ok) insertReportCategory.run(newId, cid);
     for (const sid of sv.ok) insertReportSchedule.run(newId, sid);
@@ -295,6 +310,7 @@ router.put('/:id', (req, res) => {
     return res.status(409).json({ error: '여러 프로젝트에 걸친 리포트입니다. 팀원 공유 제외 후 연결을 변경하세요.' });
   db.transaction(() => {
     updateReport.run(newDate, newBody, newExclude, id);
+    require('../projects/personalReports').record(id,newBody,existing,body.base_body);
     if (categoryIds !== null) {
       deleteReportCategories.run(id);
       for (const cid of categoryIds) insertReportCategory.run(id, cid);

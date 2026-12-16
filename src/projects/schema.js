@@ -190,6 +190,21 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
     DELETE FROM device_shares WHERE id=OLD.owned;
     UPDATE projects SET rev=rev+1 WHERE id=OLD.project;
   END;`);
+  // Personal replicas are never eligible for project grants or team introductions.
+  db.exec(`CREATE TABLE IF NOT EXISTS personal_profile(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), gid TEXT NOT NULL, name TEXT NOT NULL,
+    leader TEXT NOT NULL, slot INTEGER NOT NULL, serial INTEGER NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS personal_devices(
+    id TEXT PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, ip TEXT NOT NULL, label TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('incoming','waiting','approved')), expires INTEGER NOT NULL,
+    slot INTEGER NOT NULL DEFAULT 0, path TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS personal_ids(
+    kind TEXT NOT NULL, item INTEGER NOT NULL, ref TEXT NOT NULL,
+    PRIMARY KEY(kind,item), UNIQUE(kind,ref));
+  CREATE TABLE IF NOT EXISTS personal_notes(
+    report INTEGER PRIMARY KEY REFERENCES reports(id) ON DELETE CASCADE, digest TEXT NOT NULL, parts TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS personal_versions(
+    entity TEXT PRIMARY KEY, digest TEXT NOT NULL, clock TEXT NOT NULL);`);
   // Local link assignments override category-derived membership. Both migration
   // and the home page use this view to avoid assigning a visible link twice.
   db.exec(`CREATE VIEW IF NOT EXISTS collab_membership AS

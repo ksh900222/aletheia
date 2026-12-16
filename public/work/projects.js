@@ -102,7 +102,7 @@ function decisions(p) {
 function editor(p) {
   return `<form id="project-editor">
  <div class="tools"><label>프로젝트 이름 · 공유 시 상대에게 표시<input required maxlength="50" name="title" value="${esc(p?.name)}"></label>
- <label>공유할 내 표시 이름<input required maxlength="50" name="alias" value="${esc(p?.alias)}"></label></div>
+ <label>공유할 내 표시 이름<input required maxlength="50" name="alias" value="${esc(state.network.personal?.name || p?.alias)}" ${state.network.personal?.name?'readonly':''}></label></div>
  <p class="note">프로젝트에 속한 기존 일정과 새 일정은 팀원 모두에게 보입니다. 개인 업무는 팀원을 연결하지 않은 별도 프로젝트에 기록하세요.</p>
  <p class="note">홈에서 프로젝트를 선택하고 기존 자료를 한 번에 연결할 수 있습니다.</p>
  <div class="tools"><button class="main">${p ? '이름 저장' : '프로젝트 만들기'}</button>${p ? '<button type="button" id="remove-project">프로젝트 삭제</button>' : ''}</div></form>`;

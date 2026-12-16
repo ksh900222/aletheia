@@ -481,3 +481,38 @@ summary {
 }
 .account-projects label:hover, .account-projects label:focus-within { background: var(--panel-2); }
 .account-projects input { margin: 0; accent-color: var(--primary); flex: none; }
+
+.personal-issue {
+  width: 100%;
+}
+.personal-toggle {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+}
+.personal-toggle input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+#personal-warning {
+  width: min(400px, calc(100vw - 32px));
+  padding: 22px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+#personal-warning::backdrop {
+  background: rgb(0 0 0 / 52%);
+}
+#personal-warning form {
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+#device-actions[hidden], #join [hidden], #personal-join[hidden] {
+  display: none;
+}

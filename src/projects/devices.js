@@ -4,6 +4,7 @@ const db = require('../db');
 const net = require('./transport');
 const model = require('./model');
 const { check } = model;
+const personal = require('./personal');
 const pendingMs = 10 * 60 * 1000;
 let local, invite;
 function keys() {
@@ -35,7 +36,10 @@ async function verifyAddress(d, ip) {
   }
 }
 function label(value) {
-  check(typeof value === 'string' && value.trim() && value.length <= 50, '내 표시 이름을 입력하세요.');
+  check(
+    typeof value === 'string' && value.trim() && value.length <= 50,
+    '내 표시 이름을 입력하세요.'
+  );
   return value.trim();
 }
 function drop(id) {
@@ -50,11 +54,12 @@ function drop(id) {
 }
 function prune() {
   if (invite && invite.expires <= Date.now()) invite = null;
+  personal.prune();
   for (const d of rows()) if (d.expires && d.expires <= Date.now()) drop(d.id);
 }
 function needed() {
   prune();
-  return !!invite || !!db.prepare('SELECT 1 FROM devices').get();
+  return !!invite || personal.needed() || !!db.prepare('SELECT 1 FROM devices').get();
 }
 function number(d) {
   const key = keys().derive(d.id, d.public_key);
@@ -73,6 +78,7 @@ function info() {
   const accepted = new Set(db.prepare('SELECT token FROM project_replies').pluck().all());
   return {
     expires: invite?.expires,
+    personal: personal.info(number),
     devices: rows().map((d) => {
       const seen = status.get(d.id);
       const online = d.state === 'approved' && !!seen && Date.now() - seen.at < 75000;
@@ -102,11 +108,23 @@ function info() {
     }),
   };
 }
-function issue({ ip, name }) {
+function issue({ ip, name, personal: own = false }) {
+  check(typeof own === 'boolean', '코드 종류를 확인하세요.');
+  personal.canIssue(own);
   check(net.addresses().includes(ip), '사용 가능한 사설망 주소를 선택하세요.');
   const pub = keys().pub;
-  invite = { name: label(name), id: net.hex(16), token: net.hex(32), expires: Date.now() + pendingMs };
-  return { code: `AL2:${ip}:${invite.id}:${pub}:${invite.token}`, expires: invite.expires };
+  const owner = personal.profile()?.name;
+  invite = {
+    name: label(owner || name),
+    own,
+    id: net.hex(16),
+    token: net.hex(32),
+    expires: Date.now() + pendingMs,
+  };
+  return {
+    code: `${own ? 'ALM1' : 'AL2'}:${ip}:${invite.id}:${pub}:${invite.token}`,
+    expires: invite.expires,
+  };
 }
 function cancel() {
   invite = null;
@@ -121,8 +139,9 @@ function add({ id, ip, public_key }, name, state) {
     Date.now() + pendingMs
   );
 }
-function approve(id, expected = 'incoming') {
+function approve(id, expected = 'incoming', own = false) {
   prune();
+  if (own) return personal.approve(id, keys().pub);
   check(
     net.validId(id) &&
       db
@@ -132,16 +151,31 @@ function approve(id, expected = 'incoming') {
   );
 }
 function allowed(id, pub) {
-  return (invite?.id === id && invite.expires > Date.now()) || get(id)?.public_key === pub;
+  return (
+    (invite?.id === id && invite.expires > Date.now()) ||
+    get(id)?.public_key === pub ||
+    personal.get(id)?.public_key === pub
+  );
 }
 function handle(id, public_key, ip, body) {
   prune();
-  if (body.op === 'join') {
-    check(invite?.id === id && body.token === invite.token);
-    add({ id, public_key, ip }, body.name, 'incoming');
-    const name = invite.name;
+  if (body.op === 'join' || body.op === 'personal-join') {
+    const own = body.op === 'personal-join';
+    check(invite && invite.id === id && invite.own === own && body.token === invite.token);
+    check(
+      !personal.registered(public_key) &&
+        !db.prepare('SELECT 1 FROM devices WHERE public_key=?').get(public_key)
+    );
+    const { name } = invite;
+    if (own) personal.add({ id, public_key, ip }, name, 'incoming');
+    else add({ id, public_key, ip }, body.name, 'incoming');
     invite = null;
-    return { name };
+    return own ? { name, personal: true } : { name };
+  }
+  const mine = personal.get(id);
+  if (mine) {
+    check(mine.public_key === public_key);
+    return personal.handle(mine, body, ip);
   }
   const d = get(id);
   check(d && d.public_key === public_key);
@@ -176,20 +210,34 @@ function handle(id, public_key, ip, body) {
 }
 async function join({ code, name }) {
   const d = net.parse(code);
+  if (d.personal) personal.canJoin();
+  else personal.canIssue(false);
+  check(!personal.registered(d.public_key), '이미 내 컴퓨터로 연결되어 있습니다.');
   check(
     !db.prepare('SELECT 1 FROM devices WHERE public_key=? OR id=?').get(d.public_key, d.id),
     '이미 등록된 기기입니다.'
   );
   keys().derive(d.id, d.public_key);
-  const body = { op: 'join', name: label(name), token: d.token };
+  const body = d.personal
+    ? { op: 'personal-join', token: d.token }
+    : { op: 'join', name: label(personal.profile()?.name || name), token: d.token };
   try {
     const result = await net.request(keys(), d, body);
+    if (d.personal) {
+      check(result.personal === true);
+      personal.add(d, label(result.name), 'waiting');
+      invite = null;
+      return;
+    }
     add(d, result.name, 'waiting');
   } catch {
-    throw Error('코드가 만료되었거나 이미 사용됐습니다. 사설망과 양쪽 앱의 3177 포트도 확인하세요.');
+    throw Error(
+      '코드가 만료되었거나 이미 사용됐습니다. 사설망과 양쪽 앱의 3177 포트도 확인하세요.'
+    );
   }
 }
 async function forget(id) {
+  if (personal.get(id)) return personal.forget(id, keys());
   const d = get(id);
   check(d);
   drop(id);
@@ -212,7 +260,9 @@ function poll(d) {
 async function pollOnce(d) {
   if (d.state === 'incoming') return;
   try {
-    const result = await net.request(keys(), d, { op: d.state === 'approved' ? 'approved' : 'list' });
+    const result = await net.request(keys(), d, {
+      op: d.state === 'approved' ? 'approved' : 'list',
+    });
     if (result.pending || get(d.id)?.public_key !== d.public_key) return;
     const offers = result.offers.map((x) => {
       check(net.validId(x.source));
@@ -229,7 +279,8 @@ async function pollOnce(d) {
     const roster = require('./roster');
     if (Array.isArray(result.declines)) roster.collectDeclines(d.id, result.declines);
     await roster.collectReplies(d.id, offers);
-    if (get(d.id)?.public_key === d.public_key) await require('./team').refresh(d.id, offers, keys());
+    if (get(d.id)?.public_key === d.public_key)
+      await require('./team').refresh(d.id, offers, keys());
   } catch {
     status.delete(d.id);
   }
@@ -257,13 +308,17 @@ async function exchange(device, uid, options, op) {
   const d = get(device);
   check(d?.state === 'approved' && net.validId(uid), 'disconnected');
   const data = await net.request(keys(), d, { ...options, op, uid });
-  check(get(device)?.state === 'approved' && get(device).public_key === d.public_key, 'disconnected');
+  check(
+    get(device)?.state === 'approved' && get(device).public_key === d.public_key,
+    'disconnected'
+  );
   if (data.error) throw Error(data.error);
   return data;
 }
 module.exports = {
   company: (device, uid, options) => exchange(device, uid, options, 'company'),
   collaboration: (device, uid, options) => exchange(device, uid, options, 'collaboration'),
+  personalPoll: () => (personal.needed() ? personal.poll(keys()) : Promise.resolve()),
   keys,
   allowed,
   handle,

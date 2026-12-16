@@ -52,6 +52,7 @@ function sync(peer) {
 async function refresh(id) {
   if (devices.needed() && !server) await open().catch((err) => console.warn(err.message));
   await Promise.all([
+    devices.personalPoll(),
     ...devices.rows().map(devices.poll),
     ...model
       .peers()
@@ -68,7 +69,9 @@ function start() {
     if (++ticks % 10 === 0) refresh().catch(console.error);
     else {
       closeUnused();
-      for (const d of devices.rows()) if (d.state === 'waiting') devices.poll(d).catch(console.error);
+      if (ticks % 2 === 0) devices.personalPoll().catch(console.error);
+      for (const d of devices.rows())
+        if (d.state === 'waiting') devices.poll(d).catch(console.error);
     }
   }, 3000);
   timer.unref();
@@ -85,7 +88,9 @@ router.get('/summary', (req, res) => {
   const people = projects.flatMap((p) => p.roster);
   const feeds = projects.flatMap((p) => p.members);
   res.json({
-    pending: devices.info().devices.filter((d) => d.state === 'incoming').length,
+    pending: [...devices.rows(), ...require('./personal').rows()].filter(
+      (d) => d.state === 'incoming'
+    ).length,
     total: people.length,
     online: new Set(feeds.filter((m) => m.state === 'online').map((m) => m.person)).size,
     review: feeds.flatMap((m) => m.links).filter((e) => e.state === 'review').length,
@@ -125,8 +130,8 @@ post('cancel', () => {
   devices.cancel();
   closeUnused();
 });
-post('approve', async ({ id }) => {
-  devices.approve(id);
+post('approve', async ({ id, personal }) => {
+  devices.approve(id, 'incoming', personal === true);
   await refresh();
 });
 post('forget', async ({ id }) => {
@@ -134,6 +139,7 @@ post('forget', async ({ id }) => {
   closeUnused();
   return result;
 });
+post('personal-resolve', (body) => require('./personal').resolve(body, devices.keys()));
 post('poll', () => refresh());
 const roster = require('./roster');
 post('roster', roster.configure);

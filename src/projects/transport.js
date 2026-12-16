@@ -61,9 +61,9 @@ function parse(code) {
   const m =
     typeof code === 'string' &&
     code.length < 200 &&
-    /^AL2:([\d.]+):([a-f0-9]{32}):([\w-]{43}):([a-f0-9]{64})$/.exec(code.trim());
-  if (!m || !lan(m[1])) throw Error('연결 관리에서 새로 발급한 AL2 코드를 입력하세요.');
-  return { ip: m[1], id: m[2], public_key: m[3], token: m[4] };
+    /^(AL2|ALM1):([\d.]+):([a-f0-9]{32}):([\w-]{43}):([a-f0-9]{64})$/.exec(code.trim());
+  if (!m || !lan(m[2])) throw Error('연결 관리에서 새로 발급한 AL2 또는 ALM1 코드를 입력하세요.');
+  return { ip: m[2], id: m[3], public_key: m[4], token: m[5], personal: m[1] === 'ALM1' };
 }
 function identity(path) {
   const fs = require('node:fs');

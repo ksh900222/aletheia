@@ -5,14 +5,24 @@ async function initHomeProject() {
   if (!state.isOwner) return;
   const selector = $('#home-project');
   const network = await api('GET', '/api/work/projects');
-  for (const project of network.projects) {
-    const option = new Option(
-      project.name + (project.frozenAt ? ' · 동결' : ''),
-      String(project.id)
-    );
-    if (project.frozenAt) option.dataset.frozen = '1';
-    selector.add(option);
+  let knownProjects;
+  function showProjects(projects) {
+    const key = JSON.stringify(projects.map(p => [p.id, p.name, !!p.frozenAt]));
+    if (knownProjects === key) return;
+    knownProjects = key;
+    const previous = selector.value;
+    while (selector.options.length > 1) selector.remove(1);
+    for (const project of projects) {
+      const option = new Option(
+        project.name + (project.frozenAt ? ' · 동결' : ''),
+        String(project.id)
+      );
+      if (project.frozenAt) option.dataset.frozen = '1';
+      selector.add(option);
+    }
+    selector.value = previous;
   }
+  showProjects(network.projects);
   const requested = Number(localStorage.getItem('home-project'));
   const current = network.projects.find((p) => p.id === requested);
   selector.value = current ? String(current.id) : '';
@@ -248,6 +258,7 @@ async function initHomeProject() {
   }
   state.refreshMembers = async () => {
     const data = await api('GET', '/api/work/projects');
+    showProjects(data.projects);
     const next = data.projects.find((p) => p.id === current?.id);
     if (current && (!next || next.frozenAt)) {
       location.reload();

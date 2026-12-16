@@ -444,8 +444,88 @@ if (process.argv[2] === 'member') {
       'Empty recipient passed: VnV and All, categories, Gantt, reports, comments, explicit links, revocation'
     );
   }
+  async function ownComputers() {
+    const a = await member('개인1', 0, true);
+    const { p } = a;
+    const mode = p.locator('#personal-mode');
+    const warning = p.locator('#personal-warning');
+    await p.fill('#issue [name=name]', '김석현');
+    assert.equal(await mode.isChecked(), false);
+    for (const cancel of ['button', 'escape']) {
+      await mode.click();
+      await warning.waitFor();
+      assert.match(await warning.innerText(), /한 사람이 여러 컴퓨터/);
+      if (cancel === 'button') await warning.locator('[value=cancel]').click();
+      else await p.keyboard.press('Escape');
+      await p.waitForFunction(() => !document.querySelector('#personal-mode').checked);
+    }
+    await mode.click();
+    await warning.locator('[value=ok]').click();
+    await p.waitForFunction(() =>
+      document.querySelector('#issue button').innerText.includes('내 컴퓨터')
+    );
+    assert.equal(await mode.isChecked(), true);
+    assert.equal(await p.locator('#grant-code input').count(), 0);
+    await a.post('categories', { name: '동기화 검증' });
+    await a.post('schedules', {
+      category_id: 1,
+      title: '작업',
+      planned_start: '2026-12-16',
+      planned_end: '2026-12-17',
+    });
+    await a.post('work/projects/save', { title: 'VnV', alias: '나', ids: [1] });
+    const opened = once(a.child, 'message');
+    await p.click('#issue button');
+    const b = await member('개인2', (await opened)[0], true);
+    const code = await p.inputValue('#grant-code input');
+    assert.match(code, /^ALM1:/);
+    const listening = once(b.child, 'message');
+    await b.p.fill('#join [name=code]', code);
+    assert.equal(await b.p.isVisible('#join [name=name]'), false);
+    await b.p.click('#join button');
+    a.child.send((await listening)[0]);
+    await p.waitForSelector('[data-personal][data-approve]');
+    assert.equal(await p.locator('#grant-code input').count(), 0);
+    await p.click('[data-personal][data-approve]');
+    await p.waitForSelector('[data-personal][data-approve]', { state: 'detached' });
+    await b.post('work/projects/poll', {});
+    await b.p.waitForFunction(() =>
+      document.querySelector('#device-list').innerText.includes('내 컴퓨터 · 김석현')
+    );
+    assert.equal(await b.p.locator('#issue').isVisible(), false);
+    const daily = { report_date: '2026-12-17', schedule_ids: [1], category_ids: [1], daily: true };
+    await a.post('reports', { ...daily, body: '작업 A' });
+    await b.post('work/projects/poll', {});
+    await b.post('reports', { ...daily, body: '작업 B' });
+    await a.post('work/projects/poll', {});
+    const read = async (client) =>
+      (await client.p.request.get(client.base + '/api/reports?schedule_id=1')).json();
+    const [merged] = await read(a);
+    assert.equal((await read(b)).length, 1);
+    assert.match(merged.body, /A컴퓨터\]\n작업 A[\s\S]+B컴퓨터\]\n작업 B/);
+    const update = async (client, data) => {
+      const response = await client.p.request.put(client.base + '/api/reports/1', { data });
+      assert.ok(response.ok(), await response.text());
+    };
+    await update(a, { base_body: merged.body, body: merged.body + '\n후속 A' });
+    await b.post('work/projects/poll', {});
+    await update(b, { base_body: merged.body, body: merged.body + '\n후속 B' });
+    const final = (await read(b))[0].body;
+    for (const text of ['작업 A', '작업 B', '후속 A', '후속 B'])
+      assert.equal(final.split(text).length, 2);
+    await a.post('work/projects/poll', {});
+    assert.equal((await read(a))[0].body, final);
+    for (const x of [a, b]) {
+      await x.p.context().close();
+      x.child.kill();
+    }
+    console.log(
+      'Personal pairing passed: explicit confirmation, cancel, Escape, separate one-time code, approval and shared name'
+    );
+  }
   (async () => {
     browser = await chromium.launch();
+    await ownComputers();
     await categoryChanges();
     await emptyReceiver();
     const a = await member('설계');

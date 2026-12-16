@@ -6,11 +6,54 @@ export function stopDevices() {
 }
 const displayName =
   '<label>상대에게 보일 내 이름<input name="name" required maxlength="50" placeholder="예) 김민수 · 맥 미니"></label>';
+function personalList(group) {
+  if (!group?.devices?.length) return '';
+  return box(
+    '내 컴퓨터' + (group.name ? ' · ' + esc(group.name) + ' (' + esc(group.computer) + ')' : ''),
+    '<p class="note">내 컴퓨터끼리 일정, 리포트와 첨부파일을 동기화합니다. 팀원 연결과 기기 추가는 처음 코드를 발급한 PC에서 관리하세요.</p>' +
+      group.devices
+        .map((d) => {
+          const incoming = d.state === 'incoming',
+            approved = d.state === 'approved';
+          const status = d.conflicts?.length
+            ? '선택 필요'
+            : d.error ||
+              (incoming
+                ? '받은 요청'
+                : !approved
+                  ? '발급 PC 승인 대기'
+                  : d.online
+                    ? '연결됨'
+                    : '동기화 대기');
+          return `<div class="net-edge"><div class="pair"><strong>${esc(d.computer || d.label)} · ${esc(d.ip)}</strong>
+      <span class="${d.online && !d.error && !d.conflicts ? 'ok' : 'gold'}">${esc(status)}</span>
+      <span>확인 번호 <b>${esc(d.number)}</b></span>
+      ${incoming ? `<button class="main" data-personal data-approve="${d.id}">내 컴퓨터 승인</button>` : ''}
+      ${!d.sibling ? `<button data-personal data-forget="${d.id}">${approved ? '연결 해제' : incoming ? '거절' : '요청 취소'}</button>` : ''}
+      ${d.last ? `<small>최근 수신 ${esc(new Date(d.last).toLocaleString('ko-KR'))}</small>` : ''}</div>
+      ${
+        d.conflicts?.length
+          ? `<form class="personal-conflicts">
+        <p>서로 다른 자료를 확인하고 항목마다 선택하세요. 선택을 마칠 때까지 이번 동기화를 보류합니다.</p>
+        ${d.conflicts
+          .map(
+            (c) => `<fieldset><legend>${esc(c.title)}</legend>
+          <p>이 PC · ${esc(c.local)}</p><p>상대 PC · ${esc(c.remote)}</p>
+          <div class="pair">${c.options.map((o) => `<label class="personal-toggle"><input required type="radio" name="${esc(c.token)}" value="${o.value}">${esc(o.label)}</label>`).join('')}</div></fieldset>`
+          )
+          .join('')}
+        <button type="button" data-resolve="${d.id}">선택한 내용으로 동기화</button></form>`
+          : ''
+      }</div>`;
+        })
+        .join('')
+  );
+}
 function list(network) {
   const requests = network.devices.filter((d) => d.state !== 'approved');
   const approved = network.devices.filter((d) => d.state === 'approved');
   const warning =
-    !network.listening && network.devices.length
+    !network.listening && (network.devices.length || network.personal?.devices.length)
       ? '<p class="warn">연결 포트 3177을 확인하세요. 수신이 중단됐습니다.</p>'
       : '';
   const row = (d) => {
@@ -43,6 +86,7 @@ function list(network) {
   };
   return (
     warning +
+    personalList(network.personal) +
     (requests.length
       ? box(
           '연결 요청',
@@ -62,17 +106,26 @@ export function devices() {
   const { addresses } = state.network;
   view.innerHTML =
     `<p>두 기기 중 한쪽에서만 코드를 발급하세요. 상대가 요청하고 내가 승인하면 서로 연결됩니다. 프로젝트에 초대하면 해당 프로젝트의 기존 일정과 새 일정이 공유됩니다.</p>
- <div id="device-list"></div><div class="split">` +
+ <div id="device-list"></div><div class="split" id="device-actions">` +
     box(
       '일회용 코드 발급',
       `<form class="tools" id="issue">${displayName}<label>내 사설망 주소<select name="ip">${opts(addresses.map((ip) => [ip, ip]))}</select></label>
- <button class="main" ${addresses.length ? '' : 'disabled'}>코드 발급</button></form>
+ <div class="pair personal-issue">
+ <label class="personal-toggle"><input type="checkbox" name="personal" id="personal-mode">1인 다수 컴퓨터 사용</label>
+ <button class="main" ${addresses.length ? '' : 'disabled'}>코드 발급</button></div></form>
+ <dialog id="personal-warning" aria-labelledby="personal-title" aria-describedby="personal-detail">
+  <h2 id="personal-title">1인 다수 컴퓨터 사용</h2>
+  <p id="personal-detail">한 사람이 여러 컴퓨터를 사용하는 경우에만 체크하세요. 다른 사람의 컴퓨터를 연결하면 두 사람의 업무 자료가 섞이고, 비공개 자료까지 상대방에게 보일 수 있습니다.</p>
+  <p>본인 소유의 컴퓨터 한 대마다 새 코드를 발급하세요. 컴퓨터가 3대라면 코드가 2개 필요합니다.</p>
+  <form method="dialog" class="pair"><button value="cancel" autofocus>취소</button><button class="main" value="ok">확인</button></form>
+ </dialog>
  <small>${addresses.length ? '코드는 10분 동안 한 번만 쓸 수 있습니다. 재발급하면 이전 코드는 만료됩니다.' : '사설망에 연결한 뒤 새로고침하세요.'}</small>
  <div id="grant-code"></div><div id="expiry"></div>`
     ) +
     box(
       '받은 코드로 연결',
-      `<form id="join" class="tools">${displayName}<label>받은 연결 코드<input name="code" type="password" autocomplete="off" required placeholder="AL2:…"></label><button class="main">연결 요청</button></form>
+      `<form id="join" class="tools">${displayName}<label>받은 연결 코드<input name="code" type="password" autocomplete="off" required placeholder="AL2:… 또는 ALM1:…"></label><button class="main">연결 요청</button></form>
+ <p id="personal-join" hidden>내 컴퓨터 전용 코드입니다. 발급한 컴퓨터의 이름으로 맞추고 두 PC의 업무 자료를 병합합니다.</p>
  <small>같은 사설망에서 두 앱을 켜고 양쪽 TCP 3177 통신을 허용하세요. 구버전 AL1 코드는 사용할 수 없습니다.</small>`
     ) +
     '</div>';
@@ -82,9 +135,28 @@ export function devices() {
     seq = 0;
   function draw(network) {
     if (panel !== $('#device-list')) return;
+    state.network.personal = network.personal;
+    if (network.personal?.name) {
+      for (const name of panel.parentNode.querySelectorAll(
+        '#issue [name=name],#join [name=name]'
+      )) {
+        name.value = network.personal.name;
+        name.readOnly = true;
+      }
+    }
+    $('#device-actions').hidden = !!network.personal?.secondary;
     const html = list(network);
     if (last !== html) {
+      const chosen = Array.from(panel.querySelectorAll('input:checked'), (input) => [
+        input.name,
+        input.value,
+      ]);
       panel.innerHTML = html;
+      for (const input of panel.querySelectorAll('.personal-conflicts input')) {
+        input.checked = chosen.some(
+          ([name, value]) => name === input.name && value === input.value
+        );
+      }
       last = html;
     }
     if (issued !== network.expires) $('#grant-code').replaceChildren();
@@ -101,14 +173,55 @@ export function devices() {
   timer = setInterval(() => {
     if (!document.hidden) update().catch(() => msg('연결 상태를 확인할 수 없습니다.'));
   }, 2000);
+  const mode = $('#personal-mode'),
+    warning = $('#personal-warning');
+  const issueName = $('#issue [name=name]');
+  const joinName = $('#join [name=name]'),
+    joinCode = $('#join [name=code]');
+  let acknowledged = false;
+  mode.checked = false;
+  function applyMode() {
+    mode.checked = acknowledged;
+    $('#issue button').textContent = acknowledged ? '내 컴퓨터용 코드 발급' : '코드 발급';
+    if (acknowledged && state.network.personal?.name) issueName.value = state.network.personal.name;
+    issueName.readOnly = !!state.network.personal?.name;
+  }
+  mode.onchange = () => {
+    acknowledged = false;
+    if (!mode.checked) return applyMode();
+    warning.returnValue = 'cancel';
+    warning.showModal();
+  };
+  warning.onclose = () => {
+    acknowledged = warning.returnValue === 'ok';
+    applyMode();
+  };
+  function receivingPersonal() {
+    const personal = joinCode.value.trim().startsWith('ALM1:');
+    joinName.disabled = personal;
+    joinName.required = !personal;
+    joinName.closest('label').hidden = personal;
+    $('#personal-join').hidden = !personal;
+    return personal;
+  }
+  joinCode.addEventListener('input', receivingPersonal);
+  receivingPersonal();
   listen('#issue', 'submit', async (e) => {
     e.preventDefault();
-    const { code, expires } = await post('invite', Object.fromEntries(new FormData(e.target)));
+    if (warning.open || mode.checked !== acknowledged) return;
+    const personal = mode.checked;
+    const { code, expires } = await post('invite', {
+      ...Object.fromEntries(new FormData(e.target)),
+      personal,
+    });
     if (panel !== $('#device-list')) return;
     ++seq;
     issued = expires;
     $('#grant-code').innerHTML =
-      '<p>지금 복사해서 상대에게 직접 전달하세요.</p><div class="tools"><input readonly aria-label="발급된 코드"><button>복사</button></div>';
+      (personal
+        ? '<strong class="warn">내 컴퓨터 전용 · ALM1</strong><p>내 다른 컴퓨터 한 대에서만 사용하세요.</p>'
+        : '<strong>팀원 연결용 · AL2</strong><p>지금 복사해서 상대에게 직접 전달하세요.</p>') +
+      '<div class="tools"><input readonly aria-label="발급된 코드"><button>복사</button></div>';
     const field = $('#grant-code input');
     const feedback = $('#grant-code p');
     feedback.setAttribute('role', 'status');
@@ -131,22 +244,50 @@ export function devices() {
   });
   listen('#join', 'submit', async (e) => {
     e.preventDefault();
+    const personal = receivingPersonal();
+    if (
+      personal &&
+      !confirm(
+        '본인이 발급한 내 컴퓨터용 코드인가요? 승인 후 이름을 발급한 PC와 동일하게 맞추고 비공개 리포트와 첨부파일을 포함해 양쪽 자료를 합칩니다. 같은 프로젝트의 자료는 기존 공유 대상에게도 보일 수 있습니다.'
+      )
+    )
+      return;
     await post('join', Object.fromEntries(new FormData(e.target)));
     e.target.reset();
+    receivingPersonal();
     await update();
-    msg('상대방에게 확인 번호를 알려주세요.');
+    msg(
+      personal
+        ? '발급한 컴퓨터에서 확인 번호를 대조하고 승인하세요.'
+        : '상대방에게 확인 번호를 알려주세요.'
+    );
   });
   listen('#device-list', 'click', async (e) => {
     const btn = e.target.closest('button');
     if (!btn) return;
-    const { approve, forget } = btn.dataset;
-    if (approve) {
-      if (!confirm('상대와 확인 번호가 일치하나요? 승인하면 두 기기가 연결됩니다.')) return;
-      await post('approve', { id: approve });
+    const { approve, forget, resolve } = btn.dataset;
+    const personal = btn.hasAttribute('data-personal');
+    if (resolve) {
+      if (!btn.form.reportValidity()) return;
+      const answers = Object.fromEntries(new FormData(btn.form));
+      if (!confirm('선택한 내용을 다른 내 컴퓨터에도 적용할까요?')) return;
+      await post('personal-resolve', { id: resolve, answers });
+    } else if (approve) {
+      if (
+        !confirm(
+          personal
+            ? '두 컴퓨터의 확인 번호가 같고, 모두 본인만 사용하는 컴퓨터인가요? 승인하면 이름을 통일하고 비공개 자료까지 양쪽에 동기화합니다.'
+            : '상대와 확인 번호가 일치하나요? 승인하면 두 기기가 연결됩니다.'
+        )
+      )
+        return;
+      await post('approve', { id: approve, personal });
     } else if (forget) {
       if (
         !confirm(
-          '이 기기와 연결된 모든 프로젝트의 공유를 중지할까요? 한 프로젝트에서만 제외하려면 프로젝트 → 구성원 관리에서 변경하세요. 기존 명단과 수신 기록은 남습니다.'
+          personal
+            ? '내 컴퓨터 연결을 종료할까요? 이미 동기화한 자료는 각 PC에 남습니다.'
+            : '이 기기와 연결된 모든 프로젝트의 공유를 중지할까요? 한 프로젝트에서만 제외하려면 프로젝트 → 구성원 관리에서 변경하세요. 기존 명단과 수신 기록은 남습니다.'
         )
       )
         return;

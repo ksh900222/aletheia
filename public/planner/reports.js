@@ -591,12 +591,16 @@ els.reportForm.addEventListener('submit', async (e) => {
       if (!state.editingReportId) {
         // A clicked bar identifies the new report's schedule. On edit it
         // only selects the report, which may have other links outside this view.
-        if (state.reportLinkedSchedule)
+        if (state.reportLinkedSchedule) {
           payload.schedule_ids = [state.reportLinkedSchedule.schedule.id];
+          payload.daily = true;
+        }
         const created = await api('POST', '/api/reports', payload);
         state.editingReportId = created.id;
       } else if (isReportModalDirty(true)) {
         const before = state.reportModalSnapshot;
+        if (snapshot.body === before.body) delete payload.body;
+        else payload.base_body = before.body;
         if (snapshot.categoryIds === before.categoryIds) delete payload.category_ids;
         if (snapshot.excludeFromTeam === before.excludeFromTeam) delete payload.exclude_from_team;
         await api('PUT', `/api/reports/${state.editingReportId}`, payload);

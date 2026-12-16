@@ -493,6 +493,8 @@ router.post('/self-rename', localOnly, (req, res) => {
   if (!newName) return res.status(400).json({ error: 'empty_name' });
   if (newName.length > 100) return res.status(400).json({ error: 'name_too_long' });
   const oldName = String(settings.get().self.name || '').trim();
+  if (require('../projects/personal').profile()?.name && newName !== oldName)
+    return res.status(409).json({ error: '내 컴퓨터 연결 중에는 발급한 이름을 사용합니다.' });
   if (newName === oldName) return res.json({ ok: true, name: newName, unchanged: true });
   // Block collision with a non-self peer entry (would clobber that row since
   // peerStore keys by name).

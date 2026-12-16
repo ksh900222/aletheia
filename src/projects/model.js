@@ -38,7 +38,7 @@ function editable(id) {
 function save({ id, title, alias, ids, rev, privateIds }) {
   return db.transaction(() => {
     const label = name(title),
-      owner = name(alias);
+      owner = require('./personal').profile()?.name || name(alias);
     check(privateIds === undefined, '일정별 공개 설정이 없어졌습니다. 새로고침하세요.');
     if (id) {
       check(editable(id).rev === rev, '다른 화면에서 프로젝트가 바뀌었습니다. 새로고침하세요.');
