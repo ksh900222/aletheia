@@ -252,8 +252,8 @@ const plannerAuth = (async () => {
         if(document.hidden)return;
         try{
           const info=await api('GET','/api/work/projects/summary');
-          deviceLink.textContent=info.pending?'연결 관리 · 요청 '+info.pending:'연결 관리 ↗';
-          projectLink.textContent=info.review?'프로젝트 · 검토 '+info.review:'프로젝트 ↗';
+          deviceLink.textContent=info.pending?'연결 관리 · 요청 '+info.pending:'연결 관리';
+          projectLink.textContent=info.review?'프로젝트 · 검토 '+info.review:'프로젝트';
         }catch{projectLink.textContent='프로젝트 · 확인 필요';}
       };
       syncBadge();

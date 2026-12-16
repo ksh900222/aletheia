@@ -1,6 +1,6 @@
 # Aletheia 업무 분석과 운영 안내
 
-서버 PC에서 왼쪽 **프로젝트 분석**을 누르면 `/work.html`이 열립니다.
+홈 상단에 **연결 관리**, **프로젝트**, **프로젝트 분석**이 있습니다. 서버 PC에서 **프로젝트 분석**을 누르면 `/work.html`이 열립니다.
 메뉴별 주소는 `#devices`, `#projects`, `#dashboard`, `#planning`, `#knowledge`, `#assistant`, `#connectors`, `#admin`입니다.
 운영 DB를 처음 열기 전에는 [업데이트 절차](README.md#기존-설치를-업데이트할-때)에 따라 외부 사본을 남기세요.
 

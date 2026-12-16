@@ -17,6 +17,11 @@
 
   <header class="topbar">
     <h1>Aletheia</h1>
+    <nav class="project-nav" aria-label="프로젝트 관리">
+      <a id="devices-link" class="btn hidden" href="/work.html#devices">연결 관리</a>
+      <a id="projects-link" class="btn hidden" href="/work.html#projects">프로젝트</a>
+      <a id="work-link" class="btn hidden" href="/work.html">프로젝트 분석</a>
+    </nav>
     <span class="topbar-spacer"></span>
     <button id="team-toggle-btn" class="team-toggle-btn" title="팀원들의 일정·리포트를 함께 보기 (ON/OFF)">팀 전체계획 OFF</button>
     <button id="team-manage-btn" class="team-status-btn" title="팀원 목록 관리 (추가/편집/삭제 + CSV 일괄 입력)">팀원 관리</button>
@@ -41,9 +46,6 @@
         <button class="btn" id="find-btn">검색 ⌘K</button><button class="btn" id="theme-btn">테마</button>
         <input type="range" aria-label="사이드바 너비" id="side-width" min="210" max="440" step="10" />
       </div>
-      <a id="devices-link" class="all-view-btn hidden" href="/work.html#devices" style="text-decoration:none">연결 관리 ↗</a>
-      <a id="projects-link" class="all-view-btn hidden" href="/work.html#projects" style="text-decoration:none">프로젝트 ↗</a>
-      <a id="work-link" class="all-view-btn hidden" href="/work.html" style="text-decoration:none">프로젝트 분석 ↗</a>
       <div id="home-scope" class="hidden">
         <select id="home-project" aria-label="홈 표시 범위" title="홈 표시 범위"><option value="">전체 보기</option></select>
         <details id="home-tools" class="hidden">

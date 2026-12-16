@@ -30,7 +30,16 @@ const server = app.listen(0, '127.0.0.1');
       p.on('pageerror', (e) => errors.push(e.message));
       await p.route('**/*', (r) => (r.request().url().startsWith(base) ? r.continue() : r.abort()));
     }
-    const { id } = require('../../src/projects/model').save({ title: 'abc', alias: '담당자', ids: [] });
+    const model = require('../../src/projects/model');
+    const { id } = model.save({ title: 'abc', alias: '담당자' });
+    const extra = model.save({ title: 'VnV', alias: '담당자' });
+    const frozen = model.save({ title: '동결된 프로젝트', alias: '담당자' });
+    db.prepare('INSERT INTO project_freezes VALUES(?,?,?,?)').run(
+      frozen.id,
+      '2026-01-01',
+      '{}',
+      JSON.stringify({ captured: '2026-01-01', members: [], rows: [], privateRows: [] })
+    );
     db.exec(`INSERT INTO reports(report_date,body) VALUES('2026-12-16','리포트 내용');
    INSERT INTO local_reports VALUES(1,${id});
    INSERT INTO attachments(report_id,kind,path,display_name) VALUES(1,'upload','example','자료.txt');`);
@@ -40,9 +49,37 @@ const server = app.listen(0, '127.0.0.1');
     await owner.click('[data-key=admin]');
     await owner.fill('input[name="name"]', 'reader');
     await owner.fill('input[name="password"]', 'test-pass-for-viewer');
-    await owner.check('input[name="projects"]');
+    const picker = owner.locator('.account-projects');
+    const toggle = picker.locator('summary');
+    const first = picker.locator('input[value="' + id + '"]');
+    const second = picker.locator('input[value="' + extra.id + '"]');
+    assert.equal(await toggle.innerText(), '공개할 프로젝트');
+    assert.equal(await first.isVisible(), false);
+    await toggle.click();
+    assert.equal(await picker.locator('input').count(), 2);
+    await first.check();
+    await second.check();
+    assert.equal(await toggle.innerText(), 'abc 외 1개');
+    await owner.keyboard.press('Escape');
+    assert.equal(await first.isVisible(), false);
     await owner.click('form button.main');
-    await owner.waitForSelector('button[data-op=revoke]');
+    await owner.getByText('abc, VnV', { exact: true }).waitFor();
+    await owner.setViewportSize({ width: 380, height: 760 });
+    await owner.fill('input[name="name"]', 'reader');
+    await owner.fill('input[name="password"]', 'test-pass-for-viewer');
+    await toggle.click();
+    await first.check();
+    await second.check();
+    await second.uncheck();
+    assert.equal(await toggle.innerText(), 'abc');
+    const bounds = await picker.locator('[role=group]').boundingBox();
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 380);
+    await owner.click('input[name="name"]');
+    assert.equal(await first.isVisible(), false);
+    const saved = owner.waitForResponse((r) => r.url().endsWith('/api/work/admin/account'));
+    await owner.click('form button.main');
+    assert.ok((await saved).ok());
+    await owner.getByRole('cell', { name: 'abc', exact: true }).waitFor();
     // Simulate the remote browser on loopback with the same isolated server.
     require('../../src/team/peerWatcher').getLocalIPs = () => new Set();
     await viewer.goto(base);

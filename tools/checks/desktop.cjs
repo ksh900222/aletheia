@@ -113,7 +113,18 @@ const wait = require('node:timers/promises').setTimeout;
     page.setDefaultTimeout(6000);
     await page.route('**/*', (r) => (r.request().url().startsWith(url) ? r.continue() : r.abort()));
     await page.goto(url);
-    await page.waitForSelector('#work-link:visible');
+    await page.waitForSelector('.topbar #work-link:visible');
+    const navigation = page.locator('.topbar .project-nav a:visible');
+    assert.deepEqual(await navigation.allTextContents(), ['연결 관리', '프로젝트', '프로젝트 분석']);
+    for (const width of [380, 1280]) {
+      await page.setViewportSize({ width, height: 760 });
+      assert.ok(await page.evaluate(() => {
+        const header = document.querySelector('.topbar');
+        const main = document.querySelector('.layout').getBoundingClientRect();
+        return header.scrollWidth <= innerWidth && main.top >= header.getBoundingClientRect().bottom &&
+          main.bottom <= innerHeight + 1;
+      }));
+    }
     page.once('dialog', (d) => d.accept());
     await page.getByRole('button', { name: '앱 종료' }).click();
     await page.getByText('Aletheia를 종료했습니다.', { exact: false }).waitFor();

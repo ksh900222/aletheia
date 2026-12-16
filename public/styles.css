@@ -88,10 +88,16 @@ html, body {
 }
 *::-webkit-scrollbar-thumb:hover { background: #4a4d59; background-clip: content-box; }
 
+body:has(> .topbar) {
+  display: flex;
+  flex-direction: column;
+}
 .topbar {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 8px;
   padding: 12px 28px;
   background: #0a0b0e;
   border-bottom: 1px solid var(--border);
@@ -104,12 +110,36 @@ html, body {
   color: var(--primary);
   text-transform: uppercase;
 }
+[data-theme=light] .topbar { background: var(--panel); }
+.topbar > small { color: var(--muted); font-size: 12px; }
 .topbar-spacer { flex: 1; }
+.project-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: 16px;
+}
+.project-nav:not(:has(a:not(.hidden))) { display: none; }
+.project-nav a { text-decoration: none; white-space: nowrap; }
+@media (max-width: 850px) {
+  .topbar { padding: 10px 16px; }
+  .project-nav { order: 1; width: 100%; margin-left: 0; }
+  .project-nav .btn { padding-inline: 10px; }
+}
+@media (max-width: 560px) {
+  .topbar { gap: 6px; padding: 8px 12px; }
+  .topbar .team-status-btn, .topbar .btn { padding-inline: 8px; }
+  .topbar :is(.team-toggle-btn, .team-status-btn, .frozen-banner) { order: 2; }
+  .topbar .team-status-btn { flex: 1 0 auto; }
+  .project-nav .btn { flex: 1 0 auto; text-align: center; }
+}
 
 .layout {
   display: grid;
   grid-template-columns: 280px 1fr;
-  height: calc(100% - 49px);
+  flex: 1;
+  min-height: 0;
 }
 
 .sidebar {
@@ -2904,7 +2934,8 @@ body.project-scope #delete-category-btn, body.project-scope #edit-category-btn {
 #record-retry { margin-left:auto; }
 .record-blocked { color:var(--danger, #c44336); }
 .personal-planner #archive-modal .archive-section:not(:last-of-type),
-.frozen-view .sidebar > :not(#home-scope,#projects-link,#devices-link),
+.frozen-view .sidebar > :not(#home-scope),
+.frozen-view #work-link,
 .frozen-view .content > :not(#frozen-record),
 .frozen-view #task-request-launcher { display:none!important; }
 .frozen-view .content { padding:0; }

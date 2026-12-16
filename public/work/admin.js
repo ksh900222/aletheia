@@ -1,6 +1,45 @@
 import { api, box, esc, view, table, msg, state } from './base.js';
+// The admin form is replaced after each save. Keep a single outside-click handler.
+document.addEventListener('click', (event) => {
+  const picker = view.querySelector('.account-projects[open]');
+  if (picker && !picker.contains(event.target)) picker.open = false;
+});
+
+function setupProjectPicker(picker) {
+  if (!picker) return;
+  const summary = picker.querySelector('summary');
+  const caption = summary.querySelector('span');
+  picker.ontoggle = () => {
+    if (!picker.open) return;
+    const bounds = summary.getBoundingClientRect();
+    const below = innerHeight - bounds.bottom;
+    picker.classList.toggle('above', below < 270 && bounds.top > below);
+  };
+  picker.onkeydown = (event) => {
+    if (event.key !== 'Escape' || !picker.open) return;
+    picker.open = false;
+    summary.focus();
+  };
+  picker.onchange = () => {
+    const names = Array.from(
+      picker.querySelectorAll('input:checked'),
+      (el) => el.labels[0].textContent
+    );
+    caption.textContent =
+      names.length > 1
+        ? names[0] + ' 외 ' + (names.length - 1) + '개'
+        : names[0] || '공개할 프로젝트';
+    summary.title = names.join(', ') || '공개할 프로젝트';
+    summary.setAttribute(
+      'aria-label',
+      names.length ? '공개할 프로젝트, ' + summary.title : summary.title
+    );
+  };
+}
+
 export async function admin() {
   const { accounts, backups, trash, peers, autoUpdate } = await api('work/admin');
+  const projects = state.network.projects.filter((p) => !p.frozenAt);
   const roles = { read: '열람', comment: '댓글', edit: '댓글 (기존 편집 계정)' };
   const action = (code, id, label) =>
     `<button type="button" data-op="${code}" data-id="${esc(id)}">${label}</button>`;
@@ -52,26 +91,34 @@ export async function admin() {
  <form class="tools"><input name="name" placeholder="계정명" autocomplete="off" required>
  <input type="password" name="password" autocomplete="new-password" minlength="12" placeholder="비밀번호 12자 이상" required>
  <select name="role"><option value="comment">열람·다운로드·댓글</option><option value="read">열람·다운로드</option></select>
- <fieldset><legend>공개할 프로젝트</legend>${
-   state.network.projects
-     .filter((p) => !p.frozenAt)
-     .map((p) => `<label><input type="checkbox" name="projects" value="${p.id}">${esc(p.name)}</label>`)
-     .join('') || '먼저 프로젝트를 만드세요.'
- }</fieldset>
+ ${
+   projects.length
+     ? `<details class="account-projects">
+   <summary><span>공개할 프로젝트</span></summary>
+   <div role="group" aria-label="공개할 프로젝트">${projects
+     .map(
+       (p) =>
+         `<label><input type="checkbox" name="projects" value="${p.id}"><span>${esc(p.name)}</span></label>`
+     )
+     .join('')}</div>
+ </details>`
+     : '<button type="button" disabled>먼저 프로젝트를 만드세요</button>'
+ }
  <button class="main">계정 저장</button></form>
- ${table(
+ <div class="account-table">${table(
    ['계정', '권한', '공개 프로젝트', ''],
    accounts.map(
      (r) =>
        `<tr><td>${esc(r.name)}</td><td>${roles[r.role]}</td><td>${esc(
-         state.network.projects
-           .filter((p) => !p.frozenAt && r.projects.includes(p.id))
+         projects
+           .filter((p) => r.projects.includes(p.id))
            .map((p) => p.name)
            .join(', ') || '없음'
        )}</td><td>${action('revoke', r.name, '계정 삭제')}</td></tr>`
    )
- )}`
+ )}</div>`
     );
+  setupProjectPicker(view.querySelector('.account-projects'));
   async function send(op, body) {
     try {
       await api('work/admin/' + op, body);
