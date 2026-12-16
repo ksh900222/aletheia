@@ -270,6 +270,22 @@ function toFileHref(p) {
   return p;
 }
 
+function renderReportComputers(report) {
+  const panel = $('#report-computers');
+  const list = panel.querySelector('ol');
+  const sources = state.isOwner ? report?.personalSources : null;
+  list.replaceChildren();
+  panel.classList.toggle('hidden', !sources?.length);
+  for (const { time, machine } of sources || []) {
+    const item = document.createElement('li');
+    const computer = machine
+      ? [machine.hostname, machine.os, machine.ip, 'ID ' + machine.id].filter(Boolean).join(' · ')
+      : '연결 해제된 기기';
+    item.textContent = time + ' · ' + computer;
+    list.appendChild(item);
+  }
+}
+
 let reportLookup = 0;
 function openReportModal(report, context) {
   reportLookup++;
@@ -294,6 +310,7 @@ function openReportModal(report, context) {
   const category = context?.schedule.category_id ?? state.selectedCategoryId;
   els.reportForm.report_date.value = date;
   els.reportForm.body.value = report?.body || '';
+  renderReportComputers(report);
   renderReportCategoryChecks(report
     ? report.categories.map(c => c.id).concat(report.outsideCategories || [])
     : category ? [category] : []);

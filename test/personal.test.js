@@ -19,6 +19,11 @@ if (!isMainThread) {
     devices = require('../src/projects/devices'),
     personal = require('../src/projects/personal'),
     model = require('../src/projects/model');
+  const os = require('node:os');
+  const pc = path.basename(home);
+  os.hostname = () => (pc === 'a' ? 'VNV-WIN' : 'LAB-' + pc);
+  os.platform = () => (pc === 'a' ? 'win32' : 'linux');
+  os.version = () => 'Ubuntu';
   const keys = devices.keys(),
     request = net.request;
   let ports;
@@ -37,6 +42,35 @@ if (!isMainThread) {
     approve: ({ id, own = true }) => devices.approve(id, 'incoming', own),
     forget: (id) => devices.forget(id),
     info: () => devices.info(),
+    rename: (hostname) => {
+      os.hostname = () => hostname;
+    },
+    clearMachines: () => db.exec('DELETE FROM personal_machines') && true,
+    machineCount: () => db.prepare('SELECT count(1) FROM personal_machines').pluck().get(),
+    exported: () => require('../src/team/exporter').collectSnapshot(),
+    legacy: () => {
+      const notes = require('../src/projects/personalReports');
+      const parts = [
+        { at: Date.parse('2026-12-16T14:00:00Z'), slot: 0, text: '작업 1' },
+        { at: Date.parse('2026-12-16T19:00:00Z'), slot: 1, text: '작업 2' },
+      ];
+      const body = '[2026-12-16 23:00 · A컴퓨터]\n작업 1\n\n[2026-12-17 04:00 · B컴퓨터]\n작업 2';
+      const id = db
+        .prepare("INSERT INTO reports(report_date,body) VALUES('2026-12-17',?)")
+        .run(body).lastInsertRowid;
+      notes.store(id, body, parts);
+      const row = { id, body };
+      const view = notes.ownerView()(row);
+      notes.record(id, view.body + '\n후속', row, view.body);
+      const recorded = JSON.parse(
+        db.prepare('SELECT parts FROM personal_notes WHERE report=?').pluck().get(id)
+      );
+      return {
+        view,
+        texts: recorded.map((x) => x.text),
+        stored: db.prepare('SELECT body FROM reports WHERE id=?').pluck().get(id),
+      };
+    },
     poll: async () => {
       await devices.personalPoll();
       return personal.info(() => null);
@@ -218,8 +252,9 @@ if (!isMainThread) {
     await poll(b);
     await poll(c);
     const merged = (await b('read'))[0].body;
-    assert.match(merged, /B컴퓨터\]\nfirst/);
-    assert.match(merged, /C컴퓨터\]\nsecond/);
+    assert.match(merged, /\]\nfirst/);
+    assert.match(merged, /\]\nsecond/);
+    assert.doesNotMatch(merged, /컴퓨터|LAB-|VNV-WIN|127\.0\.0\.1/);
     assert.equal(merged, (await c('read'))[0].body);
     await b('remove', 'other');
     await poll(c);
@@ -242,8 +277,7 @@ if (!isMainThread) {
     const resumed = await poll(c);
     assert.ok(resumed.devices.every((d) => !d.conflicts));
     assert.deepEqual(await c('dates'), await a('dates'));
-    const body =
-      '[2026-12-16 23:00 · A컴퓨터]\n3번 작업을 했다\n\n[2026-12-17 04:00 · B컴퓨터]\n1번 작업을 했다';
+    const body = '[2026-12-16 23:00]\n3번 작업을 했다\n\n[2026-12-17 04:00]\n1번 작업을 했다';
     for (const peer of [b, a, c, b, a, c]) {
       await poll(peer);
       assert.deepEqual(await peer('bodies', 'A2'), [body]);
@@ -256,6 +290,51 @@ if (!isMainThread) {
     await poll(c);
     assert.deepEqual(await c('dates'), await a('dates'));
     assert.deepEqual(await b('dates'), await a('dates'));
+  });
+  test('personal machines refresh over approved links, survive restarts and stay out of team data', async (t) => {
+    const [a, b, c] = await setup(t);
+    const code = await a('code');
+    await b('join', code);
+    const pending = (await a('info')).personal;
+    assert.equal(pending.devices[0].computer.hostname, 'LAB-b');
+    assert.equal((await b('info')).personal.devices[0].computer.hostname, undefined);
+    await a('approve', { id: code.split(':')[2] });
+    await poll(b);
+    const owner = (await a('info')).personal.computer;
+    assert.deepEqual(owner, { hostname: 'VNV-WIN', os: 'Windows', ip, id: owner.id });
+    assert.match(owner.id, /^[A-F0-9]{10}$/);
+    assert.deepEqual((await b('info')).personal.devices[0].computer, owner);
+    const { view, texts, stored } = await b('legacy');
+    assert.match(stored, /A컴퓨터/);
+    assert.doesNotMatch(view.body, /컴퓨터/);
+    assert.deepEqual(texts, ['작업 1', '작업 2', '후속']);
+    assert.deepEqual(
+      view.personalSources.map((x) => x.machine.hostname),
+      ['VNV-WIN', 'LAB-b']
+    );
+    assert.doesNotMatch(
+      JSON.stringify(await b('exported')),
+      /LAB-b|VNV-WIN|127\.0\.0\.1|personalSources/
+    );
+    await b('clearMachines');
+    await poll(b);
+    assert.deepEqual((await b('info')).personal.devices[0].computer, owner);
+    await b.stop();
+    await b.restart();
+    assert.deepEqual((await b('info')).personal.devices[0].computer, owner);
+    await a('rename', '새-PC');
+    await poll(b);
+    assert.deepEqual((await b('info')).personal.devices[0].computer, {
+      ...owner,
+      hostname: '새-PC',
+    });
+    await approve(a, c);
+    const group = await poll(c);
+    assert.equal(group.devices[1].computer.os, 'Ubuntu');
+    assert.equal(group.devices[1].computer.hostname, 'LAB-b');
+    assert.equal(new Set([group.computer.id, ...group.devices.map((d) => d.computer.id)]).size, 3);
+    await c('forget', group.devices[0].id);
+    assert.equal(await c('machineCount'), 0);
   });
   test('only one simultaneous request can succeed and rejection does not revive the code', async (t) => {
     const [a, b, c] = await setup(t);

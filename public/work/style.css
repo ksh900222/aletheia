@@ -482,6 +482,19 @@ summary {
 .account-projects label:hover, .account-projects label:focus-within { background: var(--panel-2); }
 .account-projects input { margin: 0; accent-color: var(--primary); flex: none; }
 
+.machine-details {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.machine-details small {
+  color: var(--muted);
+  font-family: monospace;
+}
 .personal-issue {
   width: 100%;
 }

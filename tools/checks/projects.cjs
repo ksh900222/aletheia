@@ -14,6 +14,13 @@ if (process.argv[2] === 'member') {
     TEAM_SETTINGS_JSON: path.join(home, 'settings.json'),
   });
   fs.writeFileSync(process.env.TEAM_SETTINGS_JSON, '{}');
+  if (path.basename(home).startsWith('개인')) {
+    const os = require('node:os');
+    const issuer = path.basename(home) === '개인1';
+    os.hostname = () => (issuer ? 'VNV-DESK' : 'VNV-LAPTOP');
+    os.platform = () => (issuer ? 'win32' : 'linux');
+    os.version = () => 'Ubuntu';
+  }
   const net = require('../../src/projects/transport');
   const original = net.serve,
     request = net.request;
@@ -493,6 +500,10 @@ if (process.argv[2] === 'member') {
       document.querySelector('#device-list').innerText.includes('내 컴퓨터 · 김석현')
     );
     assert.equal(await b.p.locator('#issue').isVisible(), false);
+    const labels = await b.p.locator('#device-list .machine-details').allTextContents();
+    assert.equal(labels.length, 2);
+    assert.match(labels[0], /VNV-LAPTOP\s*Ubuntu\s*127\.0\.0\.1\s*ID [A-F0-9]{10}/);
+    assert.match(labels[1], /VNV-DESK\s*Windows\s*127\.0\.0\.1\s*ID [A-F0-9]{10}/);
     const daily = { report_date: '2026-12-17', schedule_ids: [1], category_ids: [1], daily: true };
     await a.post('reports', { ...daily, body: '작업 A' });
     await b.post('work/projects/poll', {});
@@ -502,7 +513,12 @@ if (process.argv[2] === 'member') {
       (await client.p.request.get(client.base + '/api/reports?schedule_id=1')).json();
     const [merged] = await read(a);
     assert.equal((await read(b)).length, 1);
-    assert.match(merged.body, /A컴퓨터\]\n작업 A[\s\S]+B컴퓨터\]\n작업 B/);
+    assert.match(merged.body, /\]\n작업 A[\s\S]+\]\n작업 B/);
+    assert.doesNotMatch(merged.body, /컴퓨터|VNV-|127\.0\.0\.1/);
+    assert.deepEqual(
+      merged.personalSources.map((x) => x.machine.hostname),
+      ['VNV-DESK', 'VNV-LAPTOP']
+    );
     const update = async (client, data) => {
       const response = await client.p.request.put(client.base + '/api/reports/1', { data });
       assert.ok(response.ok(), await response.text());
@@ -515,6 +531,15 @@ if (process.argv[2] === 'member') {
       assert.equal(final.split(text).length, 2);
     await a.post('work/projects/poll', {});
     assert.equal((await read(a))[0].body, final);
+    await p.goto(a.base);
+    await p.click('#all-reports-btn');
+    await p.click('#all-reports-date-clear');
+    await p.locator('#all-reports-content .report-item-body').first().click();
+    await p.waitForSelector('#report-computers');
+    const writers = await p.innerText('#report-computers');
+    assert.match(writers, /VNV-DESK · Windows · 127\.0\.0\.1/);
+    assert.match(writers, /VNV-LAPTOP · Ubuntu · 127\.0\.0\.1/);
+    assert.equal(await p.inputValue('#report-form [name=body]'), final);
     for (const x of [a, b]) {
       await x.p.context().close();
       x.child.kill();

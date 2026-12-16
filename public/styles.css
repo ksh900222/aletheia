@@ -460,6 +460,14 @@ header .app-brand {
   font-size: 13px;
   line-height: 1.6;
 }
+#report-computers ol {
+  padding-left: 20px;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+  max-height: 110px;
+  overflow-y: auto;
+  font-variant-numeric: tabular-nums;
+}
 .report-meta-box .meta-row { display: flex; gap: 8px; }
 .report-meta-box .meta-label {
   flex: 0 0 70px;

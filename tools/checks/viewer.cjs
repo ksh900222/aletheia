@@ -80,6 +80,17 @@ const server = app.listen(0, '127.0.0.1');
     await owner.click('form button.main');
     assert.ok((await saved).ok());
     await owner.getByRole('cell', { name: 'abc', exact: true }).waitFor();
+    // The editor's private machine details never travel in a viewer snapshot.
+    db.prepare('INSERT INTO personal_profile VALUES(1,?,?,?,0,0)').run(
+      'a'.repeat(32),
+      '담당자',
+      'local'
+    );
+    require('../../src/projects/personalReports').store(1, '리포트 내용', [
+      { at: Date.now(), slot: 0, text: '리포트 내용' },
+    ]);
+    const report = await (await owner.request.get(base + '/api/reports/1')).json();
+    assert.equal(report.personalSources[0].machine.hostname, os.hostname());
     // Simulate the remote browser on loopback with the same isolated server.
     require('../../src/team/peerWatcher').getLocalIPs = () => new Set();
     await viewer.goto(base);
@@ -89,6 +100,11 @@ const server = app.listen(0, '127.0.0.1');
     await viewer.waitForSelector('article');
     assert.equal(await viewer.innerText('#projects'), 'abc');
     assert.match(await viewer.innerText('#content'), /리포트 내용/);
+    const visible = await (await viewer.request.get(base + '/view/' + id)).text();
+    assert.doesNotMatch(visible, /personalSources|hostname/);
+    assert.equal(visible.includes(report.personalSources[0].machine.id), false);
+    for (const url of ['/api/reports/1', '/api/work/projects/devices'])
+      assert.equal((await viewer.request.get(base + url)).status(), 403);
     const [file] = await Promise.all([viewer.waitForEvent('download'), viewer.click('article a')]);
     assert.equal(fs.readFileSync(await file.path(), 'utf8'), 'downloaded');
     await viewer.fill('textarea', '확인했습니다.');

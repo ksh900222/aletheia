@@ -58,10 +58,14 @@ const getReportSchedules = db.prepare(
 );
 const scheduleExists = db.prepare(`SELECT 1 FROM schedules WHERE id = ?`);
 
-function decorate(report) {
+function ownerView(req) {
+  return req.isOwner ? require('../projects/personalReports').ownerView() : undefined;
+}
+function decorate(report, personal) {
   if (!report) return report;
   return {
     ...report,
+    ...personal?.(report),
     categories: getReportCategories.all(report.id),
     schedules: getReportSchedules.all(report.id),
     attachments: getReportAttachments.all(report.id),
@@ -143,7 +147,8 @@ router.get('/', (req, res) => {
   sql += ` ORDER BY r.report_date DESC, r.id DESC`;
 
   const rows = db.prepare(sql).all(...params);
-  const result=(req.home ? rows.filter(req.home.report) : rows).map(decorate);
+  const personal = ownerView(req);
+  const result=(req.home ? rows.filter(req.home.report) : rows).map(row => decorate(row, personal));
   const locked = home.frozenReportIds();
   for (const r of result) if (locked.has(r.id)) r.frozen = true;
   if(req.home) for(const r of result) {
@@ -158,7 +163,7 @@ router.get('/:id', (req, res) => {
   const r = getReport.get(Number(req.params.id));
   if (!r || (!req.isOwner && r.exclude_from_team)) return res.status(404).json({ error: 'not_found' });
   if (home.reportFrozen(r.id)) r.frozen = true;
-  res.json(decorate(r));
+  res.json(decorate(r, ownerView(req)));
 });
 
 // A remote editor must not recover hidden content through a mutation response.
@@ -218,7 +223,7 @@ router.post('/', (req, res) => {
     return newId;
   })();
 
-  res.status(201).json(decorate(getReport.get(id)));
+  res.status(201).json(decorate(getReport.get(id), ownerView(req)));
 });
 
 router.put('/:id', (req, res) => {
@@ -336,7 +341,7 @@ router.put('/:id', (req, res) => {
   // 즉시 전파를 위한 별도 트리거는 불필요.
   void excludeBecameOn;
 
-  res.json(decorate(getReport.get(id)));
+  res.json(decorate(getReport.get(id), ownerView(req)));
 });
 
 const refreshSnapshotByReportStmt = db.prepare(

@@ -198,6 +198,9 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
     id TEXT PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, ip TEXT NOT NULL, label TEXT NOT NULL,
     state TEXT NOT NULL CHECK(state IN ('incoming','waiting','approved')), expires INTEGER NOT NULL,
     slot INTEGER NOT NULL DEFAULT 0, path TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS personal_machines(
+    device TEXT PRIMARY KEY REFERENCES personal_devices(id) ON DELETE CASCADE,
+    hostname TEXT NOT NULL, os TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS personal_ids(
     kind TEXT NOT NULL, item INTEGER NOT NULL, ref TEXT NOT NULL,
     PRIMARY KEY(kind,item), UNIQUE(kind,ref));

@@ -11,8 +11,7 @@ const get = (id) =>
 const needed = () => !!db.prepare('SELECT 1 FROM personal_devices').get();
 const registered = (pub) =>
   !!db.prepare('SELECT 1 FROM personal_devices WHERE public_key=?').get(pub);
-const computer = (slot) =>
-  slot < 26 ? String.fromCharCode(65 + slot) + '컴퓨터' : slot + 1 + '번 컴퓨터';
+const machines = require('./personalMachines');
 const status = new Map();
 const choices = new Map();
 const alternate = new Map();
@@ -21,7 +20,7 @@ function info(number) {
   return {
     name: p?.name,
     secondary: !!p?.slot,
-    computer: p && computer(p.slot),
+    computer: p || needed() ? machines.self() : null,
     devices: rows().map((d) => {
       const s = status.get(d.id);
       return {
@@ -29,7 +28,7 @@ function info(number) {
         label: d.label,
         ip: d.ip,
         state: d.state,
-        computer: d.state === 'incoming' ? null : computer(d.slot),
+        computer: machines.peer(d),
         sibling: d.path === 'sibling',
         number: number(d),
         last: s?.last,
@@ -54,7 +53,7 @@ function canIssue(own) {
 function canJoin() {
   check(!profile() && !needed(), '이미 내 컴퓨터 그룹에 연결됐거나 요청이 진행 중입니다.');
 }
-function add({ id, public_key, ip }, name, state) {
+function add({ id, public_key, ip }, name, state, machine) {
   if (state === 'waiting') canJoin();
   else canIssue(true);
   db.prepare('INSERT INTO personal_devices VALUES (?,?,?,?,?,?,0,?)').run(
@@ -66,6 +65,7 @@ function add({ id, public_key, ip }, name, state) {
     Date.now() + 600000,
     state === 'waiting' ? 'leader' : 'child'
   );
+  machines.remember(id, machine);
 }
 function install(gid, name, leader, slot) {
   db.prepare('INSERT INTO personal_profile VALUES (1,?,?,?,?,0)').run(gid, name, leader, slot);
@@ -138,11 +138,17 @@ function handle(d, body, ip) {
   } catch (error) {
     return { error: error.code ? '상대 PC에서 자료를 읽을 수 없습니다.' : error.message };
   }
+  meta.machine = machines.local();
   if (d.path !== 'child') return { ...meta, gid: p.gid };
   // Never send another device's pairing secret or private key.
   const nodes = rows()
     .filter((x) => x.state === 'approved' && x.id !== d.id)
-    .map(({ slot, public_key, ip }) => ({ slot, public_key, ip }));
+    .map(({ id, slot, public_key, ip }) => ({
+      slot,
+      public_key,
+      ip,
+      machine: machines.lookup(id),
+    }));
   return { ...meta, gid: p.gid, name: p.name, slot: d.slot, nodes };
 }
 function directory(p, nodes, keys) {
@@ -163,6 +169,7 @@ function directory(p, nodes, keys) {
         n.slot
       );
     else if (get(id).ip !== n.ip) alternate.set(id, n.ip);
+    if (!machines.lookup(id)) machines.remember(id, n.machine);
   }
   for (const d of rows()) if (d.path === 'sibling' && !keep.has(d.id)) remove(d.id);
 }
@@ -202,6 +209,7 @@ async function pull(keys, d) {
     if (d.path === 'leader')
       check(remote.name === d.label && Number.isSafeInteger(remote.slot) && remote.slot > 0);
     if (other) db.prepare('UPDATE personal_devices SET ip=? WHERE id=?').run(other, d.id);
+    machines.remember(d.id, remote.machine);
     const p = initial
       ? { gid: remote.gid, name: d.label, leader: d.public_key, slot: remote.slot }
       : profile();

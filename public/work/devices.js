@@ -6,11 +6,17 @@ export function stopDevices() {
 }
 const displayName =
   '<label>상대에게 보일 내 이름<input name="name" required maxlength="50" placeholder="예) 김민수 · 맥 미니"></label>';
+function machineLabel(machine) {
+  const { hostname, os, ip, id } = machine;
+  return `<span class="machine-details"><strong>${esc(hostname || '기기 정보 대기 중')}</strong>
+    ${os ? '<span>' + esc(os) + '</span>' : ''}<span>${esc(ip || '사설 IP 없음')}</span><small>ID ${esc(id)}</small></span>`;
+}
 function personalList(group) {
   if (!group?.devices?.length) return '';
   return box(
-    '내 컴퓨터' + (group.name ? ' · ' + esc(group.name) + ' (' + esc(group.computer) + ')' : ''),
-    '<p class="note">내 컴퓨터끼리 일정, 리포트와 첨부파일을 동기화합니다. 팀원 연결과 기기 추가는 처음 코드를 발급한 PC에서 관리하세요.</p>' +
+    '내 컴퓨터' + (group.name ? ' · ' + esc(group.name) : ''),
+    `<div class="pair"><span class="ok">이 PC</span>${machineLabel(group.computer)}</div>` +
+      '<p class="note">팀원 연결과 기기 추가는 처음 코드를 발급한 PC에서 관리하세요.</p>' +
       group.devices
         .map((d) => {
           const incoming = d.state === 'incoming',
@@ -25,7 +31,7 @@ function personalList(group) {
                   : d.online
                     ? '연결됨'
                     : '동기화 대기');
-          return `<div class="net-edge"><div class="pair"><strong>${esc(d.computer || d.label)} · ${esc(d.ip)}</strong>
+          return `<div class="net-edge"><div class="pair">${machineLabel(d.computer)}
       <span class="${d.online && !d.error && !d.conflicts ? 'ok' : 'gold'}">${esc(status)}</span>
       <span>확인 번호 <b>${esc(d.number)}</b></span>
       ${incoming ? `<button class="main" data-personal data-approve="${d.id}">내 컴퓨터 승인</button>` : ''}
@@ -116,6 +122,7 @@ export function devices() {
  <dialog id="personal-warning" aria-labelledby="personal-title" aria-describedby="personal-detail">
   <h2 id="personal-title">1인 다수 컴퓨터 사용</h2>
   <p id="personal-detail">한 사람이 여러 컴퓨터를 사용하는 경우에만 체크하세요. 다른 사람의 컴퓨터를 연결하면 두 사람의 업무 자료가 섞이고, 비공개 자료까지 상대방에게 보일 수 있습니다.</p>
+  <p>내 컴퓨터끼리 컴퓨터 이름, OS, 사설 IP와 기기 ID를 확인할 수 있습니다.</p>
   <p>본인 소유의 컴퓨터 한 대마다 새 코드를 발급하세요. 컴퓨터가 3대라면 코드가 2개 필요합니다.</p>
   <form method="dialog" class="pair"><button value="cancel" autofocus>취소</button><button class="main" value="ok">확인</button></form>
  </dialog>
@@ -248,7 +255,7 @@ export function devices() {
     if (
       personal &&
       !confirm(
-        '본인이 발급한 내 컴퓨터용 코드인가요? 승인 후 이름을 발급한 PC와 동일하게 맞추고 비공개 리포트와 첨부파일을 포함해 양쪽 자료를 합칩니다. 같은 프로젝트의 자료는 기존 공유 대상에게도 보일 수 있습니다.'
+        '본인이 발급한 내 컴퓨터용 코드인가요? 요청할 때 이 PC의 컴퓨터 이름과 OS를 전달합니다. 승인 후 이름을 발급한 PC와 동일하게 맞추고 비공개 리포트와 첨부파일을 포함해 양쪽 자료를 합칩니다. 같은 프로젝트의 자료는 기존 공유 대상에게도 보일 수 있습니다.'
       )
     )
       return;

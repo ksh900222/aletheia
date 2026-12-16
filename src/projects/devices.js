@@ -5,6 +5,7 @@ const net = require('./transport');
 const model = require('./model');
 const { check } = model;
 const personal = require('./personal');
+const machines = require('./personalMachines');
 const pendingMs = 10 * 60 * 1000;
 let local, invite;
 function keys() {
@@ -167,7 +168,7 @@ function handle(id, public_key, ip, body) {
         !db.prepare('SELECT 1 FROM devices WHERE public_key=?').get(public_key)
     );
     const { name } = invite;
-    if (own) personal.add({ id, public_key, ip }, name, 'incoming');
+    if (own) personal.add({ id, public_key, ip }, name, 'incoming', body.machine);
     else add({ id, public_key, ip }, body.name, 'incoming');
     invite = null;
     return own ? { name, personal: true } : { name };
@@ -219,7 +220,7 @@ async function join({ code, name }) {
   );
   keys().derive(d.id, d.public_key);
   const body = d.personal
-    ? { op: 'personal-join', token: d.token }
+    ? { op: 'personal-join', token: d.token, machine: machines.local() }
     : { op: 'join', name: label(personal.profile()?.name || name), token: d.token };
   try {
     const result = await net.request(keys(), d, body);

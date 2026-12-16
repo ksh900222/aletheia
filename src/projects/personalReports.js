@@ -23,14 +23,44 @@ function valid(parts) {
     )
   );
 }
-function render(parts) {
+function displayTime(at) {
+  return new Date(at + 9 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
+}
+// Keep machine information out of the text used by team sharing, copies and archives.
+function render(parts, legacy = false) {
   return parts
     .map(({ at, slot, text }) => {
-      const time = new Date(at + 9 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
       const pc = slot < 26 ? String.fromCharCode(65 + slot) : String(slot + 1);
-      return '[' + time + ' · ' + pc + '컴퓨터]\n' + text;
+      const suffix = legacy ? ' · ' + pc + '컴퓨터' : '';
+      return '[' + displayTime(at) + suffix + ']\n' + text;
     })
     .join('\n\n');
+}
+// Match the complete generated 0.2.19 text against its stored metadata.
+// Never rewrite a user-entered line just because it looks like a header.
+function visibleBody(body, parts) {
+  return parts.length && body === render(parts, true) ? render(parts) : body;
+}
+function ownerView() {
+  const personal = require('./personal');
+  const p = personal.profile();
+  if (!p) return;
+  const machines = require('./personalMachines');
+  const bySlot = new Map([[p.slot, machines.self()]]);
+  for (const d of personal.rows()) if (d.state === 'approved') bySlot.set(d.slot, machines.peer(d));
+  return (report) => {
+    const saved = get.get(report.id);
+    if (!saved || saved.digest !== digest(report.body)) return;
+    const parts = JSON.parse(saved.parts);
+    if (!valid(parts) || !parts.length) return;
+    return {
+      body: visibleBody(report.body, parts),
+      personalSources: parts.map(({ at, slot }) => ({
+        time: displayTime(at),
+        machine: bySlot.get(slot),
+      })),
+    };
+  };
 }
 function store(id, body, parts) {
   put.run(id, digest(body), JSON.stringify(parts));
@@ -67,8 +97,9 @@ function record(id, body, existing, base) {
   const p = db.prepare('SELECT slot FROM personal_profile').get();
   if (!p || body === existing?.body) return;
   const old = existing ? partsOf(existing, p.slot) : [];
-  const stale = existing && typeof base === 'string' && base !== existing.body;
-  const prior = stale ? base : existing?.body;
+  const visible = existing && visibleBody(existing.body, old);
+  const stale = existing && typeof base === 'string' && base !== existing.body && base !== visible;
+  const prior = typeof base === 'string' ? base : existing?.body;
   const appended = prior && body.startsWith(prior);
   const text = appended ? body.slice(prior.length).replace(/^\r?\n/, '') : body;
   if (stale && !text) {
@@ -86,4 +117,4 @@ function record(id, body, existing, base) {
   }
   store(id, body, parts);
 }
-module.exports = { record, partsOf, merge, valid, store };
+module.exports = { record, partsOf, merge, valid, store, ownerView };
