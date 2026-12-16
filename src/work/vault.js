@@ -57,6 +57,18 @@ function vault(base = root) {
     }
     return manifest;
   }
+  // Validate every entry in both directions. The filtered copy also avoids a
+  // Windows Node 22 crash restoring directories containing Korean filenames.
+  function copyTree(source, destination) {
+    fs.cpSync(source, destination, {
+      recursive: true,
+      filter(src) {
+        const stat = fs.lstatSync(src);
+        if (!stat.isFile() && !stat.isDirectory()) throw Error('복사할 수 없는 파일: ' + src);
+        return true;
+      },
+    });
+  }
   function create(db, peer, { upgradeTo } = {}) {
     if (db.memory) throw Error('메모리 DB는 백업할 수 없습니다.');
     const id = crypto.randomBytes(16).toString('hex'),
@@ -79,14 +91,7 @@ function vault(base = root) {
         'data/holidays.json',
       ]) {
         if (fs.existsSync(file(rel)))
-          fs.cpSync(file(rel), path.join(target, rel), {
-            recursive: true,
-            filter(src) {
-              const stat = fs.lstatSync(src);
-              if (!stat.isFile() && !stat.isDirectory()) throw Error('백업할 수 없는 파일: ' + src);
-              return true;
-            },
-          });
+          copyTree(file(rel), path.join(target, rel));
       }
       const items = hashes(target),
         created = new Date().toISOString();
@@ -156,7 +161,7 @@ function vault(base = root) {
         const src = path.join(from, rel);
         if (fs.existsSync(src)) {
           installed.push(file(rel));
-          fs.cpSync(src, file(rel), { recursive: true });
+          copyTree(src, file(rel));
         }
       }
       const restored = new Database(file('data/planner.db'));

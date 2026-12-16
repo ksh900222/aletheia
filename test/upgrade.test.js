@@ -46,6 +46,8 @@ test('upgrade preserves legacy WAL reports, creates a verified restorable backup
     INSERT INTO schedules VALUES(1,1,'일정',NULL,'2026-01-01','2026-01-02',NULL,NULL,'pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);`);
   fs.mkdirSync(file('uploads'));
   fs.writeFileSync(file('uploads', '원본.txt'), 'hello');
+  fs.mkdirSync(file('uploads', '시험 기록'));
+  fs.writeFileSync(file('uploads', '시험 기록', '도면.txt'), 'nested');
   fs.writeFileSync(file('data/team_peers.csv'), 'old');
   const peer = new Database(file('data/team_peers.db'));
   peer.exec('CREATE TABLE peers(name); INSERT INTO peers VALUES(1)');
@@ -91,7 +93,9 @@ test('upgrade preserves legacy WAL reports, creates a verified restorable backup
   assert.equal(v.list().items.length, 1);
   fs.writeFileSync(file('uploads/원본.txt'), 'new');
   v.stage(item.id);
+  fs.unlinkSync(file('uploads', '시험 기록', '도면.txt'));
   v.apply();
+  assert.equal(fs.readFileSync(file('uploads', '시험 기록', '도면.txt'), 'utf8'), 'nested');
   assert.equal(fs.readFileSync(file('uploads/원본.txt'), 'utf8'), 'hello');
   boot();
 });
