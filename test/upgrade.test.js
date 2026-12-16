@@ -212,3 +212,43 @@ test('links follow a single renamed project and stay separate when several proje
     next.close();
   }
 });
+
+test('0.2.6 feeds and grants become distinct roster entries once, with unchanged sharing scopes', (t) => {
+  const { open, boot, root } = fixture(t);
+  boot();
+  const db = open();
+  db.exec(`DROP TRIGGER roster_receive;
+    DROP TRIGGER roster_unsubscribe;
+    DROP TRIGGER roster_share;
+    DROP TABLE project_replies;
+    DROP TABLE project_invitations;
+    ALTER TABLE project_sources DROP COLUMN person;
+    DROP TABLE project_roster;
+    UPDATE app_release SET version='0.2.6';
+    INSERT INTO projects(uid,name,alias) VALUES('p1','A','me'),('p2','B','me');
+    INSERT INTO devices VALUES('d1','k1','127.0.0.1','same','approved',0),('d2','k2','127.0.0.1','same','approved',0);
+    INSERT INTO device_shares VALUES('g1',1,'d1','A'),('g2',2,'d1','B');
+    INSERT INTO project_collaboration VALUES('g1');
+    INSERT INTO project_sources(project,uid,alias,code,cache,updated) VALUES
+      (1,'s1','design','d1','[]',1),(1,'s2','test','d1','[]',1),(1,'s3','third','d2','[]',1),
+      (2,'s4','former','','[]',1);`);
+  db.close();
+  boot();
+  boot();
+  const migrated = open();
+  assert.equal(migrated.prepare('SELECT COUNT(*) FROM project_roster').pluck().get(), 4);
+  assert.equal(
+    migrated.prepare('SELECT COUNT(*) FROM project_sources WHERE person IS NULL').pluck().get(),
+    0
+  );
+  assert.equal(
+    migrated.prepare("SELECT count(DISTINCT person) FROM project_sources WHERE code='d1'").pluck().get(),
+    1
+  );
+  assert.deepEqual(migrated.prepare('SELECT grant_id FROM project_collaboration').pluck().all(), ['g1']);
+  assert.equal(migrated.prepare('SELECT count(*) FROM device_shares').pluck().get(), 2);
+  assert.equal(migrated.prepare('SELECT count(*) FROM project_invitations').pluck().get(), 0);
+  assert.deepEqual(migrated.pragma('foreign_key_check'), []);
+  migrated.close();
+  assert.equal(vault(root).list().items.length, 1);
+});

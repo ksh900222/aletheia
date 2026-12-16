@@ -69,6 +69,7 @@ function number(d) {
 }
 function info() {
   prune();
+  const accepted = new Set(db.prepare('SELECT token FROM project_replies').pluck().all());
   return {
     expires: invite?.expires,
     devices: rows().map((d) => {
@@ -81,7 +82,13 @@ function info() {
         state: d.state,
         number: number(d),
         online,
-        offers: online ? seen.offers : [],
+        offers: online
+          ? seen.offers.map(({ source, title, invite }) => ({
+              source,
+              title,
+              ...(invite && !accepted.has(invite) ? { invite } : {}),
+            }))
+          : [],
       };
     }),
   };
@@ -141,6 +148,7 @@ function handle(id, public_key, ip, body) {
   if (body.op === 'collaboration') return require('./collaboration').handle(d, body);
   if (body.op === 'company') return require('./handoff').handle(id, body);
   check(body.op === 'read' && net.validId(body.uid));
+  if (body.reply) check(require('./roster').confirms(id, body.uid, body.reply), 'expired');
   return { project: model.publish(id, body.uid) };
 }
 async function join({ code, name }) {
@@ -176,18 +184,22 @@ async function poll(d) {
     if (result.pending || get(d.id)?.public_key !== d.public_key) return;
     const offers = result.offers.map((x) => {
       check(net.validId(x.source));
-      return { source: x.source, title: label(x.title) };
+      const offer = { source: x.source, title: label(x.title) };
+      if (net.validId(x.invite)) offer.invite = x.invite;
+      if (Array.isArray(x.replies)) offer.replies = x.replies.filter(net.validId);
+      return offer;
     });
     if (get(d.id).state === 'waiting') approve(d.id, 'waiting');
     status.set(d.id, { offers, at: Date.now() });
+    await require('./roster').collectReplies(d.id, offers);
   } catch {
     status.delete(d.id);
   }
 }
-async function read(device, uid) {
+async function read(device, uid, reply) {
   const d = get(device);
   check(d?.state === 'approved' && net.validId(uid), '승인한 기기를 확인하세요.');
-  const data = await net.request(keys(), d, { op: 'read', uid });
+  const data = await net.request(keys(), d, { op: 'read', uid, reply });
   check(get(device)?.state === 'approved' && get(device).public_key === d.public_key);
   if (data.project === null) throw Error('withdrawn');
   const result = net.validate(data.project);

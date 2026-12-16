@@ -117,11 +117,11 @@ async function initHomeProject() {
       }
     }
     const summary = sources.filter((x) => !x.view && !x.withdrawn).map((x) => x.m.alias);
-    $('#member-report-status').textContent = p.members.length
+    $('#member-report-status').textContent = p.roster.length
       ? '리포트 연결 ' +
-        views.size +
+        new Set(sources.filter((x) => x.view).map((x) => x.m.person)).size +
         ' / ' +
-        p.members.length +
+        p.roster.length +
         '명' +
         (summary.length
           ? ' · 일정만 표시 중 ' + summary.join(', ') + ' (상대 공유 설정과 앱 버전 확인)'

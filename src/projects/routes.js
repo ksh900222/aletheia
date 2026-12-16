@@ -81,15 +81,14 @@ const network = () => ({
 router.get('/devices', (req, res) => res.json(network()));
 router.get('/', (req, res) => res.json({ projects: model.list(), ...network() }));
 router.get('/summary', (req, res) => {
-  const people = model
-    .list()
-    .filter((p) => !p.frozenAt)
-    .flatMap((p) => p.members);
+  const projects = model.list().filter((p) => !p.frozenAt);
+  const people = projects.flatMap((p) => p.roster);
+  const feeds = projects.flatMap((p) => p.members);
   res.json({
     pending: devices.info().devices.filter((d) => d.state === 'incoming').length,
     total: people.length,
-    online: people.filter((p) => p.state === 'online').length,
-    review: people.flatMap((m) => m.links).filter((e) => e.state === 'review').length,
+    online: new Set(feeds.filter((m) => m.state === 'online').map((m) => m.person)).size,
+    review: feeds.flatMap((m) => m.links).filter((e) => e.state === 'review').length,
   });
 });
 const post = (route, fn) =>
@@ -134,6 +133,10 @@ post('forget', async ({ id }) => {
   return result;
 });
 post('poll', () => refresh());
+const roster = require('./roster');
+post('roster', roster.configure);
+post('remove-member', roster.remove);
+post('cancel-request', roster.cancelRequest);
 post('share', model.share);
 post('collaboration', model.setCollaboration);
 router.use('/members', require('./memberRoutes'));
@@ -144,9 +147,10 @@ post('stop', ({ id }) => {
   db.prepare('DELETE FROM device_shares WHERE id=?').run(id);
 });
 post('receive', async ({ id, device, uid }) => {
-  model.editable(id);
+  const rev = model.editable(id).rev;
   const data = await devices.read(device, uid);
-  model.connect(id, device, data);
+  check(model.editable(id).rev === rev, '구성원이 변경됐습니다. 다시 확인하세요.');
+  db.transaction(roster.received)(id, device, data);
 });
 post('refresh', async ({ id }) => {
   model.project(id);

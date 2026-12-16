@@ -111,19 +111,44 @@ if (process.argv[2] === 'member') {
           document.querySelector('#device-list')?.innerText.includes('연결된 기기 · 1')
       );
       await x.p.click('[data-key=projects]');
-      await x.p.waitForSelector('#share');
-      assert.equal(await x.p.locator('[data-stop],#receive').count(), 0);
+      await x.p.waitForSelector('#add-member');
+      assert.equal(await x.p.locator('[data-person]').count(), 0);
     }
+    // Adding a member alone never publishes. The initiator chooses a scope and
+    // the recipient chooses a local project before accepting one mutual request.
+    await a.p.click('#add-member');
+    await a.p.selectOption('#member-form [name=device]', { index: 1 });
+    await a.p.click('#member-form [type=submit]');
+    await a.p.waitForSelector('[data-configure]');
+    assert.equal(await a.p.locator('[data-stop]').count(), 0);
+    const inspect = async (x) =>
+      (await (await x.p.request.get(x.base + '/api/work/projects')).json()).projects;
+    const [initial] = await inspect(a);
+    assert.equal(initial.grants.length, 0);
+    assert.equal(initial.members.length, 0);
+    assert.equal(initial.roster.length, 1);
+    const check = await a.p.request.post(a.base + '/api/work/projects/check-record', {
+      data: { id: initial.id, mode: 'freeze' },
+    });
+    assert.equal((await check.json()).ready, false);
+    await a.p.click('[data-configure]');
+    await a.p.selectOption('#member-form [name=scope]', 'full');
+    await a.p.selectOption('#member-form [name=source]', 'invite');
+    await a.p.click('#member-form [type=submit]');
+    await a.p.waitForSelector('[data-cancel-request]');
+    await p.click('#update-links');
+    await p.click('[data-incoming]');
+    await p.getByText('수락하고 서로 공유', { exact: true }).click();
+    await p.waitForSelector('[data-disconnect]');
+    assert.equal(await p.locator('[data-incoming]').count(), 0);
+    await a.p.click('#update-links');
+    await a.p.waitForSelector('[data-disconnect]');
     for (const x of [a, b]) {
-      await x.p.selectOption('#share select', { index: 1 });
-      await x.p.click('#share button');
-      await x.p.waitForSelector('[data-stop]');
-    }
-    for (const x of [a, b]) {
-      await x.p.click('#update-links');
-      await x.p.selectOption('#receive select', { index: 1 });
-      await x.p.click('#receive button');
-      await x.p.waitForSelector('#net-people .ok');
+      const [first] = await inspect(x);
+      assert.equal(first.roster.length, 1);
+      assert.equal(first.grants.length, 1);
+      assert.equal(first.members.length, 1);
+      assert.equal(first.roster[0].pending, 0);
     }
     await p.waitForSelector('#net-people .ok');
     assert.equal(await p.locator('#net-timeline tbody tr').count(), 2);
@@ -421,7 +446,7 @@ if (process.argv[2] === 'member') {
     assert.doesNotMatch(await p.innerText('#net-timeline'), /홈에서 생성/);
     await a.p.click('[data-stop]');
     await a.p.waitForFunction(
-      () => document.querySelector('#share') && !document.querySelector('[data-stop]')
+      () => document.querySelector('[data-configure]') && !document.querySelector('[data-stop]')
     );
     await p.click('#update-links');
     await p.waitForSelector('#net-people .warn');
@@ -446,6 +471,32 @@ if (process.argv[2] === 'member') {
     );
     await a.p.click('#update-links');
     await a.p.waitForSelector('#net-people .ok');
+    const [stopped] = await inspect(b);
+    assert.equal(stopped.roster.length, 1);
+    assert.equal(stopped.members.length, 0);
+    // Same paired device, independent membership and scope on another project.
+    await p.selectOption('#project-choice', '');
+    await p.fill('#project-editor [name=title]', '별도 검증');
+    await p.fill('#project-editor [name=alias]', '검증');
+    await p.click('#project-editor button');
+    await p.waitForSelector('#add-member');
+    assert.equal(await p.locator('[data-person]').count(), 0);
+    await p.click('#add-member');
+    await p.selectOption('#member-form [name=device]', { index: 1 });
+    await p.selectOption('#member-form [name=scope]', 'summary');
+    await p.click('#member-form [type=submit]');
+    await p.waitForSelector('[data-stop]');
+    const independent = (await inspect(b))[1];
+    assert.equal(independent.grants[0].collaboration, 0);
+    await p.selectOption('#project-choice', String(stopped.id));
+    await p.click('[data-remove-member]');
+    await p.waitForSelector('#add-member:enabled');
+    assert.equal((await inspect(b))[0].roster.length, 0);
+    assert.equal((await inspect(b))[0].grants.length, 0);
+    assert.deepEqual((await inspect(b))[1], independent);
+    await p.selectOption('#project-choice', String(independent.id));
+    await p.waitForSelector('[data-stop]');
+    assert.equal(await p.locator('[data-person]').count(), 1);
     await a.p.click('[data-key=devices]');
     await a.p.click('[data-forget]');
     await a.p.waitForFunction(() =>

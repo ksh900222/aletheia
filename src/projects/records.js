@@ -14,14 +14,15 @@ function roster(id) {
   const { uid, name, alias, rev } = model.project(id);
   // Do not silently count a disconnected, retired or outgoing-only participant as absent.
   const sources = db
-    .prepare('SELECT id,uid,code,alias FROM project_sources WHERE project=? ORDER BY id')
+    .prepare('SELECT id,uid,code,alias,person FROM project_sources WHERE project=? ORDER BY id')
     .all(id);
+  const people = model.roster(id);
   const grants = db
     .prepare(
       'SELECT device,label FROM device_shares g JOIN devices d ON d.id=g.device WHERE project=? ORDER BY device'
     )
     .all(id);
-  return { id, uid, name, alias, rev, sources, grants };
+  return { id, uid, name, alias, rev, sources, grants, people };
 }
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const changed = '프로젝트 또는 구성원이 변경되었습니다. 다시 확인하세요.';
@@ -71,7 +72,14 @@ async function inspect(id, mode) {
       }
     })
   );
+  for (const person of current.people) {
+    if (
+      !current.sources.some((s) => s.person === person.id || (person.device && s.code === person.device))
+    )
+      members.push({ alias: person.label, state: person.device ? 'missing' : 'disconnected' });
+  }
   for (const g of current.grants) {
+    if (current.people.some((p) => p.device === g.device)) continue;
     if (!current.sources.some((s) => s.code === g.device))
       members.push({ alias: g.label, state: 'missing' });
   }
@@ -80,7 +88,8 @@ async function inspect(id, mode) {
   // and require a fresh response on every one of its feeds.
   const checks = new Map();
   for (const [index, member] of members.entries()) {
-    const key = current.sources[index]?.code || 'unavailable-' + index;
+    const source = current.sources[index];
+    const key = source?.code || (source?.person ? 'retired-' + source.person : 'unavailable-' + index);
     checks.set(key, checks.get(key) !== false && member.state === 'online');
   }
   const connected = Array.from(checks.values()).filter(Boolean).length;

@@ -104,11 +104,33 @@ function setCollaboration({ grant, enabled, rev }) {
   })();
 }
 function offers(device) {
-  return db
+  const offers = db
     .prepare(
-      'SELECT p.uid source,g.title FROM device_shares g JOIN projects p ON g.project=p.id WHERE device=?'
+      `SELECT p.uid source,g.title,g.id,i.token invite
+    FROM device_shares g JOIN projects p ON g.project=p.id
+    LEFT JOIN project_invitations i ON i.grant_id=g.id
+    WHERE g.device=?`
     )
     .all(device);
+  const replies = db.prepare('SELECT token FROM project_replies WHERE grant_id=?').pluck();
+  return offers.map(({ id, source, title, invite }) => {
+    const tokens = replies.all(id);
+    return {
+      source,
+      title,
+      ...(invite ? { invite } : {}),
+      ...(tokens.length ? { replies: tokens } : {}),
+    };
+  });
+}
+function roster(project) {
+  return db
+    .prepare(
+      `SELECT r.id,r.label,r.device,i.token IS NOT NULL AS pending
+    FROM project_roster r LEFT JOIN device_shares g ON g.project=r.project AND g.device=r.device
+    LEFT JOIN project_invitations i ON i.grant_id=g.id WHERE r.project=? ORDER BY r.id`
+    )
+    .all(project);
 }
 function publish(device, uid) {
   const grant = db
@@ -283,6 +305,7 @@ function list() {
               return {
                 id: s.id,
                 device: s.code,
+                person: s.person,
                 uid: s.uid,
                 alias: s.alias,
                 state: status(s),
@@ -309,7 +332,14 @@ function list() {
           privateRows: saved.privateRows,
           rows: saved.rows,
         };
-      return { ...p, grants, members, privateRows: own(p.id, true).rows, rows: own(p.id).rows };
+      return {
+        ...p,
+        roster: roster(p.id),
+        grants,
+        members,
+        privateRows: own(p.id, true).rows,
+        rows: own(p.id).rows,
+      };
     });
 }
 module.exports = {
@@ -324,6 +354,7 @@ module.exports = {
   share,
   setCollaboration,
   offers,
+  roster,
   peers,
   source,
   connect,

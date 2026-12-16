@@ -23,6 +23,9 @@ function list(network) {
       : incoming
         ? '받은 요청'
         : '상대 승인 대기';
+    const memberships = state.network.projects
+      .filter((p) => p.roster?.some((r) => r.device === d.id))
+      .map((p) => p.name);
     const shared = state.network.projects.flatMap((p) =>
       p.grants.filter((g) => g.device === d.id).map((g) => g.title)
     );
@@ -32,7 +35,7 @@ function list(network) {
  <button data-forget="${d.id}">${approved ? '연결 해제' : incoming ? '거절' : '요청 취소'}</button></div>
  ${
    approved
-     ? `<p class="note">내가 공유 중인 프로젝트 · ${esc(shared.join(', ') || '없음')}</p>
+     ? `<p>소속 프로젝트 · ${esc(memberships.join(', ') || '없음')}</p><p class="note">내가 공유 중인 프로젝트 · ${esc(shared.join(', ') || '없음')}</p>
  <p>상대가 공개한 프로젝트 · ${esc(d.online ? d.offers.map((o) => o.title).join(', ') || '없음' : '연결 후 확인')}</p>`
      : ''
  }</div>`;
@@ -48,7 +51,7 @@ function list(network) {
       : '') +
     box(
       '연결된 기기 · ' + approved.length,
-      `<div class="pair"><a href="#projects">프로젝트별로 공유하거나 받기 →</a><button id="poll-devices">지금 동기화</button></div>` +
+      `<div class="pair"><a href="#projects">프로젝트 구성원 관리 →</a><button id="poll-devices">지금 동기화</button></div>` +
         (approved.map(row).join('') || '<p class="note">아직 연결된 기기가 없습니다.</p>')
     )
   );
@@ -133,7 +136,11 @@ export function devices() {
       if (!confirm('상대와 확인 번호가 일치하나요? 승인하면 두 기기가 연결됩니다.')) return;
       await post('approve', { id: approve });
     } else if (forget) {
-      if (!confirm('이 기기의 요청 또는 연결과 양쪽 공유를 중지할까요? 이미 받은 기록은 남습니다.'))
+      if (
+        !confirm(
+          '이 기기와 연결된 모든 프로젝트의 공유를 중지할까요? 한 프로젝트에서만 제외하려면 프로젝트 → 구성원 관리에서 변경하세요. 기존 명단과 수신 기록은 남습니다.'
+        )
+      )
         return;
       const result = await post('forget', { id: forget });
       if (result.offline)

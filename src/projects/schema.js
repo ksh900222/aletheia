@@ -62,6 +62,58 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
  item INTEGER NOT NULL REFERENCES ${table}(id) ON DELETE CASCADE,
  project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  PRIMARY KEY(item,project))`);
+  // Membership outlives sharing, unsubscribing and loss of the paired device.
+  db.exec(`CREATE TABLE IF NOT EXISTS project_roster(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project INTEGER NOT NULL REFERENCES projects ON DELETE CASCADE,
+    device TEXT REFERENCES devices(id) ON DELETE SET NULL,
+    label TEXT NOT NULL, UNIQUE(project,device));
+  CREATE TABLE IF NOT EXISTS project_invitations(
+    grant_id TEXT PRIMARY KEY REFERENCES device_shares(id) ON DELETE CASCADE,
+    token TEXT UNIQUE NOT NULL);
+  CREATE TABLE IF NOT EXISTS project_replies(
+    grant_id TEXT NOT NULL REFERENCES device_shares(id) ON DELETE CASCADE,
+    source INTEGER UNIQUE NOT NULL REFERENCES project_sources ON DELETE CASCADE,
+    token TEXT NOT NULL UNIQUE, PRIMARY KEY(grant_id,source));`);
+  if (!db.pragma('table_info(project_sources)').some((c) => c.name === 'person')) {
+    db.exec(`ALTER TABLE project_sources ADD COLUMN person INTEGER REFERENCES project_roster(id) ON DELETE SET NULL;
+      INSERT INTO project_roster(project,device,label)
+      SELECT a.project,d.id,d.label FROM (
+        SELECT project,device FROM device_shares UNION SELECT project,code FROM project_sources
+      ) a JOIN devices d ON d.id=a.device WHERE d.state='approved';
+      UPDATE project_sources SET person=(SELECT id FROM project_roster r
+        WHERE r.project=project_sources.project AND r.device=project_sources.code);`);
+    // A retired feed lacks a trustworthy identity. Never merge it by display name.
+    const add = db.prepare('INSERT INTO project_roster(project,label) VALUES(?,?)');
+    const assign = db.prepare('UPDATE project_sources SET person=? WHERE id=?');
+    for (const row of db
+      .prepare('SELECT id,project,alias FROM project_sources WHERE person IS NULL')
+      .all()) {
+      assign.run(add.run(row.project, row.alias).lastInsertRowid, row.id);
+    }
+  }
+  db.exec(`CREATE TRIGGER IF NOT EXISTS roster_share AFTER INSERT ON device_shares BEGIN
+    INSERT OR IGNORE INTO project_roster(project,device,label)
+      SELECT NEW.project,id,label FROM devices WHERE id=NEW.device AND state='approved';
+  END;
+  CREATE TRIGGER IF NOT EXISTS roster_receive AFTER INSERT ON project_sources BEGIN
+    INSERT OR IGNORE INTO project_roster(project,device,label)
+      SELECT NEW.project,id,label FROM devices WHERE id=NEW.code AND state='approved';
+    UPDATE project_sources SET person=(SELECT id FROM project_roster WHERE project=NEW.project AND device=NEW.code) WHERE id=NEW.id;
+    UPDATE projects SET rev=rev+1 WHERE id=NEW.project;
+  END;
+  CREATE TRIGGER IF NOT EXISTS roster_unsubscribe AFTER DELETE ON project_sources BEGIN
+    UPDATE projects SET rev=rev+1 WHERE id=OLD.project;
+  END;
+  CREATE TRIGGER IF NOT EXISTS roster_added AFTER INSERT ON project_roster BEGIN
+    UPDATE projects SET rev=rev+1 WHERE id=NEW.project;
+  END;
+  CREATE TRIGGER IF NOT EXISTS roster_removed AFTER DELETE ON project_roster BEGIN
+    UPDATE projects SET rev=rev+1 WHERE id=OLD.project;
+  END;
+  CREATE TRIGGER IF NOT EXISTS roster_unpaired AFTER UPDATE OF device ON project_roster BEGIN
+    UPDATE projects SET rev=rev+1 WHERE id=NEW.project;
+  END;`);
   // Local link assignments override category-derived membership. Both migration
   // and the home page use this view to avoid assigning a visible link twice.
   db.exec(`CREATE VIEW IF NOT EXISTS collab_membership AS

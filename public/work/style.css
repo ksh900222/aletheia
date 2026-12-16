@@ -394,3 +394,29 @@ summary {
 .task-scope { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; border-bottom:1px solid var(--border); }
 .task-scope span { overflow-wrap:anywhere; }
 .task-scope label { border:0; white-space:nowrap; }
+
+/* A project lists a paired person once, even with several incoming feeds. */
+#member-form, .member-invite {
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--panel-2);
+  border-radius: 8px;
+}
+.roster-row {
+  display: grid;
+  grid-template-columns: minmax(100px, 0.72fr) minmax(140px, 1fr) minmax(140px, 1.2fr) minmax(120px, 0.8fr);
+  gap: 12px;
+  align-items: start;
+  border-top: 1px solid var(--border);
+  padding: 16px 0;
+  overflow-wrap: anywhere;
+}
+.roster-row small { display: block; margin-bottom: 4px; }
+.roster-row button { font-size: 12px; padding: 6px 9px; margin: 4px 0; }
+.roster-row [data-remove-member] { color: var(--danger); }
+.member-actions { display: flex; flex-wrap: wrap; column-gap: 6px; }
+@media (max-width: 820px) {
+  .roster-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .roster-row > div:first-child, .member-actions { grid-column: 1 / -1; }
+  .roster-row > div:first-child { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+}
