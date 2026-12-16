@@ -25,8 +25,9 @@ export async function assistant() {
     $('#input').focus();
   };
   listen('#copy', 'click', async () => {
-    await navigator.clipboard.writeText($('#brief').value);
-    msg('복사했습니다.');
+    const field = $('#brief');
+    const copied = await copyPlannerText(field.value, field);
+    msg(copied ? '복사했습니다.' : '선택된 내용을 Ctrl+C 또는 우클릭 → 복사로 복사하세요.');
   });
   $('#source').onchange = (e) => {
     if (e.target.value !== '') $('#input').value = reports[+e.target.value].body;

@@ -108,10 +108,17 @@ export function devices() {
     issued = expires;
     $('#grant-code').innerHTML =
       '<p>지금 복사해서 상대에게 직접 전달하세요.</p><div class="tools"><input readonly aria-label="발급된 코드"><button>복사</button></div>';
-    $('#grant-code input').value = code;
+    const field = $('#grant-code input');
+    const feedback = $('#grant-code p');
+    feedback.setAttribute('role', 'status');
+    field.value = code;
+    field.onclick = () => field.select();
     listen('#grant-code button', 'click', async () => {
-      await navigator.clipboard.writeText(code);
-      msg('연결 코드를 복사했습니다.');
+      const copied = await copyPlannerText(code, field);
+      if (!field.isConnected) return;
+      feedback.textContent = copied
+        ? '연결 코드를 복사했습니다.'
+        : '자동 복사가 차단됐습니다. 선택된 코드를 Ctrl+C 또는 우클릭 → 복사로 복사하세요.';
     });
     await update();
   });

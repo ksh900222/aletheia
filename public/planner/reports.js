@@ -732,12 +732,11 @@ els.attachmentList.addEventListener('click', async (e) => {
     await reloadEditingReport();
   } else if (btn.dataset.action === 'copy-path') {
     const path = btn.dataset.path;
-    try {
-      await navigator.clipboard.writeText(path);
+    if (await copyPlannerText(path)) {
       btn.textContent = '복사됨';
       setTimeout(() => { btn.textContent = '복사'; }, 1500);
-    } catch (err) {
-      alert(`복사 실패: ${err.message}\n수동으로 복사하세요:\n${path}`);
+    } else {
+      window.prompt('자동 복사가 차단됐습니다. 아래 경로를 복사하세요.', path);
     }
   }
 });

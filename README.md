@@ -37,6 +37,8 @@ Node.js, Express, SQLite와 Vanilla JS를 사용합니다.
 4. 왼쪽 **홈 표시 범위**에서 프로젝트를 고르면 공동작업, 간트, 리포트, 스프린트 리뷰와 카테고리가 함께 바뀝니다. **전체 보기**로 돌아갈 수 있습니다.
 5. 팀원 업무를 내 후속 업무에 연결합니다. 변경안은 내가 검토해 수락해야 내 일정에 반영됩니다.
 
+일회용 코드 복사가 차단되면 발급된 코드 칸을 클릭해 전체 선택한 후 **Ctrl+C**를 누르세요. 0.2.9에서는 **Ctrl+A → Ctrl+C**를 사용합니다. 코드는 연결하려는 사람에게만 전달하세요.
+
 ### 프로젝트 구성원 관리
 
 **팀 전체가 0.2.9 이상**이면 한 사람이 프로젝트를 만들고 팀원을 초대할 수 있습니다. 예를 들어 내가 A와 B를 초대하고 두 사람이 각각 수락하면, A와 B도 서로의 공유 일정과 리포트를 봅니다. A와 B가 따로 코드를 교환할 필요는 없습니다.
@@ -97,6 +99,43 @@ Windows와 Ubuntu 모두 기본 웹 수신 주소는 `0.0.0.0`입니다. 브라�
 [보관 범위와 연결 문제 해결](WORKSPACE.md#프로젝트-기록)
 
 ## 기존 설치를 업데이트할 때
+
+### Ubuntu에서 Git 설치를 deb로 전환하기
+
+`sh Update-Aletheia.sh`로 업데이트한 설치를 같은 Ubuntu PC의 데스크톱 앱으로 옮길 수 있습니다. **버전을 맞추는 것만으로 데이터가 이동하지 않습니다.** 기존 Git 폴더에 데이터가 있고 데스크톱 앱을 처음 쓰는 경우에만 아래 순서를 따르세요. 데이터 위치를 환경변수로 변경했거나 이미 양쪽에 기록이 있다면 먼저 각 폴더를 따로 백업하고 덮어쓰지 마세요.
+
+1. 기존 설치에서 **관리·복원 → 통합 백업**을 만들고 실행한 터미널에서 **Ctrl+C**로 종료합니다. 데스크톱 앱도 실행 중이라면 **앱 종료**로 닫습니다.
+2. [Ubuntu amd64 설치 파일](https://github.com/ksh900222/aletheia/releases/latest/download/Aletheia-Ubuntu-amd64.deb)을 설치합니다. **아직 앱을 열지 마세요.**
+3. 기존 `package.json`이 있는 폴더에서 평소 사용하는 계정으로 다음 블록을 한 번 실행합니다. `sudo`는 사용하지 마세요. 대상 폴더가 이미 있으면 복사를 시작하지 않습니다.
+
+```sh
+(
+  set -eu
+  umask 077
+  base="${XDG_DATA_HOME:-$HOME/.local/share}"
+  dest="$base/aletheia"
+  if [ ! -s data/planner.db ] || [ ! -f package.json ]; then
+    echo "기존 Aletheia 설치 폴더에서 실행하세요."
+    exit 1
+  fi
+  if [ -e data/vault/pending ]; then
+    echo "예약된 복원을 먼저 처리하세요."
+    exit 1
+  fi
+  mkdir -p "$base"
+  if ! mkdir "$dest"; then
+    echo "새 데이터 폴더를 만들 수 없어 중단했습니다. 기존 폴더를 덮어쓰지 마세요."
+    exit 1
+  fi
+  cp -a data "$dest/"
+  if [ -d uploads ]; then cp -a uploads "$dest/"; fi
+  cmp data/planner.db "$dest/data/planner.db"
+  echo "복사 완료 · $dest"
+)
+```
+
+4. **복사 완료**를 확인한 후 앱 메뉴에서 Aletheia를 열고 프로젝트, 일정, 리포트, 첨부파일, 팀원 연결을 확인합니다. 복사가 중단됐다면 앱을 시작하거나 원본을 삭제하지 마세요.
+5. 전환 후 데스크톱 앱만 사용하세요. 이전 Git 폴더는 백업으로 두고 `Update-Aletheia.sh`를 다시 실행하지 않습니다. 기본 설정에서는 앱을 완전히 종료했다가 다시 열면 자동 업데이트를 확인합니다.
 
 ### 기존 Git 설치 업데이트
 

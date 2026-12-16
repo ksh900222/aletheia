@@ -93,6 +93,57 @@ if (process.argv[2] === 'member') {
     await a.p.fill('#issue [name=name]', '설계');
     await a.p.click('#issue button');
     await a.p.waitForSelector('#grant-code input');
+    // Keep the user's clipboard intact. Simulate a LAN origin, denial,
+    // a blocked fallback, then a successful modern Clipboard API call.
+    const copy = a.p.locator('#grant-code button');
+    const code = await a.p.inputValue('#grant-code input');
+    const selected = () =>
+      a.p.evaluate(() => {
+        const input = document.querySelector('#grant-code input');
+        return (
+          document.activeElement === input &&
+          input.selectionStart === 0 &&
+          input.selectionEnd === input.value.length
+        );
+      });
+    await a.p.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      document.execCommand = (command) => command === 'copy';
+    });
+    await copy.click();
+    assert.ok(await selected());
+    assert.match(await a.p.innerText('#grant-code p'), /복사했습니다/);
+    await a.p.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new DOMException('denied', 'NotAllowedError');
+          },
+        },
+      });
+      document.execCommand = () => false;
+    });
+    await copy.click();
+    assert.ok(await selected());
+    assert.match(await a.p.innerText('#grant-code p'), /Ctrl\+C/);
+    await a.p.evaluate(() => {
+      document.execCommand = () => {
+        throw Error('blocked');
+      };
+    });
+    await copy.click();
+    assert.ok(await selected());
+    assert.match(await a.p.innerText('#grant-code p'), /Ctrl\+C/);
+    await a.p.evaluate(() => {
+      navigator.clipboard.writeText = async (text) => {
+        window.copiedCode = text;
+      };
+    });
+    await copy.click();
+    assert.ok((await a.p.evaluate(() => window.copiedCode)) === code);
+    assert.match(await a.p.innerText('#grant-code p'), /복사했습니다/);
+    assert.doesNotMatch(await a.p.innerText('#msg'), /undefined|writeText|denied|blocked/);
     const b = await member('검증', (await opened)[0]);
     const p = b.p;
     const listening = once(b.child, 'message');
@@ -515,7 +566,9 @@ if (process.argv[2] === 'member') {
     await a.p.waitForSelector('[data-cancel-request]');
     await p.click('#update-links');
     await p.getByRole('button', { name: '수락하고 abc 참여' }).click();
-    await p.waitForFunction(() => document.querySelector('#project-choice option:checked')?.textContent === 'abc');
+    await p.waitForFunction(
+      () => document.querySelector('#project-choice option:checked')?.textContent === 'abc'
+    );
     const joined = await inspect(b);
     assert.deepEqual(joined[1], independent);
     assert.equal(joined[2].rows.length, 0);

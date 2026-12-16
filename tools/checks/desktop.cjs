@@ -80,6 +80,35 @@ const wait = require('node:timers/promises').setTimeout;
     await launch();
     assert.ok(log().includes('REOPEN ' + url));
     browser = await chromium.launch();
+    // Exercise the real browser clipboard only on a disposable CI runner.
+    if (process.env.CI === 'true' && lan) {
+      const remote = await browser.newPage();
+      remote.setDefaultTimeout(10000);
+      const origin = url.replace('127.0.0.1', lan.address);
+      const example = 'AL2:clipboard-test:' + '1234567890'.repeat(14);
+      const expires = Date.now() + 600000;
+      const network = { addresses: [lan.address], devices: [], projects: [], expires };
+      await remote.route('**/*', (r) => {
+        const u = new URL(r.request().url());
+        if (u.origin !== origin) return r.abort();
+        if (u.pathname === '/api/work/projects/invite')
+          return r.fulfill({ json: { code: example, expires } });
+        if (['/api/work/projects', '/api/work/projects/devices'].includes(u.pathname))
+          return r.fulfill({ json: network });
+        return r.continue();
+      });
+      await remote.goto(origin + '/work.html#devices');
+      assert.equal(await remote.evaluate(() => !!navigator.clipboard), false);
+      await remote.fill('#issue [name=name]', '검증');
+      await remote.click('#issue button');
+      await remote.click('#grant-code button');
+      await remote.getByText('연결 코드를 복사했습니다.').waitFor();
+      const recipient = remote.locator('#join [name=code]');
+      await recipient.press('Control+v');
+      assert.ok((await recipient.inputValue()) === example, 'Full code should paste on the LAN page');
+      console.log('LAN copy and paste passed with the Clipboard API unavailable');
+      await remote.close();
+    }
     const page = await browser.newPage();
     page.setDefaultTimeout(6000);
     await page.route('**/*', (r) => (r.request().url().startsWith(url) ? r.continue() : r.abort()));
