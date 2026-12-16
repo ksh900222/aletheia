@@ -26,7 +26,7 @@ initHomeProject().then(() => state.frozen ? null : refreshAll()).then(() => {
     }
   }
   // 저장된 게 없거나 무효 → 기본 동작 (첫 카테고리)
-  if(state.projectId){selectAllView();return;}
+  if(state.projectId || state.hasProjectFeeds){selectAllView();return;}
   if (!state.selectedCategoryId && state.categories.length > 0) {
     selectCategory(state.categories[0].id);
   }

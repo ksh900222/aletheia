@@ -2,7 +2,7 @@ import { $, api, box, esc, listen, opts, state, dateStatus } from './base.js';
 
 const target = 'work/projects/';
 const fullText =
-  '공유 대상 일정의 카테고리, 선후행 관계, 우선순위, 설명과 실제 수행일, 기존·새 리포트, 업로드 첨부, 댓글과 스프린트 리뷰를 공개합니다. 비공개 업무와 공유 제외 리포트는 제외됩니다.';
+  '공유 대상 일정의 카테고리와 설명, 직접 선택한 공동작업 링크, 선후행 관계, 우선순위, 설명과 실제 수행일, 기존·새 리포트, 업로드 첨부, 댓글과 스프린트 리뷰를 공개합니다. 비공개 업무와 공유 제외 리포트는 제외됩니다.';
 const summaryText = '선택한 업무의 제목, 상태, 계획일과 예상일만 공개합니다.';
 const person = (d) => d.label + ' · ' + d.number;
 const scopeName = (g) => (g.collaboration ? '일정 상세·리포트' : '일정 요약');
@@ -45,7 +45,7 @@ function row(p, r, d, approval) {
           ? `<details><summary>마지막 기록 · ${m.rows.length}건</summary>${m.rows.map((t) => `<p>${esc(t.title)} · ${dateStatus(t)} · ${esc(t.actual_end)}</p>`).join('')}</details>`
           : '';
       const name = esc(m.alias) + ' #' + m.id + (title ? ' · ' + esc(title) : '');
-      return `<div><span class="${m.state === 'online' ? 'ok' : 'warn'}">${m.state === 'online' ? '수신 중' : m.state === 'withdrawn' ? '공유 종료' : '수신 끊김'}</span> ${name}
+      return `<div><span class="${m.state === 'online' ? 'ok' : 'warn'}">${m.state === 'online' ? '수신 중 · 일정 ' + m.rows.length + '건' : m.state === 'withdrawn' ? '공유 종료' : '수신 끊김'}</span> ${name}
       <small>마지막 확인 ${esc(new Date(m.updated).toLocaleString('ko-KR'))}</small>
       <button data-disconnect="${m.id}">수신 해제</button>${history}</div>`;
     })

@@ -21,6 +21,7 @@ function ganttContextKey() {
     state.statusFilter || '',
     state.expandConnected ? '1' : '0',
     state.allOwner || '',
+    state.memberCategory?.id || '',
   ].join('|');
 }
 
@@ -48,8 +49,27 @@ function scrollGanttToToday() {
 
 function applyGanttHorizontalScroll(jumpToToday) {
   const apply = () => {
-    if (jumpToToday) scrollGanttToToday();
-    else els.scheduleGantt.scrollLeft = ganttSavedScrollLeft;
+    if (!jumpToToday) {
+      els.scheduleGantt.scrollLeft = ganttSavedScrollLeft;
+      return;
+    }
+    scrollGanttToToday();
+    // An older project can be months away from today. On entry, keep at
+    // least one bar in view. The explicit Today button still goes to today.
+    const box = els.scheduleGantt;
+    if (!state.hasProjectFeeds || !box.clientWidth) return;
+    const start = box.scrollLeft, end = start + box.clientWidth;
+    let nearest, gap = Infinity;
+    for (const bar of box.querySelectorAll('.gantt-bar')) {
+      const left = parseFloat(bar.style.left), right = left + parseFloat(bar.style.width);
+      if (right > start && left < end) return;
+      const distance = left >= end ? left - end : start - right;
+      if (distance < gap) { gap = distance; nearest = left; }
+    }
+    if (nearest != null) {
+      box.scrollLeft = Math.max(0, nearest - box.clientWidth * 0.2);
+      ganttSavedScrollLeft = box.scrollLeft;
+    }
   };
   apply();
   requestAnimationFrame(() => {
@@ -505,7 +525,7 @@ registerPoll(checkAndReloadIfChanged, 3000);
 // Number of comments on this report authored by the current user. Used to
 // surface "내 코멘트 N" badges so commenters can locate their own threads.
 function countMyComments(r) {
-  if (state.projectId && r?.owner) return r.comments.filter((c) => c.mine).length;
+  if (r?.sourceId) return r.comments.filter((c) => c.mine).length;
   const selfName = (state.team.self && state.team.self.name) || '';
   if (!selfName || !r || !Array.isArray(r.comments)) return 0;
   return r.comments.filter((c) => c.author === selfName).length;

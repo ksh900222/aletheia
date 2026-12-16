@@ -354,7 +354,7 @@ function renderAllReportsView() {
     const sprintMode = state.sprintReview.mode &&
       (state.scope === 'all-reports' || state.scope === 'sprint-review');
     const reportKey = `${r.owner || ''}:${r.id}`;
-    const checkboxHtml = sprintMode && !(state.projectId && r.owner)
+    const checkboxHtml = sprintMode && !r.sourceId
       ? `<input type="checkbox" class="sprint-review-check" data-report-key="${escapeHtml(reportKey)}"${state.sprintReview.selected.has(reportKey) ? ' checked' : ''} />`
       : '';
     // 스냅샷 전용(원본 작성자 오프라인) 표시

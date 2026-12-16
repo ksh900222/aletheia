@@ -48,6 +48,11 @@
         <label for="home-project">홈 표시 범위</label>
         <select id="home-project"><option value="">전체 보기</option></select>
         <small id="home-note"></small>
+        <div id="home-sharing" class="hidden">
+          <div id="home-offers"></div>
+          <div id="home-received" aria-live="polite"></div>
+          <button type="button" class="btn" id="home-sync">지금 동기화</button>
+        </div>
       </div>
       <button id="collab-btn" class="all-view-btn" title="Teams 등에서 공유된 링크를 설명과 함께 모아 두는 곳">공동작업</button>
       <button id="all-view-btn" class="all-view-btn">전체 간트</button>
@@ -206,6 +211,7 @@
 
         <div id="schedule-gantt" class="gantt hidden" tabindex="0" role="region" aria-label="스케줄 간트"></div>
 
+        <section id="shared-category-records" class="hidden"></section>
         <div class="cat-only">
           <div class="section-head sub">
             <h3>의존성 (이 카테고리 관련)</h3>
@@ -345,7 +351,7 @@
         <fieldset id="collab-projects" class="hidden">
           <legend>표시할 프로젝트</legend>
           <div id="collab-project-list"></div>
-          <small class="muted">내 화면에만 표시됩니다. 아무것도 선택하지 않으면 관련 카테고리를 따릅니다.</small>
+          <small class="muted">표시할 프로젝트를 선택하지 않으면 관련 카테고리를 따릅니다. ‘팀 공유’를 직접 체크한 프로젝트에만 링크와 설명이 공개됩니다. 숨기면 공유가 해제됩니다.</small>
         </fieldset>
         <p id="collab-modal-meta" class="muted hidden" style="margin: 0 0 8px; font-size: 12px;"></p>
         <div class="modal-actions">

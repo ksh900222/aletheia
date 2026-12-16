@@ -1,5 +1,5 @@
 // ---------- 공동작업 (Teams 등에서 공유된 링크 모음) ----------
-// 본인 PC DB(collab_links)에만 저장되며 팀원에게 동기화되지 않는다.
+// Project members can read explicitly shared links. Only local records are editable.
 let collabLoadError = '';
 
 async function selectCollabView() {
@@ -48,13 +48,13 @@ function collabHost(url) {
 
 function collabMatches(l, q) {
   if (!q) return true;
-  const hay = [l.title, l.description, l.url, l.tag, l.category_name]
+  const hay = [l.title, l.description, l.url, l.tag, l.category_name, l.owner]
     .filter(Boolean).join('\n').toLowerCase();
   return q.split(/\s+/).filter(Boolean).every((t) => hay.includes(t));
 }
 
 function renderCollabView() {
-  const all = state.collabLinks;
+  const all = state.collabLinks.concat(state.team.merged.links || []);
   const hiddenCount = all.filter((l) => l.hidden).length;
   const q = state.collabQuery.trim().toLowerCase();
   const rows = all
@@ -88,6 +88,11 @@ function renderCollabView() {
     const safeUrl = escapeHtml(l.url);
     const titleText = l.title || collabHost(l.url) || l.url;
     const related = [];
+    if (l.owner) related.push(teamOwnerSuffix(l.owner));
+    else if (l.shared_project_ids?.length) {
+      const names = l.shared_project_ids.map(id => projectNames.get(id)).filter(Boolean);
+      related.push(`<span class="collab-tag">팀 공유 · ${escapeHtml(names.join(', '))}</span>`);
+    }
     if (!state.projectId) for (const id of l.project_ids || []) {
       const name = projectNames.get(id);
       if (name) related.push(`<span class="collab-tag">${escapeHtml(name)}</span>`);
@@ -108,9 +113,10 @@ function renderCollabView() {
       <td>${related.join('') || '<span class="muted">—</span>'}</td>
       <td title="${escapeHtml(created)}">${escapeHtml(created.slice(0, 10))}</td>
       <td class="actions">
+        ${l.owner ? '<span class="muted">읽기 전용</span>' : `
         <button class="btn" data-collab-action="edit" data-id="${l.id}">편집</button>
         <button class="btn" data-collab-action="${l.hidden ? 'unhide' : 'hide'}" data-id="${l.id}">${l.hidden ? '숨김 해제' : '숨기기'}</button>
-        <button class="btn btn-danger" data-collab-action="delete" data-id="${l.id}">삭제</button>
+        <button class="btn btn-danger" data-collab-action="delete" data-id="${l.id}">삭제</button>`}
       </td>
     `;
     els.collabRows.appendChild(tr);
@@ -159,7 +165,20 @@ function openCollabModal(link) {
     input.value = option.value;
     input.defaultChecked = selected.has(Number(option.value));
     label.append(input, option.text);
-    projects.append(label);
+    const group = document.createElement('div');
+    const shareLabel = document.createElement('label');
+    const share = document.createElement('input');
+    share.type = 'checkbox';
+    share.name = 'share';
+    share.dataset.project = option.value;
+    share.checked = !!link?.shared_project_ids?.includes(Number(option.value));
+    share.disabled = !!link?.hidden;
+    share.setAttribute('aria-label', option.text + ' 팀 공유');
+    share.onchange = () => { if (share.checked) input.checked = true; };
+    input.onchange = () => { if (!input.checked) share.checked = false; };
+    shareLabel.append(share, '팀 공유');
+    group.append(label, shareLabel);
+    projects.append(group);
   }
   $('#collab-projects').classList.toggle('hidden', !projects.childElementCount);
   if (link) {
@@ -231,7 +250,8 @@ els.collabForm.addEventListener('submit', async (e) => {
     category_id: f.category_id.value ? Number(f.category_id.value) : null,
   };
   const editingId = state.editingCollabId;
-  const projects = Array.from($('#collab-project-list').querySelectorAll('input'));
+  const projects = Array.from($('#collab-project-list').querySelectorAll('input[name=project]'));
+  body.shared_project_ids = Array.from($('#collab-project-list').querySelectorAll('input[name=share]:checked'), p => Number(p.dataset.project));
   if (projects.length && (!editingId || projects.some(p => p.checked !== p.defaultChecked))) {
     body.project_ids = projects.filter(p => p.checked).map(p => Number(p.value));
   }

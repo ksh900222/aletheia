@@ -20,32 +20,34 @@ async function initHomeProject() {
     saveLastView();
     location.assign(location.pathname);
   };
-  if (!current) return;
-  let initialRev = current.rev;
-  state.projectId = current.id;
-  localStorage.setItem('project-id', String(current.id));
-  $('#work-link').onclick = () => sessionStorage.setItem('analysis-scope', 'project-' + current.id);
-  if (current.frozenAt) {
-    document.body.classList.add('frozen-view');
-    state.frozen = true;
-    state.canWrite = false;
-    state.canComment = false;
-    $('#frozen-banner').classList.remove('hidden');
-    $('#home-note').textContent = '데이터 보관에서 회사 DB를 다시 받을 수 있습니다.';
-    const frame = document.createElement('iframe');
-    frame.title = current.name + ' 동결 기록';
-    frame.id = 'frozen-record';
-    frame.src = '/api/work/projects/' + current.id + '/record/';
-    frame.setAttribute('sandbox', 'allow-downloads');
-    $('.content').append(frame);
-    return;
+  let initialRev = current?.rev;
+  if (current) {
+    state.projectId = current.id;
+    localStorage.setItem('project-id', String(current.id));
+    $('#work-link').onclick = () => sessionStorage.setItem('analysis-scope', 'project-' + current.id);
+    if (current.frozenAt) {
+      document.body.classList.add('frozen-view');
+      state.frozen = true;
+      state.canWrite = false;
+      state.canComment = false;
+      $('#frozen-banner').classList.remove('hidden');
+      $('#home-note').textContent = '데이터 보관에서 회사 DB를 다시 받을 수 있습니다.';
+      const frame = document.createElement('iframe');
+      frame.title = current.name + ' 동결 기록';
+      frame.id = 'frozen-record';
+      frame.src = '/api/work/projects/' + current.id + '/record/';
+      frame.setAttribute('sandbox', 'allow-downloads');
+      $('.content').append(frame);
+      return;
+    }
+    document.body.classList.add('project-scope');
+    els.allViewBtn.textContent = '프로젝트 간트';
+    els.allReportsBtn.textContent = '프로젝트 리포트';
+    els.deleteCategoryBtn.classList.add('hidden');
+    els.editCategoryBtn.classList.add('hidden');
+    $('#home-note').textContent = '새 일정은 기본 공유 · 일정 추가 시 비공개 선택 가능';
   }
-  document.body.classList.add('project-scope');
-  els.allViewBtn.textContent = '프로젝트 간트';
-  els.allReportsBtn.textContent = '프로젝트 리포트';
-  els.deleteCategoryBtn.classList.add('hidden');
-  els.editCategoryBtn.classList.add('hidden');
-  $('#home-note').textContent = '새 일정은 기본 공유 · 일정 추가 시 비공개 선택 가능';
+  mergeTeamViews();
   const views = new Map();
   function sharingNote(p) {
     const names = p.grants.filter((g) => g.collaboration).map((g) => g.label);
@@ -55,36 +57,56 @@ async function initHomeProject() {
         ' · 공유 제외를 체크하면 본문과 첨부를 공개하지 않습니다. 비공개 일정에 연결한 리포트는 자동으로 제외됩니다.'
       : '';
   }
-  sharingNote(current);
+  if (current) sharingNote(current);
   let generation = 0;
   let previousKey;
-  async function peers(p) {
+  async function peers(data) {
     const run = ++generation;
-    const online = p.members.filter((m) => m.state === 'online');
+    const projects = data.projects.filter((p) => !p.frozenAt && (!current || p.id === current.id));
+    const members = projects.flatMap((p) =>
+      p.members.map((m) => ({ ...m, project: p.id, title: p.name }))
+    );
+    state.hasProjectFeeds = members.length > 0;
+    homeOffers(data, projects);
+    const online = members.filter((m) => m.state === 'online');
     const sources = await Promise.all(
       online.map(async (m) => {
         const old = views.get(m.id);
         try {
-          const update = await api('GET', memberUrl(m.id) + (old ? '?known=' + old.revision : ''));
+          const update = await api(
+            'GET',
+            memberUrl(m.project, m.id) + (old ? '?known=' + old.revision : '')
+          );
           return { m, view: update.unchanged ? old : update };
         } catch (err) {
           // Older peers can still publish the original schedule summary.
-          return { m, withdrawn: err.status === 410 };
+          return { m, withdrawn: err.status === 410, summary: err.status === 409 };
         }
       })
     );
     if (run !== generation) return;
-    sharingNote(p);
+    if (current) sharingNote(projects[0]);
     views.clear();
-    const merged = { categories: [], schedules: [], reports: [], dependencies: [], groups: [] };
+    const merged = {
+      categories: [],
+      schedules: [],
+      reports: [],
+      dependencies: [],
+      groups: [],
+      links: [],
+      owners: [],
+    };
     const versions = [];
     for (const { m, view, withdrawn } of sources) {
       if (withdrawn) continue;
-      const owner = (view?.alias || m.alias) + ' #' + m.id;
-      const category = { id: m.id, owner, name: '공유 업무', color: '#34a59b' };
+      const owner = (view?.alias || m.alias) + ' #' + m.id + (current ? '' : ' · ' + m.title);
+      merged.owners.push(owner);
+      const category = { id: m.id, owner, sourceId: m.id, name: '공유 업무', color: '#34a59b' };
       const categories = view?.categories?.length
-        ? view.categories.map((c) => ({ ...c, owner }))
-        : [category];
+        ? view.categories.map((c) => ({ ...c, owner, sourceId: m.id }))
+        : (view?.rows || m.rows).length
+          ? [category]
+          : [];
       merged.categories.push(...categories);
       for (const edge of view?.dependencies || []) merged.dependencies.push({ ...edge, owner });
       const schedules = new Map();
@@ -93,13 +115,18 @@ async function initHomeProject() {
         schedules.set(row.id, item);
         merged.schedules.push(item);
       }
-      versions.push([m.id, view?.revision || [m.alias, m.rows]]);
+      versions.push([m.id, owner, view?.revision || [m.alias, m.rows]]);
       if (!view) continue;
       views.set(m.id, view);
+      for (const link of view.links || []) {
+        const cat = categories.find((c) => c.id === link.category_id);
+        merged.links.push({ ...link, owner, category_name: cat?.name, category_color: cat?.color });
+      }
       for (const r of view.reports) {
         merged.reports.push({
           ...r,
           owner,
+          projectId: m.project,
           sourceId: m.id,
           categories: categories.filter(
             (c) =>
@@ -109,7 +136,7 @@ async function initHomeProject() {
           schedules: r.schedule_ids.map((id) => schedules.get(id)),
           attachments: r.attachments.map((a) => ({
             ...a,
-            memberUrl: memberUrl(m.id) + '/' + r.id + '/files/' + a.id,
+            memberUrl: memberUrl(m.project, m.id) + '/' + r.id + '/files/' + a.id,
           })),
         });
       }
@@ -124,32 +151,67 @@ async function initHomeProject() {
         });
       }
     }
-    const summary = sources.filter((x) => !x.view && !x.withdrawn).map((x) => x.m.alias);
-    $('#member-report-status').textContent = p.roster.length
-      ? '리포트 연결 ' +
-        new Set(sources.filter((x) => x.view).map((x) => x.m.person)).size +
-        ' / ' +
-        p.roster.length +
-        '명' +
-        (summary.length
-          ? ' · 일정만 표시 중 ' + summary.join(', ') + ' (상대 공유 설정과 앱 버전 확인)'
-          : '')
+    const details = members.map((m) => {
+      const source = sources.find((s) => s.m.id === m.id);
+      const name = (current ? '' : m.title + ' · ') + m.alias;
+      if (!source || source.withdrawn)
+        return name + ' · ' + (m.state === 'withdrawn' || source?.withdrawn ? '공유 종료' : '수신 끊김');
+      const view = source.view;
+      if (!view)
+        return (
+          name +
+          ' · 일정 ' +
+          m.rows.length +
+          '건 · ' +
+          (source.summary ? '상대가 일정 요약만 공유 중' : '상세 자료 수신 실패')
+        );
+      return (
+        name +
+        ' · 일정 ' +
+        view.rows.length +
+        ' · 리포트 ' +
+        view.reports.length +
+        ' · 링크 ' +
+        (view.links?.length || 0) +
+        (!view.rows.length ? ' · 상대 PC에서 공유 대상 일정을 확인하세요.' : '')
+      );
+    });
+    for (const p of projects)
+      for (const r of p.roster) {
+        if (!p.members.some((m) => m.person === r.id))
+          details.push(
+            (current ? '' : p.name + ' · ') +
+              r.label +
+              ' · ' +
+              (r.pending ? '상대 수락 대기' : '수신 미설정')
+          );
+      }
+    $('#home-received').textContent = details.join('\n');
+    $('#member-report-status').textContent = members.length
+      ? '상세 수신 ' + views.size + ' / ' + members.length
       : '';
-    state.projectName = p.name;
+    if (current) state.projectName = projects[0].name;
     const key = JSON.stringify(versions);
     if (key === previousKey) return;
     previousKey = key;
-    state.team.merged = merged;
-    state.team.peers = [...new Set(merged.categories.map((c) => c.owner))].map((name) => ({ name }));
+    state.team.shared = merged;
+    mergeTeamViews();
+    if (state.memberCategory) {
+      const selected = state.memberCategory;
+      state.memberCategory = merged.categories.find(
+        (c) => c.owner === selected.owner && c.id === selected.id
+      );
+      if (!state.memberCategory) state.allOwner = '';
+    }
     renderCategories();
     if (state.scope === 'sprint-review') {
       await loadSprintGroups();
       const keys = state.sprintGroups.map((g) => g.creator + ':' + g.id);
       if (!keys.includes(state.activeSprintGroupKey)) state.activeSprintGroupKey = keys[0] || null;
     }
-    if (['all', 'all-reports', 'sprint-review'].includes(state.scope)) renderCategoryView();
+    if (['all', 'all-reports', 'sprint-review', 'collab'].includes(state.scope)) renderCategoryView();
     const modal = $('#team-report-viewer-modal');
-    if (!modal.classList.contains('hidden')) {
+    if (modal.dataset.source && !modal.classList.contains('hidden')) {
       const r = merged.reports.find(
         (r) => r.sourceId === Number(modal.dataset.source) && r.id === Number(modal.dataset.reportId)
       );
@@ -164,12 +226,14 @@ async function initHomeProject() {
     }
   }
   state.refreshMembers = async () => {
-    const next = (await api('GET', '/api/work/projects')).projects.find((p) => p.id === current.id);
-    if (!next || next.frozenAt) {
+    const data = await api('GET', '/api/work/projects');
+    const next = data.projects.find((p) => p.id === current?.id);
+    if (current && (!next || next.frozenAt)) {
       location.reload();
       return;
     }
-    await peers(next);
+    await peers(data);
+    if (!current) return;
     if (initialRev !== next.rev && !document.querySelector('.modal:not(.hidden),dialog[open]')) {
       if (state.sprintReview.mode || state.depDraft || document.querySelector('.batch-id:checked')) {
         $('#home-note').textContent = '프로젝트가 변경됐습니다. 새로고침하세요.';
@@ -186,22 +250,45 @@ async function initHomeProject() {
       if (state.scope === 'collab') await selectCollabView();
     }
   };
-  state.projectName = current.name;
-  void peers(current).catch(() => {
-    $('#home-note').textContent = '팀원 현황을 갱신하지 못했습니다.';
-  });
-  const poll = () => {
-    if (!document.hidden)
-      state.refreshMembers().catch(() => {
-        $('#home-note').textContent = '프로젝트 상태를 갱신하지 못했습니다.';
-      });
+  state.projectName = current?.name;
+  let busy = true;
+  void peers(network)
+    .catch(() => {
+      $('#home-note').textContent = '팀원 현황을 갱신하지 못했습니다.';
+    })
+    .finally(() => {
+      busy = false;
+    });
+  const poll = async () => {
+    if (document.hidden || busy) return;
+    busy = true;
+    try {
+      await state.refreshMembers();
+    } catch {
+      $('#home-note').textContent = '프로젝트 상태를 갱신하지 못했습니다.';
+    } finally {
+      busy = false;
+    }
+  };
+  $('#home-sync').onclick = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await api('POST', '/api/work/projects/poll', {});
+      await state.refreshMembers();
+      showToast('프로젝트 수신 상태를 확인했습니다.');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
   };
   setInterval(poll, 10000);
   document.addEventListener('visibilitychange', poll);
 }
 
-function memberUrl(source) {
-  return '/api/work/projects/members/' + state.projectId + '/' + source;
+function memberUrl(project, source) {
+  return '/api/work/projects/members/' + project + '/' + source;
 }
 
 async function projectComment(action, id, text) {
@@ -211,7 +298,11 @@ async function projectComment(action, id, text) {
   if (!source || !report) return;
   if (text && text.length > 4000) return showToast('댓글은 4,000자까지 입력할 수 있습니다.', 'error');
   try {
-    await api('POST', memberUrl(source) + '/' + report + '/comments', { action, id, text });
+    await api('POST', memberUrl(Number(modal.dataset.project), source) + '/' + report + '/comments', {
+      action,
+      id,
+      text,
+    });
     if (Number(modal.dataset.source) === source && Number(modal.dataset.reportId) === report) {
       if (action === 'add' && $('#team-comments-input').value.trim() === text)
         $('#team-comments-input').value = '';
@@ -222,4 +313,177 @@ async function projectComment(action, id, text) {
     showToast('댓글을 변경할 수 없습니다. ' + err.message, 'error');
   }
   await state.refreshMembers().catch(() => showToast('팀원 현황을 다시 확인하세요.', 'error'));
+}
+
+// A blank installation must be able to receive its first project from Home.
+// Online is only a device relationship. Never publish records on that basis.
+function homeOffers(data, projects) {
+  const root = $('#home-offers');
+  const devices = data.devices.filter((d) => d.state === 'approved');
+  $('#home-sharing').classList.toggle(
+    'hidden',
+    !devices.length && !projects.some((p) => p.roster.length)
+  );
+  root.replaceChildren();
+  function action(text, work) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn';
+    button.textContent = text;
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        await work();
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        button.disabled = false;
+      }
+    };
+    root.append(button);
+  }
+  let incoming = 0;
+  for (const d of devices) {
+    for (const o of d.offers) {
+      const p = data.projects.find((x) => x.name === o.title);
+      if (
+        !o.invite &&
+        data.projects.some((x) => x.members.some((m) => m.uid === o.source && m.device === d.id))
+      )
+        continue;
+      if (p?.frozenAt || (o.team && p?.team)) continue;
+      incoming++;
+      action(d.label + ' · ' + o.title + (o.invite ? ' 수락하고 열기' : ' 현황 받기'), async () => {
+        const alias =
+          p?.alias ||
+          prompt('「' + o.title + '」에서 사용할 내 표시 이름', data.projects[0]?.alias || '')?.trim();
+        if (!alias) return;
+        const message = o.invite
+          ? '현재와 앞으로 공유할 일정, 카테고리 설명, 리포트, 첨부, 댓글과 직접 선택한 공동작업 링크를 ' +
+            (o.team
+              ? '초대를 수락하는 모든 팀원과 공유합니다. 팀원끼리 표시 이름과 사설망 주소, 기기 공개키를 교환합니다.'
+              : '상대에게 공유합니다.')
+          : '상대 자료만 받습니다. 내 자료는 공개하지 않습니다.';
+        if (
+          !confirm(
+            d.label +
+              ' · ' +
+              d.number +
+              '\n「' +
+              o.title +
+              '」' +
+              (p ? ' 기존 프로젝트 · 내 공유 일정 ' + p.rows.length + '건' : ' 새 프로젝트') +
+              '\n' +
+              message +
+              '\n참여할까요?'
+          )
+        )
+          return;
+        const { id } = await api('POST', '/api/work/projects/accept-invite', {
+          id: p?.id,
+          rev: p?.rev,
+          device: d.id,
+          source: o.source,
+          reply: o.invite,
+          title: o.title,
+          alias,
+        });
+        localStorage.setItem('home-project', String(id));
+        localStorage.setItem('project-id', String(id));
+        state.scope = 'all';
+        saveLastView();
+        location.assign(location.pathname);
+      });
+    }
+  }
+  const project = projects.find((p) => p.id === state.projectId);
+  if (project) {
+    const note = document.createElement('div');
+    note.textContent =
+      '내 일정 · 공유 대상 ' + project.rows.length + ' · 비공개 ' + project.privateRows.length;
+    root.append(note);
+    if (!project.rows.length) {
+      const edit = document.createElement('a');
+      edit.href = '/work.html?editShare=' + project.id + '#projects';
+      edit.textContent = '기존 일정 공유 대상 선택 →';
+      edit.onclick = () => localStorage.setItem('project-id', String(project.id));
+      root.append(edit);
+    }
+    if (project.grants.some((g) => !g.collaboration)) {
+      const settings = document.createElement('a');
+      settings.href = '/work.html#projects';
+      settings.textContent = '일정 요약만 공유 중 · 구성원 설정 →';
+      settings.onclick = () => localStorage.setItem('project-id', String(project.id));
+      root.append(settings);
+    }
+    if (project.team !== 'member')
+      for (const d of devices) {
+        if (
+          project.grants.some((g) => g.device === d.id) ||
+          d.offers.some((o) => o.title === project.name)
+        )
+          continue;
+        action(d.label + '에게 ' + project.name + ' 공유', async () => {
+          if (
+            !confirm(
+              d.label +
+                ' · ' +
+                d.number +
+                '\n「' +
+                project.name +
+                '」 공유 일정 ' +
+                project.rows.length +
+                '건 · 비공개 ' +
+                project.privateRows.length +
+                '건\n공유 일정과 카테고리 설명, 리포트, 첨부, 댓글 및 선택한 링크를 공개합니다. 수락한 팀원끼리 표시 이름, 사설망 주소, 기기 공개키를 교환하고 자동 연결됩니다. 팀 초대를 보낼까요?'
+            )
+          )
+            return;
+          await api('POST', '/api/work/projects/roster', {
+            id: project.id,
+            rev: project.rev,
+            device: d.id,
+            scope: 'full',
+            invite: true,
+            team: true,
+          });
+          await state.refreshMembers();
+          showToast('상대 PC에서 홈 → 지금 동기화를 누르고 초대를 수락하세요.');
+        });
+      }
+  } else if (!incoming && devices.length && !projects.some((p) => p.members.length)) {
+    root.textContent =
+      '기기 연결 ' + devices.length + '대 · 상대 PC에서 프로젝트를 선택하고 이 기기에 공유하세요.';
+  }
+}
+
+function renderMemberCategory(category) {
+  const panel = $('#shared-category-records');
+  panel.replaceChildren();
+  panel.classList.toggle('hidden', !category);
+  if (!category) return;
+  const reports = state.team.merged.reports
+    .filter((r) => r.owner === category.owner && r.categories.some((c) => c.id === category.id))
+    .sort((a, b) => b.report_date.localeCompare(a.report_date));
+  const links = state.team.merged.links.filter(
+    (l) => l.owner === category.owner && l.category_id === category.id
+  );
+  const title = document.createElement('h3');
+  title.textContent = '리포트 ' + reports.length + '건 · 공동작업 ' + links.length + '건';
+  panel.append(title);
+  for (const r of reports) {
+    const button = document.createElement('button');
+    button.className = 'btn';
+    button.textContent = r.report_date + ' · ' + (r.body || '첨부와 댓글').slice(0, 100);
+    button.onclick = () => openTeamReportViewer(r);
+    panel.append(button);
+  }
+  for (const link of links) {
+    const a = document.createElement('a');
+    a.href = link.url;
+    a.textContent = link.title || link.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    panel.append(a);
+  }
 }

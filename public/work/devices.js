@@ -36,6 +36,7 @@ function list(network) {
  ${
    approved
      ? `<p>소속 프로젝트 · ${esc(memberships.join(', ') || '없음')}</p><p class="note">내가 공유 중인 프로젝트 · ${esc(shared.join(', ') || '없음')}</p>
+ <p class="note"><a href="/">홈에서 프로젝트 공유·수락하기 →</a> · 온라인 상태만으로는 업무가 공개되지 않습니다.</p>
  <p>상대가 공개한 프로젝트 · ${esc(d.online ? d.offers.map((o) => o.title).join(', ') || '없음' : '연결 후 확인')}</p>`
      : ''
  }</div>`;

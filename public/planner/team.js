@@ -12,12 +12,27 @@ state.team = {
 
 state.allReportsOwner = ''; // '' = all, '__self' = own only, '<peerName>' = that peer
 
+// Keep archived/legacy data and the encrypted project feeds independent.
+function mergeTeamViews() {
+  const legacy = state.projectId ? null : state.team.legacy;
+  const shared = state.team.shared;
+  state.team.merged = Object.fromEntries(
+    ['categories', 'schedules', 'reports', 'dependencies', 'groups', 'links'].map(key =>
+      [key, (legacy?.[key] || []).concat(shared?.[key] || [])])
+  );
+}
+function memberNames() {
+  return [...new Set([...(state.projectId ? [] : state.team.peers.map(p => p.name)),
+    ...(state.team.shared?.owners || [])])];
+}
+
 // Helper: should merged data (live team peers OR imported archived peers) be
 // shown in integrated views? Returns true if the live team mode is ON, OR if
 // at least one imported peer exists — imported peers are visible regardless
 // of team mode so the archive survives even when team mode is off.
 function teamOn() {
-  if (state.projectId) return state.team.peers.length > 0;
+  if (state.team.shared?.owners.length) return true;
+  if (state.projectId) return false;
   if (state.team.mode === 'ON') return true;
   if (state.archivedPeers && state.archivedPeers.length > 0) return true;
   return false;
@@ -36,12 +51,13 @@ async function loadTeamMerged() {
     if (!res.ok) return;
     const d = await res.json();
     if(state.projectId)return;
-    state.team.merged = {
+    state.team.legacy = {
       categories: d.categories || [],
       schedules: d.schedules || [],
       dependencies: d.dependencies || [],
       reports: d.reports || [],
     };
+    mergeTeamViews();
     state.team.mergedLoadedFor = d.lastSyncAt || null;
     // Re-render anything currently visible so team data appears.
     if (typeof renderCategories === 'function') renderCategories();
@@ -157,7 +173,8 @@ function applyTeamState(data) {
       loadTeamMerged();
     } else if (state.team.mergedLoadedFor !== null) {
       // OFF + 보관된 사람도 없음 → merged 비움
-      state.team.merged = { categories: [], schedules: [], dependencies: [], reports: [] };
+      state.team.legacy = null;
+      mergeTeamViews();
       state.team.mergedLoadedFor = null;
       if (typeof renderCategories === 'function') renderCategories();
       if (typeof renderCategoryView === 'function') renderCategoryView();
@@ -260,7 +277,7 @@ function syncAllReportsOwnerOptions() {
 
   const currentValue = state.allReportsOwner;
   const selfName = (state.team.self && state.team.self.name) || '';
-  const peerNames = state.team.peers.map((p) => p.name);
+  const peerNames = memberNames();
 
   sel.innerHTML = '';
   const opts = [
@@ -304,7 +321,7 @@ function syncAllOwnerOptions() {
 
   const currentValue = state.allOwner;
   const selfName = (state.team.self && state.team.self.name) || '';
-  const peerNames = state.team.peers.map((p) => p.name);
+  const peerNames = memberNames();
 
   sel.innerHTML = '';
   const opts = [
@@ -325,7 +342,9 @@ function syncAllOwnerOptions() {
 if (els.allOwner) {
   els.allOwner.addEventListener('change', () => {
     state.allOwner = els.allOwner.value;
-    renderSchedules();
+    state.memberCategory = null;
+    renderCategories();
+    renderCategoryView();
   });
 }
 
@@ -589,7 +608,7 @@ function enterCommentEditMode(li) {
 }
 
 async function saveCommentEdit(owner, commentId, newBody) {
-  if (state.projectId) return projectComment('edit', commentId, newBody);
+  if ($('#team-report-viewer-modal').dataset.source) return projectComment('edit', commentId, newBody);
   try {
     const res = await fetch('/api/team/comment-edit-out', {
       method: 'POST',
@@ -630,7 +649,7 @@ async function saveCommentEdit(owner, commentId, newBody) {
 }
 
 async function removeOwnComment(owner, commentId) {
-  if (state.projectId) return projectComment('delete', commentId);
+  if ($('#team-report-viewer-modal').dataset.source) return projectComment('delete', commentId);
   try {
     const res = await fetch('/api/team/comment-remove-out', {
       method: 'POST',

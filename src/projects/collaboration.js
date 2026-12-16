@@ -8,19 +8,43 @@ const { checksum, locate } = require('./capture');
 const fs = require('node:fs');
 const chunk = 3 * 1024 * 1024;
 
-// An explicit project report can stand alone. Unassigned legacy reports need
-// a concrete schedule link. A single private/outside link hides the whole body.
-const visible = `SELECT r.id,r.report_date,r.body FROM reports r
- WHERE r.exclude_from_team=0
- AND (EXISTS(SELECT 1 FROM local_reports WHERE item=r.id AND project=@project)
-   OR (NOT EXISTS(SELECT 1 FROM local_reports WHERE item=r.id)
-     AND EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id)))
- AND NOT EXISTS(SELECT 1 FROM report_schedules rs WHERE rs.report_id=r.id
-   AND NOT EXISTS(SELECT 1 FROM project_tasks WHERE project=@project AND schedule=rs.schedule_id))`;
-function visibleReport(project, report) {
-  return !!db.prepare(visible + ' AND r.id=@report').get({ project, report });
+// Categories are shared through public tasks or explicit project membership.
+// A category used only for private tasks cannot disclose its name or description.
+const publishedCategories = `SELECT s.category_id id FROM project_tasks t
+  JOIN schedules s ON s.id=t.schedule WHERE t.project=@project
+  UNION SELECT c.item FROM local_categories c WHERE c.project=@project
+  AND NOT EXISTS(SELECT 1 FROM schedules s WHERE s.category_id=c.item)`;
+
+// Legacy reports can be tagged with just a category. Do not infer ownership
+// from a category used across several projects, or from mixed/outside tags.
+const categoryOnly = `NOT EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id)
+  AND EXISTS(SELECT 1 FROM report_categories WHERE report_id=r.id)
+  AND NOT EXISTS(
+    SELECT 1 FROM report_categories c WHERE c.report_id=r.id AND
+      (c.category_id NOT IN (SELECT id FROM published)
+       OR c.category_id IN (SELECT id FROM elsewhere)))`;
+function visible(paired) {
+  const scope = paired
+    ? `WITH published AS (${publishedCategories}),
+    elsewhere AS (
+      SELECT item id FROM local_categories WHERE project<>@project
+      UNION SELECT s.category_id FROM project_tasks t JOIN schedules s ON s.id=t.schedule WHERE t.project<>@project
+      UNION SELECT s.category_id FROM local_schedules t JOIN schedules s ON s.id=t.item WHERE t.project<>@project
+    )`
+    : '';
+  return `${scope} SELECT r.id,r.report_date,r.body FROM reports r
+    WHERE r.exclude_from_team=0
+    AND (EXISTS(SELECT 1 FROM local_reports WHERE item=r.id AND project=@project)
+      OR (NOT EXISTS(SELECT 1 FROM local_reports WHERE item=r.id)
+        AND (EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id)
+          OR (${paired ? categoryOnly : '0'}))))
+    AND NOT EXISTS(SELECT 1 FROM report_schedules rs WHERE rs.report_id=r.id
+      AND NOT EXISTS(SELECT 1 FROM project_tasks WHERE project=@project AND schedule=rs.schedule_id))`;
 }
-function projectView(project, uid, device) {
+function visibleReport(project, report, paired = false) {
+  return !!db.prepare(visible(paired) + ' AND r.id=@report').get({ project, report });
+}
+function projectView(project, uid, device, paired = false) {
   const view = model.own(project);
   const details = db
     .prepare(
@@ -31,11 +55,19 @@ function projectView(project, uid, device) {
     .all(project);
   const byId = new Map(details.map((d) => [d.id, d]));
   for (const row of view.rows) Object.assign(row, byId.get(row.id));
-  // Only export categories and dependency endpoints represented by public tasks.
+  // A browser account keeps its original, narrower category projection.
   const schedules = new Set(view.rows.map((s) => s.id));
-  const categories = new Set(view.rows.map((s) => s.category_id));
+  const categories = new Set(
+    paired
+      ? db.prepare(publishedCategories).pluck().all({ project })
+      : view.rows.map((s) => s.category_id)
+  );
   view.categories = db
-    .prepare('SELECT id,name,color FROM categories')
+    .prepare(
+      paired
+        ? 'SELECT id,name,color,description FROM categories'
+        : 'SELECT id,name,color FROM categories'
+    )
     .all()
     .filter((c) => categories.has(c.id));
   const allowed = (type, id) => (type === 'schedule' ? schedules : categories).has(id);
@@ -55,7 +87,7 @@ function projectView(project, uid, device) {
   const comments = db.prepare(`SELECT c.id,c.author,c.body,c.created_at,c.acknowledged,a.device=? mine
     FROM report_comments c LEFT JOIN project_comment_auth a ON a.comment=c.id
     WHERE c.report_id=? AND (a.uid IS NULL OR a.uid=?) ORDER BY c.id`);
-  view.reports = db.prepare(visible).all({ project });
+  view.reports = db.prepare(visible(paired)).all({ project });
   const ids = new Set();
   for (const r of view.reports) {
     ids.add(r.id);
@@ -162,7 +194,7 @@ function handle(d, body) {
   if (!g || !require('./team').permitted(g.id)) return { error: 'withdrawn' };
   if (!g.grant_id || model.frozen(g.project)) return { error: 'summary' };
   if (body.part === 'comment' || body.part === 'file') {
-    check(Number.isSafeInteger(body.report) && visibleReport(g.project, body.report));
+    check(Number.isSafeInteger(body.report) && visibleReport(g.project, body.report, true));
     if (body.part === 'comment') {
       check(!require('../team/settings').isFrozen());
       return db.transaction(comment)(d, g, body);
@@ -172,7 +204,18 @@ function handle(d, body) {
   check(Number.isSafeInteger(offset) && offset >= 0 && offset % chunk === 0);
   if (body.part === 'file') return filePart(body);
   check(body.part === 'view');
-  const data = Buffer.from(JSON.stringify(projectView(g.project, g.uid, d.id)));
+  // Sharing with paired members does not grant LAN browser accounts link access.
+  const view = projectView(g.project, g.uid, d.id, true);
+  const cats = new Set(view.categories.map((c) => c.id));
+  view.links = db
+    .prepare(
+      `SELECT l.id,l.title,l.url,l.description,l.tag,l.created_at,l.category_id
+    FROM shared_collab_links s JOIN collab_links l ON l.id=s.item
+    WHERE s.project=? AND l.hidden=0 ORDER BY l.id DESC`
+    )
+    .all(g.project);
+  for (const link of view.links) if (!cats.has(link.category_id)) link.category_id = null;
+  const data = Buffer.from(JSON.stringify(view));
   const revision = checksum(data);
   if (offset === 0 && body.known === revision) return { unchanged: true, revision };
   check(offset < data.length);

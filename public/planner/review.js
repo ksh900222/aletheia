@@ -6,12 +6,12 @@ async function loadSprintGroups() {
   } catch {
     state.sprintGroups = [];
   }
-  if (state.projectId) state.sprintGroups.push(...(state.team.merged.groups || []));
+  state.sprintGroups.push(...(state.team.merged.groups || []));
 }
 
 async function selectSprintReviewView() {
   state.scope = 'sprint-review';
-  if (state.projectId) state.allReportsOwner = '';
+  if (state.projectId || state.team.shared?.owners.length) state.allReportsOwner = '';
   state.selectedCategoryId = null;
   state.expandConnected = false;
   // 진입 시 선택/모드 초기화
@@ -136,7 +136,7 @@ if (els.sprintReviewGroups) {
     const chip = e.target.closest('.sprint-group-chip');
     if (!chip) return;
     state.activeSprintGroupKey = chip.dataset.groupKey;
-    if (state.projectId) state.allReportsOwner = '';
+    if (state.projectId || state.team.shared?.owners.length) state.allReportsOwner = '';
     // 그룹 전환 시 진행 중인 「선택」 편집 모드는 취소.
     state.sprintReview.mode = false;
     state.sprintReview.selected.clear();
@@ -380,6 +380,7 @@ function openTeamReportViewer(r) {
   // handler can route to the right peer and report. For local reports viewed
   // by comment-only users, fall back to self.name (the host's own peer entry)
   // so submitTeamComment → /api/team/comment-out resolves a target.
+  m.dataset.project = r.projectId || '';
   m.dataset.source = r.sourceId || '';
   m.dataset.owner = effectiveOwner;
   m.dataset.reportId = String(r.id);
@@ -445,7 +446,7 @@ function renderCommentsInto(listId, countId, comments, opts) {
     li.appendChild(body);
 
     const actionParts = [];
-    if (editable && (state.projectId ? c.mine : selfName && c.author === selfName)) {
+    if (editable && ('mine' in c ? c.mine : selfName && c.author === selfName)) {
       actionParts.push('<button type="button" class="btn-link" data-action="edit-comment">편집</button>');
       actionParts.push('<button type="button" class="btn-link btn-link-danger" data-action="remove-comment">삭제</button>');
     }
@@ -512,7 +513,7 @@ async function submitTeamComment() {
   }
   if (submitBtn) submitBtn.disabled = true;
   try {
-    if (state.projectId) return await projectComment('add', null, body);
+    if (m.dataset.source) return await projectComment('add', null, body);
     const res = await fetch('/api/team/comment-out', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

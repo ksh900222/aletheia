@@ -276,7 +276,7 @@ function renderCategories() {
   if (els.sprintReviewBtn) {
     els.sprintReviewBtn.classList.toggle('active', state.scope === 'sprint-review');
   }
-  if (state.categories.length === 0 && !state.projectId) {
+  if (!state.categories.length && !state.projectId && !state.team.merged.categories.length) {
     const li = document.createElement('li');
     li.className = 'muted';
     li.textContent = '아직 카테고리가 없습니다';
@@ -299,8 +299,7 @@ function renderCategories() {
   }
 
   // Team-mode: list peer categories below own ones, grouped by owner. They are
-  // labelled with "| <owner>" suffix and not clickable (read-only group; the
-  // integrated views live in 전체 간트 / 전체 리포트).
+  // keyed by owner as different devices can share the same numeric IDs.
   if (teamOn() && state.team.merged.categories.length > 0) {
     const divider = document.createElement('li');
     divider.className = 'muted team-cat-divider';
@@ -313,6 +312,19 @@ function renderCategories() {
     for (const c of state.team.merged.categories) {
       const li = document.createElement('li');
       li.classList.add('team-readonly');
+      if (c.sourceId) {
+        li.setAttribute('role','button');
+        li.tabIndex = 0;
+        li.classList.toggle('active', state.scope === 'all' &&
+          state.memberCategory?.owner === c.owner && state.memberCategory.id === c.id);
+        li.addEventListener('click', () => selectAllView(c));
+        li.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            li.click();
+          }
+        });
+      }
       const swatch = document.createElement('span');
       swatch.className = 'swatch';
       if (c.color) swatch.style.background = c.color;
@@ -332,6 +344,8 @@ function renderCategories() {
 }
 
 function renderCategoryView() {
+  const member = state.scope === 'all' && state.memberCategory;
+  renderMemberCategory(member);
   // Keep the 전체 간트 담당자 dropdown in sync regardless of which branch
   // below runs — the helper hides itself when scope !== 'all' or team mode
   // is OFF, so it's safe to always call.
@@ -373,7 +387,13 @@ function renderCategoryView() {
     els.catDesc.textContent = state.projectId ?
       `내 업무 ${state.allSchedules.length}건 · 팀원 공유 업무 ${state.team.merged.schedules.length}건` :
       `모든 카테고리의 스케줄 (${state.allSchedules.length}건)`;
-    els.scheduleSectionTitle.textContent = '전체 스케줄';
+    if (member) {
+      els.catTitle.textContent = member.name + ' · ' + member.owner;
+      els.catDesc.textContent = member.description || '팀원 공유 카테고리 · 읽기 전용';
+    } else if (!state.projectId && state.team.shared?.owners.length) {
+      els.catDesc.textContent = '내 업무 ' + state.allSchedules.length + '건 · 팀원 공유 업무 ' + state.team.merged.schedules.length + '건';
+    }
+    els.scheduleSectionTitle.textContent = member ? '공유 일정' : '전체 스케줄';
     renderSchedules();
     return;
   }
@@ -460,6 +480,9 @@ function effectiveSchedules() {
     // `owner` field so renderers and lookups can distinguish them.
     if (teamOn() && state.team.merged.schedules.length > 0) {
       base = base.concat(state.team.merged.schedules);
+    }
+    if (state.memberCategory) {
+      base = base.filter(s => s.owner === state.memberCategory.owner && s.category_id === state.memberCategory.id);
     }
     if (state.allOwner) {
       if (state.allOwner === '__self') {
@@ -589,7 +612,7 @@ function emptyScheduleMessage() {
 }
 
 function renderSchedules() {
-  $('#batch-tools').classList.toggle('hidden', !state.canWrite || state.scheduleView==='gantt');
+  $('#batch-tools').classList.toggle('hidden', !state.canWrite || (state.scope==='all' && !!state.memberCategory) || state.scheduleView==='gantt');
   $('#multi-select').checked=false;
   // Update visibility based on viewMode.
   if (els.ganttTodayBtn) {
@@ -667,6 +690,13 @@ function renderSchedules() {
       ${statusCell}
       ${actionsCell}
     `;
+    if (isTeam) {
+      const detail = document.createElement('button');
+      detail.className = 'btn';
+      detail.textContent = '상세';
+      detail.onclick = () => openScheduleModal(s, { readOnly: true });
+      tr.querySelector('.actions').append(detail);
+    }
     els.scheduleRows.appendChild(tr);
   }
 }

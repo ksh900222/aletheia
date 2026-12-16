@@ -18,6 +18,8 @@ const SELECT_COLS = `
     LEFT JOIN categories c ON c.id = l.category_id`;
 
 const memberships = db.prepare('SELECT item,project FROM local_collab_links ORDER BY project');
+const sharing = db.prepare('SELECT item,project FROM shared_collab_links ORDER BY project');
+const sharedFor = db.prepare('SELECT project FROM shared_collab_links WHERE item=? ORDER BY project').pluck();
 const forLink = db.prepare('SELECT project FROM local_collab_links WHERE item=? ORDER BY project').pluck();
 const projectExists = db.prepare('SELECT 1 FROM projects WHERE id=? AND id NOT IN (SELECT project FROM project_freezes)');
 const listStmt = db.prepare(`${SELECT_COLS} ORDER BY l.created_at DESC, l.id DESC`);
@@ -102,7 +104,11 @@ function parseBody(body, existing) {
 router.get('/', (req, res) => {
   const rows = req.home ? listStmt.all().filter(req.home.link) : listStmt.all();
   const byId = new Map(rows.map(row => [row.id, row]));
-  for (const row of rows) row.project_ids = [];
+  for (const row of rows) {
+    row.project_ids = [];
+    row.shared_project_ids = [];
+  }
+  for (const { item, project } of sharing.all()) byId.get(item)?.shared_project_ids.push(project);
   for (const { item, project } of memberships.all()) byId.get(item)?.project_ids.push(project);
   const h = req.query.hidden;
   if (h === '0' || h === '1') {
@@ -116,6 +122,7 @@ router.get('/:id', (req, res) => {
   const row = getStmt.get(Number(req.params.id));
   if (!row) return res.status(404).json({ error: 'not_found' });
   row.project_ids = forLink.all(row.id);
+  row.shared_project_ids = sharedFor.all(row.id);
   res.json(row);
 });
 
@@ -128,15 +135,27 @@ const save = db.transaction((req, existing) => {
       !ids.every(id => Number.isSafeInteger(id) && projectExists.get(id))))
     return { error: 'invalid_project' };
   const v = parsed.value;
+  const selected = req.body?.shared_project_ids;
+  const assigned = ids ?? (existing ? forLink.all(existing.id) : []);
+  if (selected !== undefined && (!Array.isArray(selected) || new Set(selected).size !== selected.length ||
+      !selected.every(id => !v.hidden && assigned.includes(id) && projectExists.get(id))))
+    return { error: 'invalid_project' };
   const fields = [v.url, v.title, v.description, v.category_id, v.tag];
   const id = existing ? existing.id : insertStmt.run(...fields).lastInsertRowid;
   if (existing) updateStmt.run(...fields, v.hidden, id);
+  // Preserve intentional shares only for memberships that survived an edit.
+  const publish = selected ?? sharedFor.all(id).filter(project => assigned.includes(project));
   if (ids !== undefined) {
     db.prepare('DELETE FROM local_collab_links WHERE item=? AND project NOT IN (SELECT project FROM project_freezes)').run(id);
     const attach = db.prepare('INSERT INTO local_collab_links(item,project) VALUES(?,?)');
     for (const project of ids) attach.run(id, project);
   } else if (!existing) req.home?.attach('collab_links', id);
-  return { ...getStmt.get(id), project_ids: forLink.all(id) };
+  if (selected !== undefined || ids !== undefined) {
+    db.prepare('DELETE FROM shared_collab_links WHERE item=?').run(id);
+    const share = db.prepare('INSERT INTO shared_collab_links(item,project) VALUES(?,?)');
+    for (const project of publish) share.run(id, project);
+  }
+  return { ...getStmt.get(id), project_ids: forLink.all(id), shared_project_ids: sharedFor.all(id) };
 });
 
 router.post('/', (req, res) => {

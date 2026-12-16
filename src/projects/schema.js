@@ -41,6 +41,15 @@ CREATE TABLE IF NOT EXISTS project_comment_auth(
  uid TEXT NOT NULL, device TEXT NOT NULL);
 -- Deleting a schedule also drops its report links. Don't let that turn a
 -- previously private or mixed report into a public stand-alone report.
+CREATE TRIGGER IF NOT EXISTS retain_legacy_report_privacy BEFORE DELETE ON schedules BEGIN
+ UPDATE reports SET exclude_from_team=1 WHERE id IN (
+   SELECT rs.report_id FROM report_schedules rs
+   WHERE rs.schedule_id=OLD.id
+     AND EXISTS(SELECT 1 FROM report_categories WHERE report_id=rs.report_id)
+     AND NOT EXISTS(SELECT 1 FROM local_reports WHERE item=rs.report_id)
+     AND NOT EXISTS(SELECT 1 FROM report_schedules WHERE report_id=rs.report_id AND schedule_id<>OLD.id)
+ );
+END;
 CREATE TRIGGER IF NOT EXISTS retain_report_privacy BEFORE DELETE ON schedules BEGIN
  UPDATE reports SET exclude_from_team=1
  WHERE exclude_from_team=0 AND id IN (
@@ -66,6 +75,13 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
  item INTEGER NOT NULL REFERENCES ${table}(id) ON DELETE CASCADE,
  project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  PRIMARY KEY(item,project))`);
+  // Home membership alone never publishes a link. Removing the assignment
+  // or hiding the link revokes the opt-in, even if it is made visible later.
+  db.exec(`CREATE TABLE IF NOT EXISTS shared_collab_links(
+    item INTEGER NOT NULL, project INTEGER NOT NULL, PRIMARY KEY(item,project),
+    FOREIGN KEY(item,project) REFERENCES local_collab_links(item,project) ON DELETE CASCADE);
+    CREATE TRIGGER IF NOT EXISTS unshare_hidden_link AFTER UPDATE OF hidden ON collab_links
+    WHEN NEW.hidden=1 BEGIN DELETE FROM shared_collab_links WHERE item=NEW.id; END;`);
   // Membership outlives sharing, unsubscribing and loss of the paired device.
   db.exec(`CREATE TABLE IF NOT EXISTS project_roster(
     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -102,10 +102,11 @@ function uploadAttachmentLinkHtml(att, opts) {
   const prefix = opts && opts.prefix != null ? opts.prefix : '📎 ';
   const base = (opts && opts.base) || '';
   const name = att.display_name || att.path || '첨부';
-  const downloadUrl = state.projectId && att.memberUrl || uploadFileUrl(base, att.path, false);
+  const memberUrl = /^\/api\/work\/projects\/members\/\d+\/\d+\/\d+\/files\/\d+$/.test(att.memberUrl) && att.memberUrl;
+  const downloadUrl = memberUrl || uploadFileUrl(base, att.path, false);
   const safeName = escapeHtml(name);
   const safeDownload = escapeHtml(downloadUrl);
-  if (!(state.projectId && att.memberUrl) && isHtmlUpload(att)) {
+  if (!memberUrl && isHtmlUpload(att)) {
     const inlineUrl = uploadFileUrl(base, att.path, true);
     return `<a class="${className} att-html-choice" href="${escapeHtml(inlineUrl)}" data-html-choice="1" data-download-url="${safeDownload}" data-inline-url="${escapeHtml(inlineUrl)}" data-name="${safeName}" title="${safeName}">${prefix}${safeName}</a>`;
   }
@@ -115,10 +116,11 @@ function uploadAttachmentLinkHtml(att, opts) {
 function bindUploadAttachmentLink(link, att, base, prefix) {
   const name = att.display_name || att.path || '첨부';
   const labelPrefix = prefix == null ? '📎 ' : prefix;
-  const downloadUrl = state.projectId && att.memberUrl || uploadFileUrl(base, att.path, false);
+  const memberUrl = /^\/api\/work\/projects\/members\/\d+\/\d+\/\d+\/files\/\d+$/.test(att.memberUrl) && att.memberUrl;
+  const downloadUrl = memberUrl || uploadFileUrl(base, att.path, false);
   link.title = name;
   link.textContent = `${labelPrefix}${name}`;
-  if (!(state.projectId && att.memberUrl) && isHtmlUpload(att)) {
+  if (!memberUrl && isHtmlUpload(att)) {
     const inlineUrl = uploadFileUrl(base, att.path, true);
     link.classList.add('att-html-choice');
     link.href = inlineUrl;

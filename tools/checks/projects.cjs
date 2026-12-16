@@ -45,7 +45,7 @@ if (process.argv[2] === 'member') {
   const children = [],
     errors = [];
   let browser;
-  async function member(name, port = 0) {
+  async function member(name, port = 0, blank = false) {
     const dir = path.join(temp, name);
     fs.mkdirSync(dir);
     const child = fork(__filename, ['member', dir, String(port)], { silent: true });
@@ -58,12 +58,17 @@ if (process.argv[2] === 'member') {
       errors.push(e.message);
       console.error(e.message);
     });
-    p.on('dialog', (d) => d.accept());
+    p.on('dialog', (d) => d.accept(d.type() === 'prompt' ? name : undefined));
     await p.route('**/*', (r) => (r.request().url().startsWith(base) ? r.continue() : r.abort()));
     const post = async (route, data) => {
       const result = await p.request.post(base + '/api/' + route, { data });
       assert.ok(result.ok(), await result.text());
     };
+    if (blank) {
+      await p.goto(base + '/work.html#devices');
+      await p.waitForSelector('#issue');
+      return { child, p, base, post };
+    }
     const day = (n) => new Date(Date.now() + 9 * 3600000 + 86400000 * n).toISOString().slice(0, 10);
     await post('categories', { name: '검증 프로젝트' });
     for (const title of [name === '설계' ? '부품 설계' : '시제품 시험', '공유하지 않을 개인 일정']) {
@@ -86,8 +91,151 @@ if (process.argv[2] === 'member') {
     await p.waitForSelector('#issue');
     return { child, p, base };
   }
+  async function emptyReceiver() {
+    // The recipient has never created a category, a schedule or a project.
+    const linux = await member('Linux', 0, true);
+    const { p, base, post } = linux;
+    await post('categories', { name: '시험', description: '성능 검증 범위' });
+    for (const title of ['검증 계획', '개인 일정'])
+      await post('schedules', {
+        title,
+        category_id: 1,
+        planned_start: '2026-01-01',
+        planned_end: '2026-01-05',
+      });
+    await post('reports', {
+      report_date: '2026-01-02',
+      body: '과거 시험 리포트',
+      schedule_ids: [1],
+      category_ids: [1],
+    });
+    await post('work/projects/save', { title: 'VnV', alias: 'Linux', ids: [1], privateIds: [2] });
+    await post('collab-links', { title: '내 링크', url: 'https://example.org/local', project_ids: [1] });
+    const opened = once(linux.child, 'message');
+    await p.fill('#issue [name=name]', 'Linux');
+    await p.click('#issue button');
+    const win = await member('Windows', (await opened)[0], true);
+    const receiver = win.p;
+    const listening = once(win.child, 'message');
+    await receiver.fill('#join [name=name]', 'Windows');
+    await receiver.fill('#join [name=code]', await p.inputValue('#grant-code input'));
+    await receiver.click('#join button');
+    linux.child.send((await listening)[0]);
+    await p.click('[data-approve]');
+    await p.waitForFunction(() =>
+      document.querySelector('#device-list')?.innerText.includes('연결된 기기 · 1')
+    );
+    await receiver.goto(win.base);
+    await receiver.waitForSelector('#home-sync');
+    assert.equal(await receiver.locator('#home-project option').count(), 1);
+    await p.goto(base);
+    await p.selectOption('#home-project', '1');
+    await p.click('#home-offers button');
+    await p.waitForFunction(() =>
+      document.querySelector('#home-received')?.textContent.includes('수락 대기')
+    );
+    await p.click('#collab-btn');
+    await p.click('#collab-add-btn');
+    await p.fill('#collab-form [name=url]', 'https://example.org/shared');
+    await p.fill('#collab-form [name=title]', '시험 문서');
+    await p.selectOption('#collab-form [name=category_id]', '1');
+    assert.ok(!(await p.isChecked('#collab-form [name=share]')));
+    await p.check('#collab-form [name=share]');
+    await p.click('#collab-form [type=submit]');
+    await p.waitForSelector('#collab-modal', { state: 'hidden' });
+    await receiver.click('#home-sync');
+    await receiver.getByRole('button', { name: /VnV 수락하고 열기/ }).click();
+    await receiver.waitForSelector('#category-list [role=button]');
+    assert.equal(await receiver.inputValue('#home-project'), '1');
+    const check = async () => {
+      await receiver.click('#all-view-btn');
+      await receiver.waitForSelector('.gantt-bar[data-owner]');
+      await receiver.waitForFunction(() => {
+        const bar = document.querySelector('.gantt-bar[data-owner]');
+        const box = document.querySelector('#schedule-gantt').getBoundingClientRect();
+        return (
+          bar?.title.includes('검증 계획') &&
+          bar.getBoundingClientRect().left < box.right &&
+          bar.getBoundingClientRect().right > box.left
+        );
+      });
+      assert.doesNotMatch(await receiver.textContent('#schedule-gantt'), /개인 일정/);
+      await receiver.click('#category-list [role=button]');
+      assert.match(await receiver.innerText('#cat-desc'), /성능 검증 범위/);
+      assert.match(await receiver.innerText('#shared-category-records'), /과거 시험 리포트/);
+      await receiver.click('#all-reports-btn');
+      await receiver.locator('#all-reports-content .report-item-body').first().click();
+      assert.match(await receiver.innerText('#team-report-viewer-body'), /과거 시험 리포트/);
+      await receiver.click('#team-report-viewer-modal [data-close]');
+      await receiver.click('#collab-btn');
+      await receiver.waitForSelector('#collab-rows a[href="https://example.org/shared"]');
+      assert.doesNotMatch(await receiver.innerText('#collab-rows'), /내 링크/);
+      assert.equal(await receiver.locator('#collab-rows button').count(), 0);
+    };
+    await check();
+    await receiver.selectOption('#home-project', '');
+    await receiver.waitForFunction(() =>
+      document.querySelector('#home-received')?.textContent.includes('VnV')
+    );
+    await check();
+    const shared = p.locator('#collab-rows tr').filter({ hasText: '시험 문서' });
+    await shared.locator('[data-collab-action=hide]').click();
+    await shared.waitFor({ state: 'hidden' });
+    await receiver.click('#home-sync');
+    await receiver.locator('#collab-rows a').waitFor({ state: 'detached' });
+    await receiver.click('#all-reports-btn');
+    await receiver.locator('#all-reports-content .report-item-body').first().click();
+    await receiver.fill('#team-comments-input', '전체 보기 의견');
+    await receiver.click('#team-comments-submit');
+    await receiver.waitForFunction(() =>
+      document.querySelector('#team-report-viewer-modal')?.innerText.includes('전체 보기 의견')
+    );
+    assert.equal(
+      (await (await p.request.get(base + '/api/reports/1')).json()).comments[0].body,
+      '전체 보기 의견'
+    );
+    await receiver.click('#team-report-viewer-modal [data-close]');
+    await receiver.click('#all-view-btn');
+    // New work created on the previously empty PC is visible in reverse after just one acceptance.
+    for (const [route, data] of [
+      ['categories', { name: '상호 검증' }],
+      [
+        'schedules',
+        {
+          title: 'Windows 일정',
+          category_id: 1,
+          planned_start: '2026-12-01',
+          planned_end: '2026-12-04',
+        },
+      ],
+      ['reports', { report_date: '2026-12-01', body: 'Windows 리포트', category_ids: [1] }],
+    ]) {
+      const result = await receiver.request.post(win.base + '/api/' + route, {
+        headers: { 'X-Aletheia-Project': '1' },
+        data,
+      });
+      assert.ok(result.ok(), await result.text());
+    }
+    await p.click('#home-sync');
+    await p.locator('#category-list [role=button]').filter({ hasText: '상호 검증' }).click();
+    await p.waitForSelector('.gantt-bar[data-owner][title*="Windows 일정"]');
+    assert.match(await p.innerText('#shared-category-records'), /Windows 리포트/);
+    const project = (await (await p.request.get(base + '/api/work/projects')).json()).projects[0];
+    await post('work/projects/stop', { id: project.grants[0].id });
+    await receiver.click('#home-sync');
+    await receiver.waitForSelector('.gantt-bar[data-owner]', { state: 'detached' });
+    assert.equal(await receiver.locator('#category-list [role=button]').count(), 0);
+    for (const x of [linux, win]) {
+      await x.p.context().close();
+      x.child.kill();
+    }
+    console.log(
+      'Empty recipient passed: VnV and All, categories, Gantt, reports, comments, explicit links, revocation'
+    );
+  }
   (async () => {
     browser = await chromium.launch();
+    await emptyReceiver();
     const a = await member('설계');
     const opened = once(a.child, 'message');
     await a.p.fill('#issue [name=name]', '설계');

@@ -171,6 +171,8 @@ function vault(base = root) {
         if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='project_grants'").get()) {
           restored.exec('DELETE FROM project_grants');
         }
+        if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='shared_collab_links'").get())
+          restored.exec('DELETE FROM shared_collab_links');
         if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='viewer_projects'").get())
           restored.exec('DELETE FROM viewer_projects');
         if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='devices'").get()) {

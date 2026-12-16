@@ -50,6 +50,11 @@ test('project grants expose only shared records, with comments bound to project 
   const call = (d, params = {}, project = id) =>
     handle(d, { uid: model.project(project).uid, part: 'view', offset: 0, ...params });
   const view = (d, project = id) => JSON.parse(Buffer.from(call(d, {}, project).bytes, 'base64'));
+  db.exec(`INSERT INTO collab_links(url,title,hidden) VALUES
+      ('https://example.org/shared','selected',0),('https://example.org/secret','private',0),
+      ('https://example.org/hidden','hidden',1);
+    INSERT INTO local_collab_links VALUES(1,${id}),(1,${other}),(2,${id}),(3,${id});
+    INSERT INTO shared_collab_links VALUES(1,${id}),(3,${id});`);
   share(a, id);
   assert.equal(call(a).error, 'summary');
   assert.equal(call(b).error, 'withdrawn');
@@ -66,6 +71,21 @@ test('project grants expose only shared records, with comments bound to project 
   assert.throws(() => call(a, { part: 'file', report: 1, attachment: 2 }));
   share(b, id, true);
   share(a, other, true);
+  assert.deepEqual(
+    view(a).links.map((l) => l.title),
+    ['selected']
+  );
+  assert.deepEqual(view(a, other).links, []);
+  assert.equal(
+    require('../src/projects/collaboration').projectView(id, model.project(id).uid, 'web/test').links,
+    undefined
+  );
+  db.exec('UPDATE collab_links SET hidden=1 WHERE id=1; UPDATE collab_links SET hidden=0 WHERE id=1');
+  assert.deepEqual(view(a).links, []);
+  db.exec(
+    `INSERT INTO shared_collab_links VALUES(1,${id}); DELETE FROM local_collab_links WHERE item=1 AND project=${id}`
+  );
+  assert.deepEqual(view(a).links, []);
   const comment = { part: 'comment', report: 1 };
   const challenge = (d, project = id) => call(d, { ...comment, action: 'challenge' }, project).nonce;
   const add = { ...comment, action: 'add', author: 'fake', text: 'hello', nonce: challenge(a) };
@@ -97,4 +117,32 @@ test('project grants expose only shared records, with comments bound to project 
     db.prepare('SELECT count(*) FROM project_collaboration WHERE grant_id=?').pluck().get(grant),
     0
   );
+});
+
+test('paired projects include empty categories and unambiguous category-only reports', () => {
+  const { projectView, visibleReport } = require('../src/projects/collaboration');
+  const project = model.save({ title: 'VnV', alias: 'tester', ids: [] }).id;
+  const uid = model.project(project).uid;
+  db.exec(`INSERT INTO categories(id,name,description) VALUES(70,'empty','about'),(71,'mixed','unrelated'),(72,'private','outside');
+    INSERT INTO local_categories VALUES(70,${project}),(71,${project}),(71,1),(72,${project});
+    INSERT INTO schedules(id,category_id,title,planned_start,planned_end) VALUES(70,72,'outside','2026-01-01','2026-01-02');
+    INSERT INTO local_schedules VALUES(70,${project});
+    INSERT INTO reports(id,report_date,body,exclude_from_team) VALUES
+    (70,'2026-01-01','tag only',0),(71,'2026-01-02','mixed',0),(72,'2026-01-02','hidden',1),
+    (73,'2026-01-02','private',0),(74,'2026-01-02','outside',0);
+    INSERT INTO report_categories VALUES(70,70),(71,70),(71,71),(72,70),(73,70),(74,70);
+    INSERT INTO report_schedules VALUES(73,70);
+    INSERT INTO local_reports VALUES(74,1);`);
+  const view = () => projectView(project, uid, 'device', true);
+  assert.equal(view().categories.find((c) => c.id === 70).description, 'about');
+  assert.ok(!view().categories.some((c) => c.id === 72));
+  assert.deepEqual(
+    view().reports.map((r) => r.id),
+    [70]
+  );
+  assert.ok(visibleReport(project, 70, true));
+  assert.ok(!visibleReport(project, 70));
+  assert.ok(!visibleReport(project, 71, true));
+  db.exec('DELETE FROM schedules WHERE id=70');
+  assert.ok(!visibleReport(project, 73, true));
 });

@@ -23,9 +23,25 @@ function clean(data, uid) {
     return {
       id: c.id,
       name: string(c.name),
+      description: string(c.description ?? ''),
       color: typeof c.color === 'string' && /^#[a-f0-9]{6}$/i.test(c.color) ? c.color : null,
     };
   });
+  view.links = [];
+  for (const link of data.links || []) {
+    if (!id(link?.id) || typeof link.url !== 'string' || !URL.canParse(link.url)) continue;
+    const url = new URL(link.url);
+    if (!['https:', 'http:'].includes(url.protocol) || !url.hostname) continue;
+    view.links.push({
+      id: link.id,
+      url: url.href,
+      title: string(link.title ?? ''),
+      description: string(link.description ?? ''),
+      tag: string(link.tag ?? ''),
+      created_at: string(link.created_at ?? ''),
+      category_id: categories.has(link.category_id) ? link.category_id : null,
+    });
+  }
   const schedules = new Set();
   for (const [i, row] of view.rows.entries()) {
     schedules.add(row.id);
