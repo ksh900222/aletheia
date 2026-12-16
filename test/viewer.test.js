@@ -29,6 +29,7 @@ test('all project schedules are shared, while other projects and write APIs stay
   const id = model.save({ title: 'abc', alias: '담당자', ids: [] }).id;
   const other = model.save({ title: 'private', alias: 'private', ids: [] }).id;
   db.exec("INSERT INTO categories(name) VALUES ('범주'),('private')");
+  db.exec(`INSERT INTO local_categories VALUES(1,${id}),(2,${other})`);
   let cookie = '';
   function call(url, body, method = body ? 'POST' : 'GET', project = id) {
     return fetch(base + url, {
@@ -79,8 +80,39 @@ test('all project schedules are shared, while other projects and write APIs stay
     });
   assert.equal((await createInAll()).status, 201);
   assert.equal(model.own(id).rows.at(-1).title, '전체 보기');
-  db.prepare('INSERT INTO local_categories VALUES(1,?)').run(other);
-  assert.equal((await createInAll()).status, 201);
+  assert.throws(() => db.prepare('INSERT INTO local_categories VALUES(1,?)').run(other), /UNIQUE/);
+  assert.equal((await call('/api/schedules', draft, 'POST', other)).status, 404);
+  assert.equal((await call('/api/schedules/1', undefined, 'GET', other)).status, 404);
+  assert.equal((await call('/api/schedules/1', { category_id: 2 }, 'PUT')).status, 409);
+  assert.equal((await call('/api/schedules/1', undefined, 'DELETE', other)).status, 404);
+  assert.equal(
+    (await call('/api/schedules/batch-status', { items: [{ id: 1 }, { id: 2 }], status: 'done' }))
+      .status,
+    404
+  );
+  assert.equal((await call('/api/schedules/apply', { moves: [{ id: 2 }] })).status, 404);
+  assert.equal(
+    (
+      await call('/api/dependencies', {
+        pred_type: 'schedule',
+        pred_id: 1,
+        succ_type: 'schedule',
+        succ_id: 2,
+        link_type: 'strong',
+      })
+    ).status,
+    400
+  );
+  for (const [project, schedule] of [
+    [id, 1],
+    [other, 2],
+  ]) {
+    assert.equal(
+      (await call('/api/schedules/' + schedule, { priority: 1 }, 'PUT', project)).status,
+      200
+    );
+  }
+  assert.equal(db.prepare('SELECT count(*) FROM schedules WHERE priority=1').pluck().get(), 2);
   assert.equal(model.own(id).rows.length, 3);
   assert.equal(model.own(other).rows.length, 1);
   db.exec(`INSERT INTO dependencies(pred_type,pred_id,succ_type,succ_id,link_type) VALUES('schedule',1,'schedule',3,'strong'),('schedule',1,'schedule',2,'weak');

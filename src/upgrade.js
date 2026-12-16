@@ -108,10 +108,16 @@ function unifySchedules(db) {
   db.exec('DELETE FROM local_schedules WHERE ' + active);
   // Schedules entered via All can have a project-owned category but no direct assignment.
   db.exec(`INSERT INTO project_tasks(project,schedule)
-    SELECT min(c.project),s.id FROM schedules s JOIN local_categories c ON c.item=s.category_id
+    WITH membership AS (
+      SELECT item,project FROM local_categories
+      UNION SELECT s.category_id,t.project FROM schedules s JOIN project_tasks t ON t.schedule=s.id
+      UNION SELECT s.category_id,t.project FROM schedules s JOIN local_schedules t ON t.item=s.id
+    )
+    SELECT c.project,s.id FROM schedules s JOIN local_categories c ON c.item=s.category_id
     WHERE NOT EXISTS(SELECT 1 FROM project_tasks WHERE schedule=s.id)
       AND NOT EXISTS(SELECT 1 FROM local_schedules WHERE item=s.id)
-    GROUP BY s.id HAVING count(*)=1 AND min(c.project) NOT IN (SELECT project FROM project_freezes)`);
+      AND NOT EXISTS(SELECT 1 FROM membership m WHERE m.item=c.item AND m.project<>c.project)
+      AND c.project NOT IN (SELECT project FROM project_freezes)`);
   if (db.pragma('foreign_key_check').length) throw Error('프로젝트 일정 무결성 검사 실패');
 }
 
@@ -136,7 +142,11 @@ function verify(db, before) {
 
 module.exports = function upgrade(db, install) {
   let previous;
+  const isolation = require('./projects/isolation');
+  const rebuild = db.pragma('index_list(categories)').some(index => index.origin === 'u');
   try {
+    // SQLite requires this pragma before BEGIN for a parent-table rebuild.
+    if (rebuild) db.pragma('foreign_keys=OFF');
     db.transaction(() => {
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
@@ -149,6 +159,7 @@ module.exports = function upgrade(db, install) {
       const changed = previous !== version;
       if (changed && tables.length && !db.memory) backup(db);
       const before = changed ? counts(db, tables) : null;
+      if (changed && rebuild) isolation.rebuildCategories(db);
       install();
       if (!changed) return;
       const inbox = privateProject(db);
@@ -159,8 +170,10 @@ module.exports = function upgrade(db, install) {
       db.prepare('INSERT OR REPLACE INTO app_release VALUES(1,?)').run(version);
       verify(db, before);
       unifySchedules(db);
+      isolation.separate(db);
       console.log('[upgrade] verified', previous || 'initial', '→', version);
     }).immediate();
+    if (rebuild) db.pragma('foreign_keys=ON');
   } catch (cause) {
     const error = new Error('DB 업데이트를 중단했습니다. ' + cause.message, { cause });
     // Only a known, older working release may be restarted automatically.

@@ -41,7 +41,7 @@ async function api(t) {
 const check = 'work/projects/check-record',
   freeze = 'admin/freeze',
   archive = 'work/projects/archive';
-const mk = (title) => model.save({ title, alias: '나', ids: [1] }).id;
+const mk = (title,ids=[]) => model.save({ title, alias: '나', ids }).id;
 const peer = (id, code, alias) =>
   model.connect(id, code, {
     source: code.padEnd(32, '1'),
@@ -55,7 +55,7 @@ test('no global freeze, preview excludes other projects, stale approvals and par
   const call = await api(t);
   assert.equal((await call(freeze, {})).status, 400);
   assert.equal((await call('archive/export')).status, 410);
-  const id = mk('A');
+  const id = mk('A',[1]);
   const p = peer(id, 'a', '설계');
   peer(mk('다른 프로젝트'), 'x', 'OUTSIDE');
   let missing;
@@ -124,9 +124,12 @@ async function unpack(res) {
   );
 }
 test('ZIP is project-only, immutable freeze preserves local files and fresh team data without locking shared originals', async (t) => {
+  db.exec(`DELETE FROM projects;
+    INSERT INTO categories(name) VALUES('별도 업무');
+    INSERT INTO schedules(category_id,title,planned_start,planned_end) VALUES(3,'다른 업무','2026-01-01','2026-01-02')`);
   const call = await api(t),
-    id = mk('기록 <A>'),
-    other = mk('B');
+    id = mk('기록 <A>',[1]),
+    other = mk('B',[3]);
   const member = peer(id, 'c', '기존');
   db.exec(`INSERT INTO reports(report_date,body) VALUES('2026-01-01','내 리포트'),('2026-02-01','OUTSIDE');
  INSERT INTO report_schedules VALUES(1,1),(2,2);
@@ -213,7 +216,7 @@ test('ZIP is project-only, immutable freeze preserves local files and fresh team
   online = false;
   fs.unlinkSync(path.join(root, 'sample.txt'));
   const read = async (project) => (await call('schedules', undefined, project)).json();
-  assert.equal((await read(other))[0].title, '원본 변경');
+  assert.equal((await read(other))[0].title, '다른 업무');
   assert.equal((await read(id))[0].title, '공용 업무');
   const publicData = model.publish('out2', model.project(id).uid);
   assert.equal(publicData.rows[0].title, '공용 업무');

@@ -2,12 +2,17 @@ const db = require('../db');
 const scheduler = require('../engine/scheduler');
 const tables = [
   'categories',
+  'local_categories',
   'schedules',
+  'project_tasks',
+  'local_schedules',
+  'project_edges',
   'schedule_tracking',
   'schedule_history',
   'work_info',
   'work_links',
   'reports',
+  'local_reports',
   'attachments',
   'report_comments',
   'report_categories',
@@ -22,17 +27,22 @@ function capture(type, id) {
   const row = collect(type, 'id=?', id)[0];
   if (!row) return;
   if (type === 'reports') {
+    collect('local_reports', 'item=?', id);
     for (const t of ['attachments', 'report_comments', 'report_categories', 'report_schedules'])
       collect(t, 'report_id=?', id);
     collect('sprint_group_members', "group_creator='' AND report_owner='' AND report_id=?", id);
   } else {
     const cat = type === 'categories' ? id : -1;
     if (cat !== -1) {
+      collect('local_categories', 'item=?', id);
       collect('schedules', 'category_id=?', id);
       collect('report_categories', 'category_id=?', id);
     }
     const ids = data.schedules.map((r) => r.id);
     const slots = ids.map(() => '?').join(',') || 'NULL';
+    collect('local_schedules', 'item IN (' + slots + ')', ...ids);
+    collect('project_tasks', 'schedule IN (' + slots + ')', ...ids);
+    collect('project_edges', 'local IN (' + slots + ')', ...ids);
     for (const t of [
       'schedule_tracking',
       'schedule_history',
@@ -64,18 +74,36 @@ function restore(id) {
     const item = db.prepare('SELECT * FROM work_trash WHERE id=?').get(id);
     if (!item) throw Error('복원할 항목이 없습니다.');
     const data = JSON.parse(item.payload);
+    const home = require('../projects/home');
+    for (const link of [...(data.local_categories || []), ...(data.project_tasks || [])])
+      require('../projects/model').editable(link.project);
+    for (const c of data.categories || []) {
+      const project = data.local_categories?.find((l) => l.item === c.id)?.project;
+      if (home.nameTaken(c.name, project))
+        throw Error('해당 프로젝트에 같은 이름의 카테고리가 있습니다.');
+    }
     for (const t of tables)
       for (const row of data[t] || []) {
         if (
           t === 'schedules' &&
           row.priority &&
-          db.prepare('SELECT 1 FROM schedules WHERE priority=?').get(row.priority)
+          db
+            .prepare(
+              `SELECT 1 FROM schedules s LEFT JOIN local_categories c ON c.item=s.category_id
+            WHERE s.priority=? AND c.project IS ?`
+            )
+            .get(row.priority, home.projectOf('category', row.category_id))
         )
           row.priority = null;
         if (t === 'dependencies') {
           for (const side of ['pred', 'succ'])
             if (!scheduler.entityExists(row[side + '_type'], row[side + '_id']))
               throw Error('연결된 일정을 먼저 복원해주세요.');
+          if (
+            home.projectOf(row.pred_type, row.pred_id) !==
+            home.projectOf(row.succ_type, row.succ_id)
+          )
+            throw Error('서로 다른 프로젝트 사이의 연결은 복원할 수 없습니다.');
           if (
             row.link_type === 'strong' &&
             scheduler.wouldCreateCycle(row.pred_type, row.pred_id, row.succ_type, row.succ_id)
@@ -99,6 +127,16 @@ function restore(id) {
         ).run(...columns.map((k) => row[k]));
       }
     const ids = (data.schedules || []).map((r) => r.id);
+    for (const schedule of data.schedules || []) {
+      const owner = home.projectOf('category', schedule.category_id);
+      const saved = data.project_tasks?.find((m) => m.schedule === schedule.id)?.project;
+      if (data.project_tasks && (saved ?? null) !== owner)
+        throw Error('일정과 카테고리의 프로젝트가 다릅니다.');
+      if (!data.project_tasks && owner) {
+        require('../projects/model').editable(owner);
+        home.scope(owner).addSchedule(schedule.id);
+      }
+    }
     if (ids.length) scheduler.recomputeFromScheduleChanges(ids, { forwardOnly: true });
     db.prepare('DELETE FROM work_trash WHERE id=?').run(id);
   })();

@@ -68,8 +68,12 @@ function distances(links, roots) {
   return depth;
 }
 
-function bottlenecks() {
-  const rows = read.all();
+function scopedRows(home) {
+  const rows=read.all();
+  return home ? rows.filter(home.schedule) : rows;
+}
+function bottlenecks(home) {
+  const rows = scopedRows(home);
   const {outgoing, tight, byId, conflicts} = graph(rows);
   const active = rows.filter(r => r.status !== 'done');
   const unfinished = id => byId.get(id).status !== 'done';
@@ -119,7 +123,7 @@ function compare(before, after, roots, cascade) {
     finish:{before:start, after:end, days:start && end ? scheduler.diffDays(start,end) : null}};
 }
 
-function run(body, preview, owner) {
+function run(body, preview, owner, home) {
   const moves = body?.moves;
   if (!Array.isArray(moves) || !moves.length) return {error:'invalid_moves'};
   const rollback = new Error('preview');
@@ -128,7 +132,7 @@ function run(body, preview, owner) {
     return db.transaction(() => {
       const version = computeVersion();
       if (!preview && version !== body.version) return {error:'preview_changed',status:409};
-      const before = read.all(), byId = new Map(before.map(r => [r.id,r]));
+      const before = scopedRows(home), byId = new Map(before.map(r => [r.id,r]));
       const roots = new Set();
       for (const m of moves) {
         if (!m || !byId.has(m.id) || roots.has(m.id) || !isDate(m.planned_start) ||
@@ -141,7 +145,7 @@ function run(body, preview, owner) {
       report = db.scheduleTransaction('edit', () => {
         for (const m of moves) move.run(m.planned_start,m.planned_end,m.id);
         const cascade = scheduler.recomputeFromScheduleChanges(roots);
-        return {version, ...compare(before,read.all(),roots,cascade)};
+        return {version, ...compare(before,scopedRows(home),roots,cascade)};
       })();
       // Unwind the outer transaction, including SQLite triggers, history and revision.
       if (preview) throw rollback;

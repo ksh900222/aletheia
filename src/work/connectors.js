@@ -119,6 +119,9 @@ function importItem(kind, item, category, old) {
   return db.scheduleTransaction('integration', () => {
     if (!date(item.start) || !date(item.end) || item.start > item.end || !item.title?.trim())
       throw Error('가져올 일정의 날짜나 제목을 확인하세요.');
+    const home = require('../projects/home');
+    if (!home.writable({},'category',category) || (old && home.projectOf('category',old.category_id)!==home.projectOf('category',category)))
+      throw Error('선택한 프로젝트에 가져올 수 없습니다.');
     const status = item.status || old?.status || 'pending';
     let id = old?.id;
     if (id) {
@@ -134,6 +137,7 @@ function importItem(kind, item, category, old) {
         )
         .run(category, item.title, item.start, item.end, item.start, item.end, status).lastInsertRowid;
     }
+    if (!old) home.categoryScope(category)?.addSchedule(id);
     bind.run(source(kind), item.key, id);
     if (lookup.get(source(kind), item.key)?.schedule_id !== id)
       throw Error('이미 다른 원본에 연결된 일정입니다.');

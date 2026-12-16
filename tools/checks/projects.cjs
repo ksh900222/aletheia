@@ -108,6 +108,153 @@ if (process.argv[2] === 'member') {
     await p.waitForSelector('#issue');
     return { child, p, base };
   }
+  async function categoryChanges() {
+    const { p, base, post } = await member('카테고리 담당자', 0, true);
+    await post('work/projects/save', { title: 'VnV', alias: '가' });
+    await post('work/projects/save', { title: '검증', alias: '나' });
+    const url = base + '/api/categories/';
+    const headers = { 'X-Aletheia-Project': '1' };
+    const create = (route, data, project) =>
+      p.request.post(base + '/api/' + route, {
+        headers: { 'X-Aletheia-Project': String(project) },
+        data,
+      });
+    const category = { name: '원래 이름', description: '원래 설명', color: '#445566' };
+    const add = (title, project = 1) =>
+      create(
+        'schedules',
+        {
+          category_id: project,
+          title,
+          planned_start: '2026-08-01',
+          planned_end: '2026-08-02',
+        },
+        project
+      );
+    for (const project of [1, 2]) {
+      assert.equal((await create('categories', category, project)).status(), 201);
+      assert.equal((await create('categories', category, project)).status(), 409);
+      assert.equal((await add('공통', project)).status(), 201);
+      assert.equal(
+        (
+          await create(
+            'reports',
+            {
+              body: '보존할 기록',
+              report_date: '2026-08-01',
+              schedule_ids: [project],
+              category_ids: [project],
+            },
+            project
+          )
+        ).status(),
+        201
+      );
+    }
+    await add('첫 번째');
+    await p.goto(base);
+    await p.getByText('원래 이름 · VnV', { exact: true }).first().waitFor();
+    await p.getByText('원래 이름 · 검증', { exact: true }).first().waitFor();
+    assert.equal((await p.request.get(url + '2/impact', { headers })).status(), 404);
+    assert.equal(
+      (await p.request.put(url + '2', { headers, data: { name: '금지' } })).status(),
+      404
+    );
+    assert.equal((await p.request.delete(url + '2', { headers })).status(), 404);
+    assert.equal((await p.request.delete(url + '1', { headers })).status(), 409);
+    await p.goto(base);
+    await p.selectOption('#home-project', '1');
+    await p.locator('#category-list li').filter({ hasText: '원래 이름' }).click();
+    await p.click('#edit-category-btn');
+    await p.waitForSelector('#category-form');
+    const form = p.locator('#category-form');
+    const field = (name) => form.locator('[name=' + name + ']');
+    assert.equal(await field('name').inputValue(), '원래 이름');
+    assert.equal(await field('description').inputValue(), '원래 설명');
+    assert.equal(await field('color').inputValue(), '#445566');
+    assert.match(await p.innerText('#category-usage'), /^VnV$/);
+    await field('name').fill('변경된 이름');
+    await field('description').fill('변경된 설명');
+    await field('color').fill('#318772');
+    await form.locator('[type=submit]').click();
+    await p.waitForFunction(
+      () => document.querySelector('#cat-title').textContent === '변경된 이름'
+    );
+    assert.equal(await p.innerText('#cat-desc'), '변경된 설명');
+    await p.reload();
+    await p.locator('#category-list li').filter({ hasText: '변경된 이름' }).click();
+    await p.click('#edit-category-btn');
+    await p.waitForSelector('#category-form');
+    assert.equal(await field('color').inputValue(), '#318772');
+    await form.locator('[data-close]').click();
+    await p.click('#delete-category-btn');
+    const dialog = p.locator('#category-delete');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /총 2건/);
+    assert.deepEqual(await dialog.locator('li').allTextContents(), ['VnV2건']);
+    if (process.env.CATEGORY_PREVIEW)
+      await dialog.screenshot({ path: process.env.CATEGORY_PREVIEW });
+    await dialog.locator('[value=cancel]').click();
+    assert.equal((await p.request.get(url + '1')).status(), 200);
+    await p.click('#delete-category-btn');
+    await dialog.waitFor();
+    await add('추가 일정');
+    const remove = async () => {
+      const result = p.waitForResponse(
+        (r) => r.url() === url + '1' && r.request().method() === 'DELETE'
+      );
+      await dialog.locator('[value=delete]').click();
+      return (await result).status();
+    };
+    assert.equal(await remove(), 409);
+    assert.equal((await p.request.get(url + '1')).status(), 200);
+    await p.click('#delete-category-btn');
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /총 3건/);
+    assert.equal(await remove(), 204);
+    await p.waitForSelector('#category-view', { state: 'hidden' });
+    assert.deepEqual(
+      (await (await p.request.get(url)).json()).map((c) => c.name),
+      ['원래 이름']
+    );
+    const remaining = await (await p.request.get(base + '/api/schedules')).json();
+    assert.deepEqual(
+      remaining.map((s) => s.id),
+      [2]
+    );
+    const second = await (await p.request.get(url + '2')).json();
+    assert.equal(second.color, category.color);
+    assert.equal(second.description, category.description);
+    const reports = await (
+      await p.request.get(base + '/api/reports', { headers: { 'X-Aletheia-Project': '2' } })
+    ).json();
+    assert.equal(reports[0].schedules[0].id, 2);
+    assert.equal(
+      (await (await p.request.get(base + '/api/reports')).json())[0].body,
+      '보존할 기록'
+    );
+    const admin = await (await p.request.get(base + '/api/work/admin')).json();
+    await post('work/admin/recover', { id: admin.trash[0].id });
+    const restored = await (await p.request.get(base + '/api/schedules', { headers })).json();
+    assert.deepEqual(
+      restored.map((s) => s.id),
+      [1, 3, 4]
+    );
+    assert.equal((await (await p.request.get(url, { headers })).json())[0].name, '변경된 이름');
+    await p.selectOption('#home-project', '');
+    await p.getByText('원래 이름 · 검증', { exact: true }).first().waitFor();
+    await p.click('#add-category-btn');
+    await p.selectOption('#category-project', '1');
+    await field('name').fill('전체에서 추가');
+    await form.locator('[type=submit]').click();
+    await p.getByText('전체에서 추가 · VnV', { exact: true }).first().waitFor();
+    const listed = await (await p.request.get(url, { headers })).json();
+    assert.equal(listed.at(-1).name, '전체에서 추가');
+    await p.close();
+    console.log(
+      'Category changes passed: name, color, description, project boundaries, preview, cancel, stale and confirmed deletion'
+    );
+  }
   async function emptyReceiver() {
     // The recipient has never created a category, a schedule or a project.
     const linux = await member('Linux', 0, true);
@@ -220,6 +367,8 @@ if (process.argv[2] === 'member') {
       });
       assert.doesNotMatch(await receiver.textContent('#schedule-gantt'), /개인 일정/);
       await receiver.click('#category-list [role=button]');
+      assert.equal(await receiver.isVisible('#edit-category-btn'), false);
+      assert.equal(await receiver.isVisible('#delete-category-btn'), false);
       assert.match(await receiver.innerText('#cat-desc'), /성능 검증 범위/);
       assert.match(await receiver.innerText('#shared-category-records'), /과거 시험 리포트/);
       await receiver.click('#all-reports-btn');
@@ -297,6 +446,7 @@ if (process.argv[2] === 'member') {
   }
   (async () => {
     browser = await chromium.launch();
+    await categoryChanges();
     await emptyReceiver();
     const a = await member('설계');
     const opened = once(a.child, 'message');
@@ -536,7 +686,6 @@ if (process.argv[2] === 'member') {
     const second = await create('work/projects/save', {
       title: '동결 검증',
       alias: '설계',
-      ids: [1],
     });
     const network = await (await home.request.get(a.base + '/api/work/projects')).json();
     const received = network.projects[0].members[0];

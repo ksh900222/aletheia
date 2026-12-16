@@ -141,7 +141,7 @@ const els = {
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-async function api(method, url, body) {
+async function api(method, url, body, projectId = state.projectId) {
   // Short-circuit write attempts when the client is known to lack write
   // permission. The server enforces this regardless, but doing it here too
   // turns a confusing "HTTP 403" alert into a clear Korean message and
@@ -152,8 +152,8 @@ async function api(method, url, body) {
     throw err;
   }
   const opts = { method, headers: {} };
-  if(state.projectId && /^\/api\/(categories|schedules|dependencies|reports|collab-links|sprint-groups|attachments)(?:\/|\?|$)/.test(url))
-    opts.headers['X-Aletheia-Project']=String(state.projectId);
+  if(projectId && /^\/api\/(categories|schedules|dependencies|reports|collab-links|sprint-groups|attachments)(?:\/|\?|$)/.test(url))
+    opts.headers['X-Aletheia-Project']=String(projectId);
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -268,6 +268,9 @@ const plannerAuth = (async () => {
   }
 })();
 
+function categoryLabel(c) {
+  return !state.projectId && c.projectName ? c.name + ' · ' + c.projectName : c.name;
+}
 function renderCategories() {
   els.categoryList.innerHTML = '';
   els.collabBtn.classList.toggle('active', state.scope === 'collab');
@@ -292,7 +295,7 @@ function renderCategories() {
     swatch.className = 'swatch';
     if (c.color) swatch.style.background = c.color;
     const name = document.createElement('span');
-    name.textContent = c.name;
+    name.textContent = categoryLabel(c);
     li.append(swatch, name);
     li.addEventListener('click', () => selectCategory(c.id));
     els.categoryList.appendChild(li);
@@ -656,7 +659,7 @@ function renderSchedules() {
     const days = daysBetweenInclusive(s.planned_start, s.planned_end);
     const cat = findCategoryForSchedule(s);
     const catBg = (cat && cat.color) || '#c9a55a';
-    const catCell = `<td class="all-view-only"><span class="cat-tag" style="background:${catBg}; color:${inkOn(catBg)};">${escapeHtml((cat && cat.name) || '?')}</span></td>`;
+    const catCell = `<td class="all-view-only"><span class="cat-tag" style="background:${catBg}; color:${inkOn(catBg)};">${escapeHtml(cat ? categoryLabel(cat) : '?')}</span></td>`;
     const isExtra = !isTeam && !baseIdSet.has(s.id);
     const tr = document.createElement('tr');
     if (isExtra) tr.style.opacity = '0.85';

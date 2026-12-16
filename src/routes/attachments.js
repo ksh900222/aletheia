@@ -126,8 +126,10 @@ router.delete('/attachments/:id', (req, res) => {
   const id = Number(req.params.id);
   const att = getAttachment.get(id);
   if (!att) return res.status(404).json({ error: 'not_found' });
-  if (att.kind === 'upload') unlinkSilent(att.path);
   deleteAttachment.run(id);
+  // Project-specific report copies may still reference the same immutable upload.
+  if (att.kind === 'upload' && !db.prepare("SELECT 1 FROM attachments WHERE kind='upload' AND path=?").get(att.path))
+    unlinkSilent(att.path);
   res.status(204).end();
 });
 

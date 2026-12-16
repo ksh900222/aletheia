@@ -3,12 +3,12 @@ function populateEntitySelect(selectEl, type) {
   selectEl.innerHTML = '';
   const items =
     type === 'category'
-      ? state.categories.map((c) => ({ id: c.id, label: c.name }))
+      ? state.categories.map((c) => ({ id: c.id, label: categoryLabel(c) }))
       : state.allSchedules.map((s) => {
           const cat = state.categories.find((c) => c.id === s.category_id);
           return {
             id: s.id,
-            label: `${cat ? cat.name + ' / ' : ''}${s.title}`,
+            label: `${cat ? categoryLabel(cat) + ' / ' : ''}${s.title}`,
           };
         });
   for (const it of items) {
@@ -103,12 +103,12 @@ function entitiesInRelation(typeA, idA, typeB, idB) {
 function entityOptionsExcluding(type, exclusions) {
   const items =
     type === 'category'
-      ? state.categories.map((c) => ({ id: c.id, label: c.name }))
+      ? state.categories.map((c) => ({ id: c.id, label: categoryLabel(c) }))
       : state.allSchedules.map((s) => {
           const cat = state.categories.find((c) => c.id === s.category_id);
           return {
             id: s.id,
-            label: `${cat ? cat.name + ' / ' : ''}${s.title}`,
+            label: `${cat ? categoryLabel(cat) + ' / ' : ''}${s.title}`,
           };
         });
   return items.filter(
@@ -166,8 +166,8 @@ function depCreateRefresh() {
     currentOpts = state.selectedCategoryId
       ? state.categories
           .filter((c) => c.id === state.selectedCategoryId)
-          .map((c) => ({ id: c.id, label: c.name }))
-      : state.categories.map((c) => ({ id: c.id, label: c.name }));
+          .map((c) => ({ id: c.id, label: categoryLabel(c) }))
+      : state.categories.map((c) => ({ id: c.id, label: categoryLabel(c) }));
   } else {
     currentOpts = state.allSchedules
       .filter(
@@ -178,7 +178,7 @@ function depCreateRefresh() {
         const cat = state.categories.find((c) => c.id === s.category_id);
         return {
           id: s.id,
-          label: `${cat ? cat.name + ' / ' : ''}${s.title}`,
+          label: `${cat ? categoryLabel(cat) + ' / ' : ''}${s.title}`,
         };
       });
   }

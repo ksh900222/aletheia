@@ -328,3 +328,100 @@ test('adding invitation decisions preserves pending requests and keeps refusals 
   assert.deepEqual(next.pragma('foreign_key_check'), []);
   next.close();
 });
+
+test('0.2.16 splits shared categories and schedules, retaining reports, uploads, history and local edges', (t) => {
+  const { root, open, boot } = fixture(t);
+  boot();
+  const db = open();
+  // Reproduce the previous schema, including the auto-index on categories.name.
+  const ddl = db.prepare("SELECT sql FROM sqlite_master WHERE name='categories'").pluck().get();
+  db.exec(`PRAGMA foreign_keys=OFF;
+    PRAGMA legacy_alter_table=ON;
+    DROP INDEX category_owner;
+    DROP INDEX schedule_owner;
+    DROP TABLE categories;
+    ${ddl.replace(/name\s+TEXT NOT NULL/, 'name TEXT NOT NULL UNIQUE')};
+    PRAGMA legacy_alter_table=OFF;
+    PRAGMA foreign_keys=ON;
+    UPDATE app_release SET version='0.2.16';
+    INSERT INTO projects(uid,name,alias) VALUES('a','VnV','나'),('b','Lab','나');
+    INSERT INTO categories(name,color) VALUES('시험','#445566');
+    INSERT INTO categories(id,name) VALUES(20,'삭제됨');
+    DELETE FROM categories WHERE id=20;
+    INSERT INTO local_categories VALUES(1,1);
+    INSERT INTO schedules(category_id,title,planned_start,planned_end) VALUES
+      (1,'공통','2026-01-01','2026-01-02'),(1,'A','2026-01-01','2026-01-02'),
+      (1,'B','2026-01-01','2026-01-02'),(1,'미지정','2026-01-01','2026-01-02');
+    INSERT INTO project_tasks VALUES(1,1),(2,1),(1,2),(2,3);
+    INSERT INTO work_info VALUES(1,'나',3,NULL,0);
+    INSERT INTO schedule_history(schedule_id,source,changes) VALUES(1,'edit','{}');
+    UPDATE schedule_tracking SET performed_start='2026-01-02' WHERE schedule_id=1;
+    INSERT INTO dependencies(pred_type,pred_id,succ_type,succ_id,link_type) VALUES
+      ('schedule',1,'schedule',2,'strong'),('schedule',1,'schedule',3,'strong'),
+      ('schedule',2,'schedule',3,'strong');
+    INSERT INTO reports(report_date,body) VALUES('2026-01-01','기존'),('2026-01-01','비공개 혼합'),('2026-01-01','태그만');
+    INSERT INTO report_categories VALUES(1,1),(3,1);
+    INSERT INTO report_schedules VALUES(1,1),(2,1),(2,2),(2,3);
+    INSERT INTO attachments(report_id,kind,path,display_name) VALUES(1,'upload','test','테스트');
+    INSERT INTO report_comments(report_id,author,body) VALUES(1,'나','댓글');
+    INSERT INTO collab_links(url,title,category_id) VALUES('https://example.org','기록',1);`);
+  db.close();
+  boot();
+  boot();
+  const next = open();
+  t.after(() => next.close());
+  assert.equal(vault(root).list().items.length, 1);
+  const rows = (q) => next.prepare(q).raw().all();
+  assert.deepEqual(
+    rows(
+      `SELECT c.id,l.project,c.name,c.color FROM categories c LEFT JOIN local_categories l ON l.item=c.id ORDER BY c.id`
+    ),
+    [
+      [1, 1, '시험', '#445566'],
+      [21, 2, '시험', '#445566'],
+      [22, null, '시험', '#445566'],
+    ]
+  );
+  assert.deepEqual(rows('SELECT id,category_id FROM schedules ORDER BY id'), [
+    [1, 1],
+    [2, 1],
+    [3, 21],
+    [4, 22],
+    [5, 21],
+  ]);
+  assert.deepEqual(rows('SELECT pred_id,succ_id FROM dependencies ORDER BY id'), [
+    [1, 2],
+    [5, 3],
+  ]);
+  assert.deepEqual(rows('SELECT pred_id,succ_id FROM archived_project_dependencies'), [[2, 3]]);
+  assert.deepEqual(
+    rows(`SELECT t.project,s.id,rc.category_id,r.body,a.display_name,c.body,h.source,w.hours,b.performed_start
+    FROM project_tasks t JOIN schedules s ON s.id=t.schedule JOIN report_schedules rs ON rs.schedule_id=s.id
+    JOIN reports r ON r.id=rs.report_id JOIN report_categories rc ON rc.report_id=r.id
+    JOIN attachments a ON a.report_id=r.id JOIN report_comments c ON c.report_id=r.id
+    JOIN schedule_history h ON h.schedule_id=s.id JOIN work_info w ON w.schedule_id=s.id
+    JOIN schedule_tracking b ON b.schedule_id=s.id ORDER BY t.project`),
+    [
+      [1, 1, 1, '기존', '테스트', '댓글', 'edit', 3, '2026-01-02'],
+      [2, 5, 21, '기존', '테스트', '댓글', 'edit', 3, '2026-01-02'],
+    ]
+  );
+  assert.deepEqual(rows('SELECT id FROM reports WHERE exclude_from_team=1 ORDER BY id'), [
+    [2],
+    [3],
+  ]);
+  assert.deepEqual(rows('SELECT project FROM collab_membership ORDER BY project'), [[1], [2]]);
+  assert.deepEqual(rows('SELECT * FROM shared_collab_links'), []);
+  assert.throws(() => next.exec('INSERT INTO project_tasks VALUES(1,5)'), /UNIQUE/);
+  assert.throws(() => next.exec('INSERT INTO local_categories VALUES(21,1)'), /UNIQUE/);
+  next.exec('DELETE FROM categories WHERE id=1');
+  assert.deepEqual(rows('SELECT schedule FROM project_tasks WHERE project=2 ORDER BY schedule'), [
+    [3],
+    [5],
+  ]);
+  assert.deepEqual(
+    rows('SELECT report_id FROM report_schedules WHERE schedule_id=5 ORDER BY report_id'),
+    [[2], [4]]
+  );
+  assert.deepEqual(next.pragma('foreign_key_check'), []);
+});

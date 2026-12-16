@@ -19,25 +19,51 @@ function reportCascade(cascade) {
 }
 
 // ---------- Category modal ----------
-function openCategoryModal(category) {
+function openCategoryModal(impact) {
+  const category = impact?.category;
+  const form = els.categoryForm;
   els.categoryModalTitle.textContent = category ? '카테고리 편집' : '카테고리 추가';
-  els.categoryForm.reset();
-  els.categoryForm.dataset.editId = category ? category.id : '';
-  if (category) {
-    els.categoryForm.name.value = category.name || '';
-    els.categoryForm.description.value = category.description || '';
-    els.categoryForm.color.value = category.color || '#4f8cff';
-  } else {
-    els.categoryForm.color.value = '#4f8cff';
+  form.reset();
+  form.dataset.editId = category?.id || '';
+  form.dataset.token = impact?.token || '';
+  form.elements.namedItem('name').value = category?.name || '';
+  form.elements.description.value = category?.description || '';
+  form.elements.color.value = category?.color || '#4f8cff';
+  const project = $('#category-project');
+  project.replaceChildren(new Option('프로젝트 미지정', ''));
+  if (!impact && !state.projectId) {
+    for (const option of $('#home-project').options) {
+      if (option.value && !option.dataset.frozen) project.add(new Option(option.text, option.value));
+    }
   }
+  $('#category-project-field').classList.toggle('hidden', project.options.length < 2);
+  $('#category-usage').textContent = impact
+    ? (impact.project?.name || '프로젝트 미지정')
+    : (state.projectName || '');
   els.categoryModal.classList.remove('hidden');
 }
 function closeCategoryModal() { els.categoryModal.classList.add('hidden'); }
 
-els.addCategoryBtn.addEventListener('click', () => openCategoryModal(null));
+els.addCategoryBtn.addEventListener('click', () => {
+  els.categoryForm.dataset.fromTaskSched = '';
+  openCategoryModal(null);
+});
+async function inspectCategory(button, show) {
+  const id = state.selectedCategoryId;
+  if (!state.canWrite || state.scope !== 'category' || !id) return;
+  button.disabled = true;
+  try {
+    const impact = await api('GET', '/api/categories/' + id + '/impact');
+    if (state.scope === 'category' && state.selectedCategoryId === id) await show(impact);
+  } catch (err) {
+    showToast(mapServerError(err), 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
 els.editCategoryBtn.addEventListener('click', () => {
-  const c = state.categories.find((x) => x.id === state.selectedCategoryId);
-  if (c) openCategoryModal(c);
+  els.categoryForm.dataset.fromTaskSched = '';
+  inspectCategory(els.editCategoryBtn, openCategoryModal);
 });
 
 // 「전체 간트/리포트에서 숨기기」 토글 — 현재 선택된 카테고리에 대해 PUT.
@@ -58,14 +84,40 @@ if (els.catHideToggle) {
     }
   });
 }
-els.deleteCategoryBtn.addEventListener('click', async () => {
-  const c = state.categories.find((x) => x.id === state.selectedCategoryId);
-  if (!c) return;
-  if (!confirm(`"${c.name}" 카테고리를 삭제하시겠습니까? (포함된 스케줄도 함께 삭제됩니다)`)) return;
-  await api('DELETE', `/api/categories/${c.id}`);
-  state.selectedCategoryId = null;
-  state.schedules = [];
-  await refreshAll();
+function confirmCategoryDeletion({ category, project, total }) {
+  const dialog = $('#category-delete');
+  const list = $('#category-delete-list');
+  list.replaceChildren();
+  const add = (label, count) => {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    const number = document.createElement('span');
+    name.textContent = label;
+    number.textContent = count + '건';
+    row.append(name, number);
+    list.append(row);
+  };
+  add(project?.name || '프로젝트 미지정',total);
+  $('#category-delete-summary').textContent =
+    '「' + category.name + '」 카테고리와 내 일정 총 ' + total + '건을 삭제할까요?';
+  $('#category-delete-note').textContent = '프로젝트와 리포트 본문은 유지됩니다.';
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'delete'), { once: true });
+  });
+}
+els.deleteCategoryBtn.addEventListener('click', () => {
+  inspectCategory(els.deleteCategoryBtn, async (impact) => {
+    if (!(await confirmCategoryDeletion(impact))) return;
+    await api('DELETE', '/api/categories/' + impact.category.id, { token: impact.token });
+    state.selectedCategoryId = null;
+    state.schedules = [];
+    state.reports = [];
+    await refreshAll();
+    queueSaveLastView();
+    showToast('카테고리를 삭제했습니다.');
+  });
 });
 
 els.categoryForm.addEventListener('submit', async (e) => {
@@ -84,9 +136,10 @@ els.categoryForm.addEventListener('submit', async (e) => {
     try {
       let saved;
       if (editId) {
+        payload.token = els.categoryForm.dataset.token;
         saved = await api('PUT', `/api/categories/${editId}`, payload);
       } else {
-        saved = await api('POST', '/api/categories', payload);
+        saved = await api('POST', '/api/categories', payload, state.projectId || $('#category-project').value);
       }
       closeCategoryModal();
       if (fromTaskSched) {
@@ -100,9 +153,9 @@ els.categoryForm.addEventListener('submit', async (e) => {
         return;
       }
       await refreshAll();
-      selectCategory(saved.id);
+      await selectCategory(saved.id);
     } catch (err) {
-      alert(`저장 실패: ${mapServerError(err)}`);
+      alert(err.message === 'name_exists' ? '이미 사용 중인 카테고리 이름입니다.' : mapServerError(err));
     }
   });
 });
@@ -240,9 +293,11 @@ els.scheduleForm.addEventListener('submit', async (e) => {
     // 우선순위 1~3 은 스케줄 하나씩만 가질 수 있다. 다른 스케줄이 이미
     // 갖고 있으면 서버가 자동 이전하므로, 옮기기 전에 사용자에게 확인.
     if (priority) {
+      const projectOf = (id) => state.categories.find(c=>c.id===Number(id))?.projectId;
       const holder = state.allSchedules.find(
         (s) =>
           s.priority === priority &&
+          projectOf(s.category_id) === projectOf(categoryId) &&
           !s.owner &&
           String(s.id) !== String(editId)
       );

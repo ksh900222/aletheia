@@ -226,7 +226,7 @@ async function loadCategoriesIntoSchedSelect() {
   for (const c of cats) {
     const opt = document.createElement('option');
     opt.value = String(c.id);
-    opt.textContent = c.name;
+    opt.textContent = categoryLabel(c);
     sel.appendChild(opt);
   }
   if (previous && cats.some((c) => String(c.id) === previous)) {

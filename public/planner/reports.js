@@ -71,7 +71,7 @@ function renderReportCategoryChecks(checked) {
     // paths uniformly — `pointer-events: none` on the input alone misses
     // the label-click path since the input is nested inside its <label>.
     if (!state.canWrite) cb.disabled = true;
-    lbl.append(cb, document.createTextNode(' ' + c.name));
+    lbl.append(cb, document.createTextNode(' ' + categoryLabel(c)));
     els.reportCategoryChecks.appendChild(lbl);
   }
 }

@@ -47,8 +47,6 @@ async function initHomeProject() {
     document.body.classList.add('project-scope');
     els.allViewBtn.textContent = '프로젝트 간트';
     els.allReportsBtn.textContent = '프로젝트 리포트';
-    els.deleteCategoryBtn.classList.add('hidden');
-    els.editCategoryBtn.classList.add('hidden');
   }
   const tools = $('#home-tools');
   document.addEventListener('click', (event) => {

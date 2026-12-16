@@ -31,8 +31,9 @@ test('project grants expose only shared records, with comments bound to project 
       (1,'local_path','/private/name','private'),(2,'upload','secret','private'),(3,'upload','secret','private');`);
   const create = (title) => model.save({ title, alias: 'owner', ids: [1] }).id;
   const id = create('project'),
-    other = create('other');
-  db.exec(`INSERT INTO local_reports VALUES(4,${other}),(5,${id}),(7,${id})`);
+    other = model.save({title:'other',alias:'owner'}).id;
+  assert.throws(()=>create('duplicate'), /다른 프로젝트/);
+  db.exec(`INSERT INTO local_reports VALUES(1,${id}),(4,${other}),(5,${id}),(7,${id})`);
   const device = () => {
     const d = { id: hex(16), label: 'same name' };
     db.prepare("INSERT INTO devices VALUES(?,?,?,?,'approved',0)").run(
@@ -99,7 +100,8 @@ test('project grants expose only shared records, with comments bound to project 
   assert.equal(c.author, a.label);
   assert.equal(c.mine, 1);
   assert.equal(view(b).reports[0].comments[0].mine, 0);
-  assert.equal(view(a, other).reports[0].comments.length, 0);
+  assert.ok(!view(a, other).reports.some(r=>r.id===1));
+  assert.throws(()=>challenge(a, other));
   const del = { ...comment, id: c.id, action: 'delete' };
   assert.throws(() => call(b, { ...del, nonce: challenge(b) }));
   assert.throws(() => call(a, { ...del, nonce: challenge(a, other) }, other));
@@ -128,7 +130,7 @@ test('paired projects include empty categories and unambiguous category-only rep
   const project = model.save({ title: 'VnV', alias: 'tester', ids: [] }).id;
   const uid = model.project(project).uid;
   db.exec(`INSERT INTO categories(id,name,description) VALUES(70,'empty','about'),(71,'mixed','unrelated'),(72,'private','outside');
-    INSERT INTO local_categories VALUES(70,${project}),(71,${project}),(71,1),(72,${project});
+    INSERT INTO local_categories VALUES(70,${project}),(71,1),(72,${project});
     INSERT INTO schedules(id,category_id,title,planned_start,planned_end) VALUES(70,72,'outside','2026-01-01','2026-01-02');
     INSERT INTO local_schedules VALUES(70,${project});
     INSERT INTO reports(id,report_date,body,exclude_from_team) VALUES

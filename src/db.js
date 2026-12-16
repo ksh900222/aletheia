@@ -21,7 +21,7 @@ function install() {
   db.exec(`
   CREATE TABLE IF NOT EXISTS categories (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    name         TEXT NOT NULL UNIQUE,
+    name         TEXT NOT NULL,
     description  TEXT,
     color        TEXT,
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))

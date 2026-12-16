@@ -85,10 +85,15 @@ function clone({ category_id, name, start }) {
       .prepare('SELECT * FROM schedules WHERE category_id=? ORDER BY planned_start,id')
       .all(category_id);
     if (!rows.length) throw Error('원본 일정이 없습니다.');
+    const home = require('../projects/home');
+    const scope = home.categoryScope(category_id);
+    if (!home.writable({},'category',category_id) || home.nameTaken(name.trim(),scope?.project))
+      throw Error('프로젝트 또는 카테고리 이름을 확인하세요.');
     const offset = scheduler.diffDays(rows[0].planned_start, start);
     const id = db
       .prepare('INSERT INTO categories(name,color) SELECT ?,color FROM categories WHERE id=?')
       .run(name.trim(), category_id).lastInsertRowid;
+    scope?.attach('categories',id);
     const insert =
       db.prepare(`INSERT INTO schedules(category_id,title,description,planned_start,planned_end,actual_start,actual_end)
      VALUES(?,?,?,?,?,?,?)`);
@@ -97,6 +102,7 @@ function clone({ category_id, name, start }) {
       const a = add(s.planned_start, offset),
         b = add(s.planned_end, offset);
       map.set(s.id, insert.run(id, s.title, s.description, a, b, a, b).lastInsertRowid);
+      scope?.addSchedule(map.get(s.id));
     }
     const link =
       db.prepare(`INSERT INTO dependencies(pred_type,pred_id,succ_type,succ_id,link_type,on_delay,relation,lag_days)

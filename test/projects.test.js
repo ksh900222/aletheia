@@ -140,6 +140,7 @@ test('unclaimed invitations and pending requests expire', (t) => {
   assert.equal(devices.needed(), false);
 });
 test('a foreign schedule can only propose changes; keep, preview, offline and stale decisions cannot move local work', () => {
+  db.exec('DELETE FROM projects');
   const id = create('제어'),
     peer = model.connect(id, 'second', remote);
   const p = model.source(peer);

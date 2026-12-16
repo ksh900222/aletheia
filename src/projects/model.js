@@ -52,8 +52,16 @@ function save({ id, title, alias, ids, rev, privateIds }) {
     // Editing project metadata must never reset existing memberships, even from a stale form.
     if (ids !== undefined) {
       check(Array.isArray(ids) && ids.every(Number.isSafeInteger) && new Set(ids).size === ids.length);
-      const put = db.prepare('INSERT OR IGNORE INTO project_tasks VALUES(?,?)');
-      for (const sid of ids) put.run(id, sid);
+      const put = db.prepare('INSERT INTO project_tasks VALUES(?,?)');
+      const available = db.prepare(`SELECT 1 FROM schedules s WHERE s.id=?
+        AND NOT EXISTS(SELECT 1 FROM local_categories WHERE item=s.category_id)
+        AND NOT EXISTS(SELECT 1 FROM project_tasks WHERE schedule=s.id)
+        AND NOT EXISTS(SELECT 1 FROM local_schedules WHERE item=s.id)`);
+      for (const sid of ids) {
+        check(available.get(sid), '다른 프로젝트에 속한 일정은 추가할 수 없습니다.');
+        put.run(id, sid);
+      }
+      if (ids.length) require('./isolation').separate(db);
     }
     return { id };
   })();

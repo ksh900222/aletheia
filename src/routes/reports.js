@@ -93,6 +93,11 @@ function normalizeIdArray(arr, existsStmt, arrayErr, itemErr) {
   return { ok: out };
 }
 
+router.param('id',(req,res,next,value)=>{
+  if(req.home && !req.home.report({id:Number(value)})) return res.sendStatus(404);
+  next();
+});
+
 // GET /api/reports?category_id=N&schedule_id=N&date=YYYY-MM-DD
 router.get('/', (req, res) => {
   const { category_id, schedule_id, date } = req.query;
@@ -171,6 +176,8 @@ router.post('/', (req, res) => {
   const sv = normalizeIdArray(schedule_ids, scheduleExists, 'schedule_ids_invalid', 'invalid_schedule_id');
   if (sv.error) return res.status(400).json({ error: sv.error, detail: sv.detail });
 
+  if (req.home && (cv.ok.some(id=>!req.home.category({id})) || sv.ok.some(id=>!req.home.schedule({id}))))
+    return res.status(409).json({error:'현재 프로젝트의 카테고리와 일정을 선택하세요.'});
   const excludeFlag = exclude_from_team ? 1 : 0;
 
   const id = db.transaction(() => {
@@ -245,6 +252,13 @@ router.put('/:id', (req, res) => {
     scheduleIds = sv.ok;
   }
 
+  // Old reports may contain outside tags. Preserve them on edit, never add new ones.
+  if (req.home) {
+    const previous=decorate(existing);
+    if (categoryIds?.some(cid=>!req.home.category({id:cid}) && !previous.categories.some(c=>c.id===cid)) ||
+        scheduleIds?.some(sid=>!req.home.schedule({id:sid}) && !previous.schedules.some(s=>s.id===sid)))
+      return res.status(409).json({error:'현재 프로젝트의 카테고리와 일정을 선택하세요.'});
+  }
   db.transaction(() => {
     updateReport.run(newDate, newBody, newExclude, id);
     if (categoryIds !== null) {

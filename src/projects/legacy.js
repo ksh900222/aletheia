@@ -114,8 +114,14 @@ function assign({ id, token }) {
         const insert = db.prepare(`INSERT OR IGNORE INTO ${table}(${key},project) VALUES(?,?)`);
         const remove = db.prepare(`DELETE FROM ${table} WHERE ${key}=? AND project=?`);
         for (const item of items) {
-          insert.run(item, id);
           for (const from of p.inboxes) if (remove.run(item, from.id).changes) changed.add(from.id);
+          if (table==='local_categories') {
+            const original = p.cats.find(c=>c[0]===item)[1];
+            let label=original, n=2;
+            while (require('./home').nameTaken(label,id,item)) label=original+' ('+(n++)+')';
+            if (label!==original) db.prepare('UPDATE categories SET name=? WHERE id=?').run(label,item);
+          }
+          insert.run(item, id);
         }
       }
       move(

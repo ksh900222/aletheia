@@ -41,7 +41,14 @@ const updateStmt = db.prepare(
 );
 const deleteStmt = db.prepare(`DELETE FROM dependencies WHERE id = ?`);
 
-function validateDependencyPayload(payload, edgeIdForCycleExclude = null) {
+const home = require('../projects/home');
+router.param('id',(req,res,next,value)=>{
+  const row=getStmt.get(Number(value));
+  if (!row || (req.home && !req.home.dependency(row))) return res.sendStatus(404);
+  if (req.method!=='GET' && !home.writable(req,row.pred_type,row.pred_id)) return res.sendStatus(423);
+  next();
+});
+function validateDependencyPayload(req,payload, edgeIdForCycleExclude = null) {
   const {
     pred_type,
     pred_id,
@@ -75,6 +82,8 @@ function validateDependencyPayload(payload, edgeIdForCycleExclude = null) {
   if (!entityExists(succ_type, sid)) {
     return { error: 'succ_not_found' };
   }
+  if (!home.writable(req,pred_type,pid) || home.projectOf(pred_type,pid)!==home.projectOf(succ_type,sid))
+    return { error: '같은 프로젝트 안에서만 일정을 연결할 수 있습니다.' };
   if (pred_type === succ_type && pid === sid) {
     return { error: 'self_loop' };
   }
@@ -131,7 +140,7 @@ router.post('/', (req, res) => {
     on_delay: body.on_delay ?? 'auto_shift',
     relation: body.relation ?? 'SS', lag_days: body.lag_days ?? 0,
   };
-  const v = validateDependencyPayload(payload);
+  const v = validateDependencyPayload(req,payload);
   if (v.error) return res.status(400).json({ error: v.error });
 
   try {
@@ -232,7 +241,7 @@ router.post('/triple', (req, res) => {
         // Validate against current DB state (which already includes any rows
         // inserted earlier in THIS transaction — so the second edge's cycle
         // check sees the first edge's effect).
-        const v = validateDependencyPayload(p);
+        const v = validateDependencyPayload(req,p);
         if (v.error) {
           const err = new Error('validation');
           err.errorCode = v.error;
@@ -286,7 +295,7 @@ router.put('/:id', (req, res) => {
     on_delay: body.on_delay ?? existing.on_delay,
     relation: body.relation ?? existing.relation, lag_days: body.lag_days ?? existing.lag_days,
   };
-  const v = validateDependencyPayload(payload, id);
+  const v = validateDependencyPayload(req,payload, id);
   if (v.error) return res.status(400).json({ error: v.error });
 
   try {

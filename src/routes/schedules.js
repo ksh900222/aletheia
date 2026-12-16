@@ -3,6 +3,13 @@ const db = require('../db');
 const scheduler = require('../engine/scheduler');
 
 const router = express.Router();
+const home = require('../projects/home');
+router.param('id',(req,res,next,value)=>{
+  const id=Number(value);
+  if (!Number.isSafeInteger(id) || (req.home && !req.home.schedule({id}))) return res.sendStatus(404);
+  if (req.method!=='GET' && !home.writable(req,'schedule',id)) return res.sendStatus(423);
+  next();
+});
 const tracking = require('../scheduleTracking');
 const impact = require('../engine/impact');
 const {computeVersion} = require('../team/exporter');
@@ -18,12 +25,13 @@ const setDates = db.prepare('UPDATE schedule_tracking SET performed_start=?, per
 const history = db.prepare(`SELECT id, recorded_at, source, changes FROM schedule_history
   WHERE schedule_id=? AND id < ? ORDER BY id DESC LIMIT 21`);
 
-router.get('/analysis/bottlenecks', (req, res) => res.json(impact.bottlenecks()));
+router.get('/analysis/bottlenecks', (req, res) => res.json(impact.bottlenecks(req.home)));
 for (const path of ['/preview','/apply']) {
   router.post(path, (req, res) => {
     const preview = path === '/preview';
     if (preview) res.locals.preview = true;
-    const result = impact.run(req.body, preview, req.isOwner);
+    if (Array.isArray(req.body?.moves) && req.body.moves.some(m=>Number.isInteger(m?.id) && !home.writable(req,'schedule',m.id))) return res.sendStatus(404);
+    const result = impact.run(req.body, preview, req.isOwner, req.home);
     if (result.error) return res.status(result.status || 400).json({error:result.error});
     res.json(result);
   });
@@ -51,6 +59,7 @@ const STATUSES = new Set([
 router.post('/batch-status',(req,res)=>{
   const {items,status}=req.body||{};
   if(!STATUSES.has(status)||!Array.isArray(items)||!items.length||items.some(m=>!Number.isInteger(m?.id)))return res.status(400).json({error:'invalid_status'});
+  if (items.some(m=>!home.writable(req,'schedule',m.id))) return res.sendStatus(404);
   const change=db.prepare(`UPDATE schedules SET status=?,priority=CASE WHEN ?='done' THEN NULL ELSE priority END,updated_at=datetime('now') WHERE id=?`);
   const ok=db.scheduleTransaction('edit',()=>{
     if(items.some(m=>{
@@ -87,13 +96,15 @@ const updateStmt = db.prepare(
          status = ?, priority = ?, updated_at = datetime('now')
    WHERE id = ?`
 );
-// 우선순위 1~3 은 각각 전체에서 한 스케줄만 가질 수 있다. 새로 지정하면
+// 우선순위 1~3 은 각각 프로젝트 안에서 한 스케줄만 가질 수 있다. 새로 지정하면
 // 기존 보유 스케줄에서 회수(자동 이전). updated_at 도 갱신해 팀 스냅샷
 // 버전 지문이 바뀌도록 한다.
 const clearPriorityStmt = db.prepare(
   `UPDATE schedules
      SET priority = NULL, updated_at = datetime('now')
-   WHERE priority = ? AND id != ?`
+   WHERE priority = ? AND id != ?
+     AND (SELECT project FROM local_categories WHERE item=category_id) IS
+         (SELECT project FROM local_categories WHERE item=?)`
 );
 const deleteStmt = db.prepare(`DELETE FROM schedules WHERE id = ?`);
 const deleteDepsBySchedule = db.prepare(
@@ -159,6 +170,7 @@ router.post('/', (req, res) => {
   if (!Number.isInteger(cid) || !categoryExistsStmt.get(cid)) {
     return res.status(400).json({ error: 'invalid_category_id' });
   }
+  if (!home.writable(req,'category',cid)) return res.status(404).json({error:'선택한 프로젝트의 카테고리가 아닙니다.'});
   if (!title || typeof title !== 'string' || !title.trim()) {
     return res.status(400).json({ error: 'title_required' });
   }
@@ -179,7 +191,7 @@ router.post('/', (req, res) => {
   if (performed.error) return res.status(performed.status || 400).json({ error: performed.error });
 
   const { newId, cascade } = db.scheduleTransaction('edit', () => {
-    if (prio !== null) clearPriorityStmt.run(prio, -1);
+    if (prio !== null) clearPriorityStmt.run(prio, -1,cid);
     const info = insertStmt.run(
       cid,
       title.trim(),
@@ -192,7 +204,7 @@ router.post('/', (req, res) => {
       prio
     );
     const newId = info.lastInsertRowid;
-    const project = req.home || (req.isOwner && require('../projects/home').categoryScope(cid));
+    const project = req.home || home.categoryScope(cid);
     if (project) project.addSchedule(newId);
     if (performed.dates) setDates.run(...performed.dates, newId);
     return { newId, cascade: scheduler.recomputeFromScheduleChange(newId) };
@@ -240,6 +252,8 @@ router.put('/:id', (req, res) => {
   if (!Number.isInteger(cid) || !categoryExistsStmt.get(cid)) {
     return res.status(400).json({ error: 'invalid_category_id' });
   }
+  if (home.projectOf('category',cid)!==home.projectOf('category',existing.category_id))
+    return res.status(409).json({error:'다른 프로젝트의 카테고리로 이동할 수 없습니다.'});
   if (!newTitle || typeof newTitle !== 'string' || !newTitle.trim()) {
     return res.status(400).json({ error: 'title_required' });
   }
@@ -257,7 +271,7 @@ router.put('/:id', (req, res) => {
   if (newStatus === 'done') newPriority = null; // done 이 되면 우선순위 해제
 
   const cascade = db.scheduleTransaction('edit', () => {
-    if (newPriority !== null) clearPriorityStmt.run(newPriority, id);
+    if (newPriority !== null) clearPriorityStmt.run(newPriority, id,cid);
     updateStmt.run(
       cid,
       newTitle.trim(),

@@ -378,7 +378,9 @@
   <div id="category-modal" class="modal hidden">
     <div class="modal-card">
       <h3 id="category-modal-title">카테고리 추가</h3>
+      <p class="muted" id="category-usage"></p>
       <form id="category-form">
+        <label id="category-project-field" class="hidden">프로젝트<select id="category-project"></select></label>
         <label>이름<input name="name" required maxlength="100" /></label>
         <label>설명<textarea name="description" rows="2"></textarea></label>
         <label>색상<input name="color" type="color" value="#4f8cff" /></label>
@@ -389,6 +391,17 @@
       </form>
     </div>
   </div>
+
+  <dialog id="category-delete" class="modal-card" aria-labelledby="category-delete-title" aria-describedby="category-delete-summary">
+    <h3 id="category-delete-title">카테고리 삭제</h3>
+    <p id="category-delete-summary"></p>
+    <ul id="category-delete-list"></ul>
+    <p class="muted" id="category-delete-note"></p>
+    <form method="dialog" class="modal-actions">
+      <button class="btn" value="cancel" autofocus>취소</button>
+      <button class="btn btn-danger" value="delete">삭제</button>
+    </form>
+  </dialog>
 
   <!-- Schedule modal -->
   <div id="schedule-modal" class="modal hidden">

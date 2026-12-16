@@ -473,7 +473,10 @@ router.post('/:id/save-schedule', express.json(), (req, res) => {
   const catExists = db.prepare(`SELECT 1 FROM categories WHERE id = ?`).get(categoryId);
   if (!catExists) return res.status(400).json({ error: 'category_not_found' });
 
+  const home = require('../projects/home');
   let schedId = row.schedule_id;
+  if (!home.writable(req,'category',categoryId) || (schedId && home.projectOf('schedule',schedId)!==home.projectOf('category',categoryId)))
+    return res.status(409).json({error:'같은 프로젝트에서만 저장할 수 있습니다.'});
   db.scheduleTransaction('task', () => {
     if (schedId) {
       // On edit, snap actual_* to the new plan so the bar renders as
@@ -486,6 +489,7 @@ router.post('/:id/save-schedule', express.json(), (req, res) => {
         categoryId, title, description, start, end, start, end, status
       );
       schedId = info.lastInsertRowid;
+      home.categoryScope(categoryId)?.addSchedule(schedId);
       linkScheduleToTaskStmt.run(schedId, id);
     }
     scheduler.recomputeFromScheduleChange(schedId);

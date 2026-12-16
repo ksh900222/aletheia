@@ -22,6 +22,7 @@ function scope(project) {
   }
   const endpoint = (type, id) => ids(type === 'schedule' ? tasks : categories).has(id);
   return {
+    project,
     addSchedule(item) {
       db.prepare('INSERT INTO project_tasks(schedule,project) VALUES(?,?)').run(item, project);
       db.prepare('UPDATE projects SET rev=rev+1 WHERE id=?').run(project);
@@ -77,16 +78,28 @@ function mount(req, res, next) {
   req.home = scope(id);
   next();
 }
-// All view has no explicit project. Inherit only an unambiguous category.
-function categoryScope(category) {
-  const ids = db
-    .prepare(
-      `SELECT project FROM local_categories WHERE item=?
-    UNION SELECT t.project FROM project_tasks t JOIN schedules s ON s.id=t.schedule WHERE s.category_id=?
-    UNION SELECT t.project FROM local_schedules t JOIN schedules s ON s.id=t.item WHERE s.category_id=?`
-    )
-    .pluck()
-    .all(category, category, category);
-  if (ids.length === 1 && !require('./model').frozen(ids[0])) return scope(ids[0]);
+// The All view has no header. Resolve writes through the category owner.
+const owner = db.prepare('SELECT project FROM local_categories WHERE item=?').pluck();
+const parent = db.prepare('SELECT category_id FROM schedules WHERE id=?').pluck();
+function projectOf(type, id) {
+  return owner.get(type === 'schedule' ? (parent.get(id) ?? -1) : id) ?? null;
 }
-module.exports = { mount, scope, categoryScope };
+function categoryScope(category) {
+  const id = projectOf('category', category);
+  return id && scope(id);
+}
+function writable(req, type, id) {
+  const project = projectOf(type, id);
+  return (
+    (!req.home || project === req.home.project) && (!project || !require('./model').frozen(project))
+  );
+}
+function nameTaken(name, project, except = 0) {
+  return !!db
+    .prepare(
+      `SELECT 1 FROM categories c LEFT JOIN local_categories l ON l.item=c.id
+    WHERE c.name=? AND l.project IS ? AND c.id<>?`
+    )
+    .get(name, project ?? null, except);
+}
+module.exports = { mount, scope, categoryScope, projectOf, writable, nameTaken };

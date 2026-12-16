@@ -129,7 +129,7 @@ function fillCollabCategoryOptions(selectedId) {
   for (const c of state.categories) {
     const opt = document.createElement('option');
     opt.value = String(c.id);
-    opt.textContent = c.name;
+    opt.textContent = categoryLabel(c);
     sel.appendChild(opt);
   }
   sel.value = selectedId ? String(selectedId) : '';

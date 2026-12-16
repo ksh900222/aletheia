@@ -2936,7 +2936,16 @@ body.readonly [data-collab-action] { display: none !important; }
 #home-panel .btn { text-align:left; white-space:normal; }
 #home-note { color:var(--warning); }
 #home-note:empty, #home-received:empty, #home-offers:empty { display:none; }
-body.project-scope #delete-category-btn, body.project-scope #edit-category-btn { display:none; }
+#category-delete { color: var(--text); overflow-wrap: anywhere; max-height: 88vh; }
+#category-delete::backdrop { background: rgb(4 5 9 / 70%); }
+#category-delete-list { list-style: none; padding: 0; max-height: 36vh; overflow: auto; }
+#category-delete-list li {
+  display: flex; justify-content: space-between; gap: 12px; padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+#category-delete-list li span:last-child { white-space: nowrap; }
+#category-delete p, #category-usage { font-size: 13px; line-height: 1.55; word-break: keep-all; overflow-wrap: anywhere; }
+#category-usage:empty, #category-delete-list:empty, #category-delete-note:empty { display: none; }
 
 #collab-projects { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 0 0 12px; min-width: 0; }
 #collab-projects legend { font-size: 13px; font-weight: 600; }
