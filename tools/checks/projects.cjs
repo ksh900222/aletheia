@@ -179,7 +179,17 @@ if (process.argv[2] === 'member') {
     await receiver.waitForSelector('#home-tools.pending');
     await receiver.keyboard.press('Escape');
     assert.equal(await receiver.isVisible('#home-sync'), false);
-    await openHomeTools(receiver);
+    await receiver.waitForSelector('#project-request-open');
+    assert.match(
+      await receiver.innerText('#project-request-text'),
+      /Linux · VnV · 팀 전체 공유 요청/
+    );
+    await receiver.click('#project-request-open');
+    await receiver.waitForSelector('#home-tools[open] .request-target:focus');
+    assert.equal(await receiver.locator('#home-project option').count(), 1);
+    await receiver.click('#home-sync');
+    await receiver.waitForSelector('#home-sync:enabled');
+    assert.equal(await receiver.isVisible('#project-request'), false);
     await receiver.getByRole('button', { name: /VnV 수락하고 열기/ }).click();
     await receiver.waitForSelector('#category-list [role=button]');
     assert.equal(await receiver.inputValue('#home-project'), '1');
@@ -189,14 +199,12 @@ if (process.argv[2] === 'member') {
       assert.equal(await receiver.isVisible('#home-sync'), false);
       assert.ok((await receiver.locator('#home-scope').boundingBox()).height <= 44);
       if (process.env.HOME_SIDEBAR_PREVIEW)
-        await receiver
-          .locator('.sidebar')
-          .screenshot({
-            path:
-              process.env.HOME_SIDEBAR_PREVIEW +
-              (await receiver.inputValue('#home-project')) +
-              '.png',
-          });
+        await receiver.locator('.sidebar').screenshot({
+          path:
+            process.env.HOME_SIDEBAR_PREVIEW +
+            (await receiver.inputValue('#home-project')) +
+            '.png',
+        });
       await receiver.click('#all-view-btn');
       await receiver.waitForSelector('.gantt-bar[data-owner]');
       await receiver.waitForFunction(() => {
@@ -374,6 +382,14 @@ if (process.argv[2] === 'member') {
     await a.p.click('#member-form [type=submit]');
     await a.p.waitForSelector('[data-configure]');
     assert.equal(await a.p.locator('[data-stop]').count(), 0);
+    await a.p.click('[data-configure]');
+    assert.equal(await a.p.inputValue('#member-form [name=scope]'), 'full');
+    assert.equal(await a.p.inputValue('#member-form [name=source]'), 'team');
+    await a.p.selectOption('#member-form [name=source]', 'invite');
+    await a.p.click('#cancel-member');
+    await a.p.click('[data-configure]');
+    assert.equal(await a.p.inputValue('#member-form [name=source]'), 'team');
+    await a.p.click('#cancel-member');
     const inspect = async (x) =>
       (await (await x.p.request.get(x.base + '/api/work/projects')).json()).projects;
     const [initial] = await inspect(a);
@@ -386,6 +402,11 @@ if (process.argv[2] === 'member') {
     assert.equal((await check.json()).ready, false);
     await a.p.click('#share-roster');
     await a.p.waitForSelector('[data-cancel-request]');
+    await a.p.click('[data-configure]');
+    assert.equal(await a.p.locator('#member-form [value=team]').count(), 0);
+    assert.match(await a.p.innerText('#member-form [name=source]'), /수락 대기/);
+    assert.ok(await a.p.isDisabled('#member-form [type=submit]'));
+    await a.p.click('#cancel-member');
     await p.click('#update-links');
     await p.click('[data-incoming]');
 
@@ -769,6 +790,11 @@ if (process.argv[2] === 'member') {
     await p.waitForSelector('[data-stop]');
     const independent = (await inspect(b))[1];
     assert.equal(independent.grants[0].collaboration, 0);
+    await p.click('[data-configure]');
+    assert.equal(await p.inputValue('#member-form [name=scope]'), 'full');
+    assert.equal(await p.inputValue('#member-form [name=source]'), 'team');
+    await p.click('#cancel-member');
+    assert.deepEqual((await inspect(b))[1], independent);
     await p.selectOption('#project-choice', String(stopped.id));
     await p.click('[data-remove-member]');
     await p.waitForSelector('#add-member:enabled');
@@ -802,6 +828,33 @@ if (process.argv[2] === 'member') {
       await p.evaluate(() => localStorage.getItem('home-project')),
       String(joined[2].id)
     );
+    // A mutual invitation also notifies the recipient, even in another project.
+    await a.p.selectOption('#project-choice', '');
+    await a.p.fill('#project-editor [name=title]', '상호 검증');
+    await a.p.fill('#project-editor [name=alias]', '설계');
+    await a.p.click('#project-editor button');
+    await a.p.click('#add-member');
+    await a.p.selectOption('#member-form [name=device]', { index: 1 });
+    await a.p.selectOption('#member-form [name=source]', 'invite');
+    await a.p.click('#member-form [type=submit]');
+    await a.p.waitForSelector('[data-cancel-request]');
+    const invitePage = await p.context().newPage();
+    invitePage.setDefaultTimeout(6000);
+    await invitePage.goto(b.base);
+    await openHomeTools(invitePage);
+    await invitePage.click('#home-sync');
+    await invitePage.waitForSelector('#project-request-open');
+    assert.match(await invitePage.innerText('#project-request-text'), /상호 검증 · 서로 공유 요청/);
+    await invitePage.click('#project-request-close');
+    await openHomeTools(invitePage);
+    await invitePage.click('#home-sync');
+    await invitePage.waitForSelector('#home-sync:enabled');
+    assert.equal(await invitePage.isVisible('#project-request'), false);
+    assert.ok(
+      await invitePage.getByRole('button', { name: /상호 검증 수락하고 열기/ }).isVisible()
+    );
+    assert.equal((await inspect(b)).length, joined.length);
+    await invitePage.close();
     await a.p.click('[data-key=devices]');
     await a.p.click('[data-forget]');
     await a.p.waitForFunction(() =>

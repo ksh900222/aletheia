@@ -61,7 +61,9 @@ test('removing one member revokes all their local project links but leaves other
   );
   assert.ok(devices.rows().some((x) => x.id === d));
   // Revoking the whole pairing keeps its roster slot and received history.
-  devices.handle(d, devices.rows().find((x) => x.id === d).public_key, '127.0.0.1', { op: 'forget' });
+  devices.handle(d, devices.rows().find((x) => x.id === d).public_key, '127.0.0.1', {
+    op: 'forget',
+  });
   const after = view(b);
   assert.equal(after.roster[0].device, null);
   assert.equal(after.grants.length, 0);
@@ -107,7 +109,9 @@ test('accepting an invitation creates the named project once and cannot merge an
   const existing = create('xyz');
   const input = { device: deviceId, title, reply, source: remote.source, alias: '담당자' };
   t.mock.method(devices, 'info', () => ({
-    devices: [{ id: deviceId, offers: [{ source: remote.source, invite: reply, team: true, title }] }],
+    devices: [
+      { id: deviceId, offers: [{ source: remote.source, invite: reply, team: true, title }] },
+    ],
   }));
   t.mock.method(devices, 'read', async () => remote);
   await assert.rejects(roster.acceptInvite({ ...input, ...args(existing, deviceId) }), /이름/);
@@ -124,4 +128,19 @@ test('accepting an invitation creates the named project once and cannot merge an
   assert.equal(view(existing).grants.length, 0);
   await assert.rejects(roster.acceptInvite(input));
   assert.equal(model.list().filter((p) => p.name === title).length, 1);
+});
+test('confirming team defaults upgrades a summary grant in place and rejects stale settings', async () => {
+  const id = create('기본 공유'),
+    d = device();
+  await roster.configure({ ...args(id, d), scope: 'summary' });
+  const [before] = view(id).grants;
+  const settings = { ...args(id, d), scope: 'full', invite: true, team: true };
+  await roster.configure(settings);
+  await assert.rejects(roster.configure(settings));
+  const project = view(id);
+  assert.equal(project.grants.length, 1);
+  assert.equal(project.grants[0].id, before.id);
+  assert.equal(project.grants[0].collaboration, 1);
+  assert.equal(project.roster[0].pending, 1);
+  assert.equal(model.offers(d)[0].team, true);
 });

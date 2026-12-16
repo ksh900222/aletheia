@@ -32,7 +32,13 @@
     <button id="team-refresh-topbar-btn" class="team-status-btn hidden" title="팀원 데이터 즉시 갱신">갱신</button>
   </header>
 
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" class="toast-container">
+    <div id="project-request" class="toast hidden">
+      <strong id="project-request-text" role="status"></strong>
+      <button type="button" class="btn btn-primary" id="project-request-open">요청 보기</button>
+      <button type="button" class="btn" id="project-request-close" aria-label="공유 요청 알림 닫기">닫기</button>
+    </div>
+  </div>
 
   <!-- Bottom-left floating "업무요청" entry button. Always visible. -->
   <button type="button" id="task-request-launcher" class="task-request-launcher" title="업무 요청 / 받은 업무">

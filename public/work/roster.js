@@ -73,7 +73,8 @@ export function setupRoster(p, approval, approve) {
   const deviceById = (id) => devices.find((d) => d.id === id);
   const rosterMember = (id) => p.roster.find((r) => r.device === id);
   const currentGrant = () => p.grants.find((g) => g.device === device.value);
-  const selectedOffer = () => deviceById(device.value)?.offers.find((o) => o.source === source.value);
+  const selectedOffer = () =>
+    deviceById(device.value)?.offers.find((o) => o.source === source.value);
   let devices = [],
     previous = '';
   const close = () => {
@@ -104,23 +105,24 @@ export function setupRoster(p, approval, approve) {
       await save('share-roster', base);
   });
   function teamSelected() {
-    return (
-      source.value === 'team' || (!!selectedOffer()?.team && ['full', 'keep'].includes(scope.value))
-    );
+    return source.value === 'team' || (!!selectedOffer()?.team && scope.value === 'full');
   }
   function describe() {
     const share = scope.value !== 'none',
       existing = currentGrant();
+    const changing = existing && !!existing.collaboration !== (scope.value === 'full');
     const reply = selectedOffer()?.invite && share;
     const request = ['team', 'invite'].includes(source.value);
     const button = form.querySelector('[type=submit]');
     button.disabled =
       !device.value ||
-      (!!existing && !source.value) ||
+      (!!existing && !changing && !source.value) ||
       (!!rosterMember(device.value) && !share && !source.value);
     button.textContent = teamSelected()
       ? request
-        ? '추가하고 팀 초대'
+        ? rosterMember(device.value)
+          ? '팀 전체 공유 요청'
+          : '추가하고 팀 초대'
         : '수락하고 팀 전체 공유'
       : reply
         ? '수락하고 서로 공유'
@@ -130,12 +132,14 @@ export function setupRoster(p, approval, approve) {
             ? share && !existing
               ? '공유하고 현황 받기'
               : '현황 받기'
-            : share
-              ? '공유 시작'
-              : '명단에만 추가';
+            : existing
+              ? '공유 설정 적용'
+              : share
+                ? '공유 시작'
+                : '명단에만 추가';
     const note = teamSelected()
       ? fullText + ' ' + teamText + (request ? ' 초대하는 즉시 내 자료를 공개합니다.' : '')
-      : existing
+      : existing && !changing
         ? '내 공유 범위는 그대로 유지됩니다.'
         : !share
           ? '내 자료를 공개하지 않습니다.'
@@ -150,20 +154,27 @@ export function setupRoster(p, approval, approve) {
           ? ' 양쪽에 이 프로젝트 연결이 등록됩니다.'
           : '');
   }
+  let manualSource;
   function sources() {
-    const old = source.value,
-      d = deviceById(device.value);
+    const d = deviceById(device.value);
     const feeds = p.members.filter((m) => m.device === device.value);
-    const choices = [['', feeds.length ? '기존 수신 유지' : '지금 받지 않음']];
-    if (
-      p.team !== 'member' &&
-      ['full', 'keep'].includes(scope.value) &&
-      !currentGrant()?.team &&
-      !rosterMember(device.value)?.pending
-    )
-      choices.push(['team', '팀 전체 공유 요청']);
-    if (scope.value !== 'none' && !feeds.length && !rosterMember(device.value)?.pending)
+    const pending = rosterMember(device.value)?.pending;
+    const relation = currentGrant()?.team;
+    const canInviteTeam = p.team !== 'member' && scope.value === 'full' && !relation && !pending;
+    const choices = [];
+    if (canInviteTeam) choices.push(['team', '팀 전체 공유 요청']);
+    if (scope.value !== 'none' && !feeds.length && !pending)
       choices.push(['invite', '서로 공유 요청']);
+    const status = pending
+      ? relation === 'invited'
+        ? '팀 전체 공유 요청 · 수락 대기'
+        : '서로 공유 요청 · 수락 대기'
+      : feeds.length
+        ? relation
+          ? '팀 전체 공유 유지'
+          : '기존 수신 유지'
+        : '지금 받지 않음';
+    choices.push(['', status]);
     for (const o of d?.offers || []) {
       if (o.title === p.name && !o.invite && !feeds.some((m) => m.uid === o.source))
         choices.push([
@@ -174,26 +185,25 @@ export function setupRoster(p, approval, approve) {
             o.source.slice(0, 6),
         ]);
     }
-    source.innerHTML = opts(choices, old);
+    // Preserve a deliberate choice while it remains valid for the same device.
+    if (!choices.some(([value]) => value === manualSource)) manualSource = undefined;
+    const preferred = canInviteTeam
+      ? 'team'
+      : p.team === 'member' && !rosterMember(device.value) && scope.value === 'full'
+        ? 'invite'
+        : '';
+    source.innerHTML = opts(choices, manualSource ?? preferred);
     describe();
   }
   function scopes() {
-    const g = currentGrant();
-    scope.innerHTML = opts(
-      g
-        ? [['keep', '현재 공유 중 · ' + scopeName(g)]]
-        : [
-            ['full', '일정 상세·리포트'],
-            ['none', '공유 안 함'],
-            ['summary', '일정 요약'],
-          ]
-    );
-    source.replaceChildren();
+    manualSource = undefined;
+    const choices = [
+      ['full', '일정 상세·리포트'],
+      ['summary', '일정 요약'],
+    ];
+    if (!currentGrant()) choices.push(['none', '공유 안 함']);
+    scope.innerHTML = opts(choices, 'full');
     sources();
-    if (!rosterMember(device.value)) {
-      source.value = p.team === 'member' ? 'invite' : 'team';
-      describe();
-    }
   }
   function open(id) {
     const available = devices.filter((d) => (id ? d.id === id : !rosterMember(d.id)));
@@ -208,14 +218,18 @@ export function setupRoster(p, approval, approve) {
   }
   device.onchange = scopes;
   scope.onchange = sources;
-  source.onchange = describe;
+  source.onchange = () => {
+    manualSource = source.value;
+    describe();
+  };
   $('#add-member').onclick = () => open();
   listen('#member-form', 'submit', async (e) => {
     e.preventDefault();
     const d = deviceById(device.value),
       o = selectedOffer();
     const invite = ['invite', 'team'].includes(source.value);
-    if (!d || (source.value && !invite && !o)) throw Error('기기와 상대 프로젝트를 다시 선택하세요.');
+    if (!d || (source.value && !invite && !o))
+      throw Error('기기와 상대 프로젝트를 다시 선택하세요.');
     const reply = scope.value !== 'none' ? o?.invite : undefined;
     if (
       (scope.value !== 'none' || o) &&
@@ -264,12 +278,18 @@ export function setupRoster(p, approval, approve) {
       )
         await save('remove-member', { ...base, person: r.id });
     } else if (b.dataset.disconnect) {
-      if (confirm(name + effect + '이 수신 기록과 관련 업무 관계를 지울까요? 구성원 명단은 유지됩니다.'))
+      if (
+        confirm(
+          name + effect + '이 수신 기록과 관련 업무 관계를 지울까요? 구성원 명단은 유지됩니다.'
+        )
+      )
         await save('disconnect', { id: +b.dataset.disconnect });
     } else if (b.dataset.stop) {
       if (
         confirm(
-          name + effect + '내 자료 공유와 회사 보관 승인을 중지할까요? 구성원과 수신 기록은 유지됩니다.'
+          name +
+            effect +
+            '내 자료 공유와 회사 보관 승인을 중지할까요? 구성원과 수신 기록은 유지됩니다.'
         )
       )
         await save('stop', { id: g.id });
@@ -356,7 +376,9 @@ export function invitations(select) {
         .filter(
           (o) =>
             o.invite ||
-            !network.projects.some((x) => x.members.some((m) => m.device === d.id && m.uid === o.source))
+            !network.projects.some((x) =>
+              x.members.some((m) => m.device === d.id && m.uid === o.source)
+            )
         )
         .map((o) => ({ d, o, p: network.projects.find((x) => x.name === o.title) }))
     );

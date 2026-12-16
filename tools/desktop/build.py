@@ -91,6 +91,16 @@ def put(z, name, data):
     z.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=4)
 
 
+def app_icon():
+    png = BUILD / 'aletheia.png'
+    logo = ROOT / 'public' / 'favicon.jpeg'
+    if shutil.which('sips'):
+        run('sips', '-s', 'format', 'png', logo, '--out', png)
+    else:
+        run('convert', logo, png)
+    return png
+
+
 def executable(target, common):
     print('Building', target, flush=True)
     platform, arch = target.split('-')
@@ -98,6 +108,12 @@ def executable(target, common):
     work.mkdir(exist_ok=True)
     for f in (ROOT / 'tools' / 'desktop').glob('*.go'):
         shutil.copyfile(f, work / f.name)
+    if platform == 'win32':
+        # Generate native multi-resolution resources before cross-compiling.
+        run('go', 'run', 'github.com/tc-hib/go-winres@v0.3.3', 'simply',
+            '--arch', 'amd64', '--manifest', 'none', '--icon', app_icon(),
+            '--product-name', 'Aletheia', '--file-description', 'Aletheia',
+            '--product-version', VERSION, '--file-version', VERSION, cwd=work)
     shutil.copyfile(common, work / 'app.zip')
     with zipfile.ZipFile(work / 'app.zip', 'a') as z:
         for name, data in binaries(target):
@@ -146,12 +162,7 @@ Icon=aletheia
 Terminal=false
 Categories=Office;ProjectManagement;
 """
-    png = BUILD / 'aletheia.png'
-    logo = ROOT / 'public' / 'favicon.jpeg'
-    if shutil.which('sips'):
-        run('sips', '-s', 'format', 'png', logo, '--out', png)
-    else:
-        run('convert', logo, png)
+    png = app_icon()
     data = tgz([('usr/bin/aletheia',binary.read_bytes(),0o755),
                 ('usr/share/applications/aletheia.desktop',desktop.encode(),0o644),
                 ('usr/share/pixmaps/aletheia.png',png.read_bytes(),0o644)])

@@ -112,7 +112,9 @@ async function configure({ id, rev, device, scope, source, invite, reply, team }
   scope ??= automatic ? 'full' : 'none';
   invite ??= automatic;
   team ??= automatic;
-  check(typeof team === 'boolean' && (!team || ((invite || reply) && ['full', 'keep'].includes(scope))));
+  check(
+    typeof team === 'boolean' && (!team || ((invite || reply) && ['full', 'keep'].includes(scope)))
+  );
   check(validId(device) && ['none', 'summary', 'full', 'keep'].includes(scope));
   check(typeof invite === 'boolean' && (!invite || (!source && scope !== 'none')));
   check(!reply || (validId(reply) && source && scope !== 'none'));
@@ -130,13 +132,19 @@ function apply({ id, rev, device, scope, invite, reply, team, data }) {
     // The member or grant might have been removed while the remote read ran.
     current(id, rev);
     add(id, device);
-    if (scope === 'summary' || scope === 'full') {
+    const previous = grantFor.get(id, device);
+    if (!previous && (scope === 'summary' || scope === 'full')) {
       model.share({ id, device, rev: model.project(id).rev, collaboration: scope === 'full' });
     }
-    const grant = grantFor.get(id, device);
+    const grant = previous || grantFor.get(id, device);
     if (scope !== 'none') check(grant, '공유 설정을 다시 확인하세요.');
-    if (team && scope === 'keep')
-      model.setCollaboration({ grant, enabled: true, rev: model.project(id).rev });
+    // Reuse the existing grant so changing scope cannot orphan team links or replies.
+    if (previous && (scope === 'summary' || scope === 'full' || (team && scope === 'keep'))) {
+      const enabled = scope !== 'summary';
+      const current = db.prepare('SELECT 1 FROM project_collaboration WHERE grant_id=?').get(grant);
+      if (!!current !== enabled)
+        model.setCollaboration({ grant, enabled, rev: model.project(id).rev });
+    }
     if (invite) request(id, device, grant, team);
     if (data) {
       const peer = received(id, device, data);
@@ -149,7 +157,7 @@ function apply({ id, rev, device, scope, invite, reply, team, data }) {
           `INSERT INTO project_replies(grant_id,source,token) VALUES(?,?,?)
           ON CONFLICT(source) DO UPDATE SET grant_id=excluded.grant_id,token=excluded.token`
         ).run(grant, peer, reply);
-        if (team) teams.accept(id, grant, reply, scope === 'full');
+        if (team) teams.accept(id, grant, reply, !previous && scope === 'full');
         bump.run(id);
       }
     }
@@ -160,7 +168,9 @@ function remove({ id, person, rev }) {
   const grant = db.transaction(() => {
     current(id, rev);
     check(Number.isSafeInteger(person));
-    const row = db.prepare('SELECT device FROM project_roster WHERE project=? AND id=?').get(id, person);
+    const row = db
+      .prepare('SELECT device FROM project_roster WHERE project=? AND id=?')
+      .get(id, person);
     check(row, '프로젝트 구성원을 확인하세요.');
     const grant = grantFor.get(id, row.device);
     if (grant) db.prepare('DELETE FROM device_shares WHERE id=?').run(grant);

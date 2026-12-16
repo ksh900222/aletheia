@@ -1525,6 +1525,24 @@ body.readonly.can-comment .team-comment-edit-actions .btn-primary {
 }
 .toast.error  { border-color: rgba(239, 107, 107, 0.55); color: var(--danger); }
 .toast.info   { /* default */ }
+#project-request {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  border-color: var(--primary); max-width: min(340px, calc(100vw - 48px));
+}
+#project-request-text { width: 100%; overflow-wrap: anywhere; line-height: 1.5; }
+#home-offers .request-target { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  #home-offers .request-target, .member-invite [data-incoming], #project-request-open {
+    animation: request-pulse 0.85s ease-out 3;
+  }
+  @keyframes request-pulse {
+    0% { box-shadow: 0 0 0 0 var(--primary); }
+    100% { box-shadow: 0 0 0 7px transparent; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #project-request { animation: none; }
+}
 @keyframes toast-in {
   from { opacity: 0; transform: translateY(-8px); }
   to   { opacity: 1; transform: translateY(0); }

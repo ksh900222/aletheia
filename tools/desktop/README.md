@@ -15,7 +15,8 @@ npm run desktop:build -- linux-x64
 npm run desktop:build -- darwin-arm64
 ```
 
-Ubuntu 대상 패키지를 Linux에서 만들 때는 ImageMagick의 convert가 필요합니다.
+Windows와 Ubuntu용 파일을 Linux에서 만들 때는 ImageMagick의 convert가 필요합니다.
+Windows 빌드는 Go로 go-winres v0.3.3을 실행해 `public/favicon.jpeg`에서 만든 다중 해상도 아이콘과 버전 정보를 EXE에 포함합니다. Ubuntu는 같은 아이콘을 설치 후 앱 메뉴에서 사용합니다. 다운로드 폴더의 DEB 아이콘은 파일 관리자가 정합니다.
 [Debian 패키지 규격](https://manpages.debian.org/bookworm/dpkg-dev/deb.5.en.html)에 맞춰
 실행 파일과 앱 메뉴 항목, 아이콘을 넣습니다. Windows 파일은 서명되지 않았으며 Mac 앱에는 로컬 서명만 적용합니다.
 

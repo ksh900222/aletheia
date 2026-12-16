@@ -411,6 +411,41 @@ function setupLegacyAssignment(project) {
   };
 }
 
+// Keep invitation tokens in memory only. Polls replace the offer buttons,
+// so always point the notification at the latest button for the same request.
+const dismissedRequests = new Set();
+let focusedRequest;
+function showProjectRequests(requests) {
+  const panel = $('#project-request');
+  const unseen = requests.filter((r) => !dismissedRequests.has(r.token));
+  const first = unseen[0];
+  panel.classList.toggle('hidden', !first);
+  if (!first) return;
+  const text =
+    first.label +
+    ' · ' +
+    first.project +
+    ' · ' +
+    (first.team ? '팀 전체 공유 요청' : '서로 공유 요청') +
+    (unseen.length > 1 ? ' 외 ' + (unseen.length - 1) + '건' : '');
+  const status = $('#project-request-text');
+  if (status.textContent !== text) status.textContent = text;
+  function dismiss() {
+    for (const r of unseen) dismissedRequests.add(r.token);
+    panel.classList.add('hidden');
+  }
+  $('#project-request-close').onclick = dismiss;
+  $('#project-request-open').onclick = (event) => {
+    event.stopPropagation();
+    dismiss();
+    $('#home-tools').open = true;
+    first.button.classList.add('request-target');
+    first.button.onblur = () => first.button.classList.remove('request-target');
+    first.button.focus({ preventScroll: true });
+    first.button.scrollIntoView({ block: 'nearest' });
+  };
+}
+
 // A blank installation must be able to receive its first project from Home.
 // Online is only a device relationship. Never publish records on that basis.
 function homeOffers(data, projects) {
@@ -420,6 +455,10 @@ function homeOffers(data, projects) {
     'hidden',
     !devices.length && !projects.some((p) => p.roster.length)
   );
+  const requests = [];
+  const restoreFocus =
+    focusedRequest?.button === document.activeElement ? focusedRequest.token : null;
+  focusedRequest = null;
   root.replaceChildren();
   function action(text, work) {
     const button = document.createElement('button');
@@ -437,6 +476,7 @@ function homeOffers(data, projects) {
       }
     };
     root.append(button);
+    return button;
   }
   let incoming = 0;
   for (const d of devices) {
@@ -449,52 +489,64 @@ function homeOffers(data, projects) {
         continue;
       if (p?.frozenAt || (o.team && p?.team)) continue;
       incoming++;
-      action(d.label + ' · ' + o.title + (o.invite ? ' 수락하고 열기' : ' 현황 받기'), async () => {
-        const alias =
-          p?.alias ||
-          prompt(
-            '「' + o.title + '」에서 사용할 내 표시 이름',
-            data.projects[0]?.alias || ''
-          )?.trim();
-        if (!alias) return;
-        const message = o.invite
-          ? '현재와 앞으로 공유할 일정, 카테고리 설명, 리포트, 첨부, 댓글과 직접 선택한 공동작업 링크를 ' +
-            (o.team
-              ? '초대를 수락하는 모든 팀원과 공유합니다. 팀원끼리 표시 이름과 사설망 주소, 기기 공개키를 교환합니다.'
-              : '상대에게 공유합니다.')
-          : '상대 자료만 받습니다. 내 자료는 공개하지 않습니다.';
-        if (
-          !confirm(
-            d.label +
-              ' · ' +
-              d.number +
-              '\n「' +
-              o.title +
-              '」' +
-              (p ? ' 기존 프로젝트 · 내 공유 일정 ' + p.rows.length + '건' : ' 새 프로젝트') +
-              '\n' +
-              message +
-              '\n참여할까요?'
+      const button = action(
+        d.label + ' · ' + o.title + (o.invite ? ' 수락하고 열기' : ' 현황 받기'),
+        async () => {
+          const alias =
+            p?.alias ||
+            prompt(
+              '「' + o.title + '」에서 사용할 내 표시 이름',
+              data.projects[0]?.alias || ''
+            )?.trim();
+          if (!alias) return;
+          const message = o.invite
+            ? '현재와 앞으로 공유할 일정, 카테고리 설명, 리포트, 첨부, 댓글과 직접 선택한 공동작업 링크를 ' +
+              (o.team
+                ? '초대를 수락하는 모든 팀원과 공유합니다. 팀원끼리 표시 이름과 사설망 주소, 기기 공개키를 교환합니다.'
+                : '상대에게 공유합니다.')
+            : '상대 자료만 받습니다. 내 자료는 공개하지 않습니다.';
+          if (
+            !confirm(
+              d.label +
+                ' · ' +
+                d.number +
+                '\n「' +
+                o.title +
+                '」' +
+                (p ? ' 기존 프로젝트 · 내 공유 일정 ' + p.rows.length + '건' : ' 새 프로젝트') +
+                '\n' +
+                message +
+                '\n참여할까요?'
+            )
           )
-        )
-          return;
-        const { id } = await api('POST', '/api/work/projects/accept-invite', {
-          id: p?.id,
-          rev: p?.rev,
-          device: d.id,
-          source: o.source,
-          reply: o.invite,
-          title: o.title,
-          alias,
-        });
-        localStorage.setItem('home-project', String(id));
-        localStorage.setItem('project-id', String(id));
-        state.scope = 'all';
-        saveLastView();
-        location.assign(location.pathname);
-      });
+            return;
+          const { id } = await api('POST', '/api/work/projects/accept-invite', {
+            id: p?.id,
+            rev: p?.rev,
+            device: d.id,
+            source: o.source,
+            reply: o.invite,
+            title: o.title,
+            alias,
+          });
+          localStorage.setItem('home-project', String(id));
+          localStorage.setItem('project-id', String(id));
+          state.scope = 'all';
+          saveLastView();
+          location.assign(location.pathname);
+        }
+      );
+      if (o.invite) {
+        const request = { token: o.invite, label: d.label, project: o.title, team: o.team, button };
+        requests.push(request);
+        button.onfocus = () => {
+          focusedRequest = request;
+        };
+        if (restoreFocus === o.invite) button.focus({ preventScroll: true });
+      }
     }
   }
+  showProjectRequests(requests);
   const project = projects.find((p) => p.id === state.projectId);
   if (project) {
     if (project.grants.some((g) => !g.collaboration)) {
