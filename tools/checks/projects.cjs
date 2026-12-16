@@ -630,6 +630,11 @@ if (process.argv[2] === 'member') {
     await home.frameLocator('#frozen-record').getByText('시제품 시험', { exact: true }).waitFor();
     await home.frameLocator('#frozen-record').getByText('팀원 최종 보고서', { exact: true }).waitFor();
     assert.equal(await home.inputValue('#home-project'), String(second.id));
+    // Refresh the original tab while Home is showing the second, frozen project.
+    await a.p.click('#reload');
+    await a.p.waitForSelector('[data-stop]');
+    assert.equal(await a.p.inputValue('#project-choice'), '1');
+    assert.equal(await home.evaluate(() => localStorage.getItem('home-project')), String(second.id));
     await p.click('[data-company]');
     await p.getByText('회사 보관 승인', { exact: true }).waitFor();
     assert.equal(await home.isVisible('#add-category-btn'), false);

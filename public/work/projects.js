@@ -17,8 +17,11 @@ import {
   stamp,
 } from './base.js';
 const root = 'work/projects';
-const chosen = () => Number(localStorage.getItem('project-id'));
+// A background refresh must neither follow another tab nor replace its Home selection.
+let activeProject;
+const chosen = () => activeProject ?? Number(localStorage.getItem('project-id'));
 const select = (id) => {
+  activeProject = id;
   localStorage.setItem('project-id', String(id));
   localStorage.setItem('home-project', String(id));
 };
@@ -148,6 +151,7 @@ async function approve(p, g) {
 }
 let timer;
 export function stopProjects() {
+  if (location.hash !== '#projects') activeProject = undefined;
   clearInterval(timer);
 }
 export function projects() {
@@ -190,8 +194,9 @@ export function projects() {
       setupEditor(null);
       return;
     }
-    select(p.id);
     const id = p.id;
+    if (activeProject !== id) select(id);
+    view.querySelector('.tools a[href="/"]').onclick = () => select(id);
     if (p.frozenAt) {
       view.insertAdjacentHTML(
         'beforeend',
