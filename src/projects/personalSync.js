@@ -246,6 +246,26 @@ function mergeClock(a, b) {
   for (const [k, v] of Object.entries(b)) result[k] = Math.max(result[k] || 0, v);
   return result;
 }
+// The entity identity has already matched. Compare every business field,
+// including links and null values, never just a title or local row number.
+// Keep full row digests on the wire so older peers still validate the data.
+function reconcile(kind, a, b, firstPair) {
+  if (!a || !b) return;
+  if (kind === 'reports') {
+    if (!firstPair || a.body === b.body) return require('./personalReports').merge(a, b);
+    return;
+  }
+  if (kind !== 'schedules') return;
+  if (
+    Object.keys(a).some((key) => key !== 'updated_at' && key !== 'created_at' && a[key] !== b[key])
+  )
+    return;
+  return {
+    ...a,
+    created_at: a.created_at < b.created_at ? a.created_at : b.created_at,
+    updated_at: a.updated_at < b.updated_at ? a.updated_at : b.updated_at,
+  };
+}
 function merge(p, entries, { initial, resume, answers }) {
   const ids = rows.mapping(p.slot),
     conflicts = [];
@@ -265,10 +285,7 @@ function merge(p, entries, { initial, resume, answers }) {
       const clock = mergeClock(local.clock, x.clock);
       if (x.digest !== local.digest) {
         const t = JSON.parse(x.entity)[0];
-        const combined =
-          t === 'reports' &&
-          (!initial || resume || (local.row && x.row && local.row.body === x.row.body)) &&
-          require('./personalReports').merge(local.row, x.row);
+        const combined = reconcile(t, local.row, x.row, initial && !resume);
         if (combined) {
           next = { ...x, row: combined, digest: rows.digest(combined) };
         } else {

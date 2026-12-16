@@ -33,6 +33,9 @@ if (!isMainThread) {
   server.listen(0, ip, () =>
     parentPort.postMessage({ pub: keys.pub, port: server.address().port })
   );
+  const reportFor = db.prepare(
+    'SELECT r.* FROM reports r JOIN report_schedules rs ON r.id=rs.report_id JOIN schedules s ON s.id=rs.schedule_id WHERE s.title=?'
+  );
   const actions = {
     ports: (data) => {
       ports = data;
@@ -47,11 +50,7 @@ if (!isMainThread) {
       db.exec('DROP TABLE personal_members; DROP TABLE personal_pairings;');
     },
     sources: (title) => {
-      const row = db
-        .prepare(
-          'SELECT r.* FROM reports r JOIN report_schedules rs ON r.id=rs.report_id JOIN schedules s ON s.id=rs.schedule_id WHERE s.title=?'
-        )
-        .get(title);
+      const row = reportFor.get(title);
       return require('../src/projects/personalReports').ownerView()(row)?.personalSources;
     },
     info: () => devices.info(),
@@ -115,6 +114,32 @@ if (!isMainThread) {
       ).run(r, file, file, bytes.length);
     },
     move: (date) => db.prepare("UPDATE schedules SET planned_start=? WHERE title='A'").run(date),
+    saveDate: ([date, time]) =>
+      db
+        .prepare("UPDATE schedules SET planned_start=?,updated_at=? WHERE title='A'")
+        .run(date, time),
+    savedDate: () =>
+      db.prepare("SELECT planned_start,updated_at FROM schedules WHERE title='A'").get(),
+    writeEntry: ([title, text, append = false]) => {
+      const notes = require('../src/projects/personalReports');
+      const report = reportFor.get(title);
+      const source = notes.ownerView()(report).personalSources[0];
+      const next = notes.edit(
+        report,
+        append
+          ? { changes: [], append: text }
+          : { changes: [{ key: source.key, text }], append: '' }
+      );
+      db.prepare('UPDATE reports SET body=? WHERE id=?').run(next.body, report.id);
+      notes.store(report.id, next.body, next.parts);
+    },
+    oldDuplicate: (title) => {
+      const report = reportFor.get(title);
+      require('../src/projects/personalReports').store(report.id, report.body, [
+        { at: 1000, slot: 0, text: report.body },
+        { at: 2000, slot: 1, text: report.body },
+      ]);
+    },
     dates: () => db.prepare('SELECT title,planned_start FROM schedules ORDER BY title').all(),
     report: ([title, text, stamp]) => {
       const id = db
@@ -517,6 +542,94 @@ if (!isMainThread) {
       ['C', 'D']
     );
     assert.deepEqual(await c('read'), await d('read'));
+  });
+  test('identical schedule saves and daily entries converge to the original across reconnect and a third PC', async (t) => {
+    const [a, b, c] = await setup(t);
+    await a('seed', { title: 'A', project: 'VnV' });
+    const id = await approve(a, b);
+    await settled(b, a);
+    await a('detach', id);
+    const date = '2026-12-12',
+      early = '2026-12-16 12:10:00',
+      late = '2026-12-16 12:11:00';
+    await a('saveDate', [date, late]);
+    await b('saveDate', [date, early]);
+    await a('report', ['A2', '완료', late]);
+    await b('report', ['A2', '완료', early]);
+    await approve(a, b);
+    await settled(b, a, b);
+    await approve(b, c);
+    await settled(c, b, a, c);
+    for (const peer of [a, b, c]) {
+      assert.deepEqual(await peer('savedDate'), { planned_start: date, updated_at: early });
+      assert.deepEqual(await peer('bodies', 'A2'), ['완료']);
+      const sources = await peer('sources', 'A2');
+      assert.equal(sources.length, 1);
+      assert.equal(sources[0].machine.hostname, 'LAB-b');
+    }
+    await a('saveDate', ['2026-12-11', early]);
+    await c('saveDate', ['2026-12-11', late]);
+    await settled(c, b, a, c);
+    assert.deepEqual(await c('savedDate'), { planned_start: '2026-12-11', updated_at: early });
+    await c('saveDate', ['2026-12-09', '2026-12-16 13:00:00']);
+    await settled(b, a, c);
+    assert.equal((await a('savedDate')).planned_start, '2026-12-09');
+  });
+  test('equal edits retain the original sequence without dropping intentional repeated lines', async (t) => {
+    const [a, b] = await setup(t);
+    await a('seed', { title: 'A', project: 'one' });
+    await approve(a, b);
+    await settled(b, a);
+    for (const peer of [b, a]) await peer('writeEntry', ['A', 'A', true]);
+    await settled(a, b, a);
+    for (const peer of [a, b]) {
+      const sources = await peer('sources', 'A');
+      assert.deepEqual(
+        sources.map((x) => x.text),
+        ['A', 'A']
+      );
+      assert.deepEqual(await peer('bodies', 'A'), await a('bodies', 'A'));
+    }
+    await b('writeEntry', ['A', '다른 내용', true]);
+    await settled(a, b);
+    assert.deepEqual(
+      (await a('sources', 'A')).map((x) => x.text),
+      ['A', 'A', '다른 내용']
+    );
+  });
+  test('a report duplicated by 0.2.22 has one editable original and does not return after correction', async (t) => {
+    const [a, b] = await setup(t);
+    await a('seed', { title: 'A', project: 'one' });
+    await approve(a, b);
+    await settled(b, a);
+    await a('oldDuplicate', 'A');
+    await settled(b, a);
+    for (const peer of [a, b]) {
+      const sources = await peer('sources', 'A');
+      assert.equal(sources.length, 1);
+      assert.equal(sources[0].machine.hostname, 'VNV-WIN');
+    }
+    await b('writeEntry', ['A', '정정']);
+    await settled(a, b);
+    assert.deepEqual(await a('bodies', 'A'), ['정정']);
+    assert.equal((await a('sources', 'A')).length, 1);
+  });
+  test('different corrections to the same recorded entry require a choice', async (t) => {
+    const [a, b] = await setup(t);
+    await a('seed', { title: 'A', project: 'one' });
+    await approve(a, b);
+    await settled(b, a);
+    await a('writeEntry', ['A', '정정 A']);
+    await b('writeEntry', ['A', '정정 B']);
+    const [d] = (await poll(b)).devices;
+    assert.deepEqual(
+      d.conflicts?.map((c) => c.title),
+      ['리포트']
+    );
+    assert.deepEqual(await b('bodies', 'A'), ['정정 B']);
+    await b('resolve', { id: d.id, answers: { [d.conflicts[0].token]: 'remote' } });
+    await settled(a, b);
+    assert.deepEqual(await b('bodies', 'A'), ['정정 A']);
   });
   test('reconnecting preserves both versions of incompatible schedule dates until the owner chooses', async (t) => {
     const [a, b] = await setup(t);

@@ -42,6 +42,14 @@ function visibleBody(body, parts) {
   return parts.length && body === render(parts, true) ? render(parts) : body;
 }
 const entryKey = ({ at, slot, text }) => digest(JSON.stringify([at, slot, text]));
+const byTime = (x, y) => x.at - y.at || x.slot - y.slot;
+// 0.2.22 could store multiple copies of one plain body in the editor's
+// metadata. Do not collapse repeated lines inside a real multi-entry report.
+function originalParts(body, parts) {
+  if (parts.length > 1 && parts.every((x) => x.text === body))
+    return [parts.reduce((a, b) => (byTime(a, b) <= 0 ? a : b))];
+  return parts;
+}
 function ownerView() {
   const personal = require('./personal');
   const p = personal.saved();
@@ -52,8 +60,9 @@ function ownerView() {
   return (report) => {
     const saved = get.get(report.id);
     if (!saved || saved.digest !== digest(report.body)) return;
-    const parts = JSON.parse(saved.parts);
-    if (!valid(parts) || !parts.length) return;
+    const stored = JSON.parse(saved.parts);
+    if (!valid(stored) || !stored.length) return;
+    const parts = originalParts(report.body, stored);
     return {
       body: visibleBody(report.body, parts),
       personalSources: parts.map((part) => ({
@@ -84,7 +93,34 @@ function combine(a, b) {
 }
 function merge(a, b) {
   if (!a || !b || a.report_date !== b.report_date) return;
-  const parts = combine(a.parts, b.parts);
+  const left = originalParts(a.body, a.parts);
+  const right = originalParts(b.body, b.parts);
+  // Generated time headers can differ even when every entry is identical.
+  // Keep a whole original sequence, including any deliberate repetitions.
+  const same =
+    left.length === right.length &&
+    left.every((x, i) => x.text === right[i].text) &&
+    (a.body === b.body ||
+      (visibleBody(a.body, left) === render(left) && visibleBody(b.body, right) === render(right)));
+  if (same) {
+    let order = 0;
+    for (let i = 0; i < left.length && !order; i++) order = byTime(left[i], right[i]);
+    const takeLeft = order < 0 || (!order && a.body <= b.body);
+    const original = takeLeft ? a : b;
+    return {
+      ...original,
+      parts: takeLeft ? left : right,
+      created_at: a.created_at < b.created_at ? a.created_at : b.created_at,
+      updated_at: a.updated_at < b.updated_at ? a.updated_at : b.updated_at,
+      exclude_from_team: Math.max(a.exclude_from_team, b.exclude_from_team),
+    };
+  }
+  // Corrections preserve the original slot and instant. Different changes
+  // to that entry need the owner's decision. Independent saves still append.
+  const identity = (x) => x.slot + '/' + x.at;
+  const texts = new Map(left.map((x) => [identity(x), x.text]));
+  if (right.some((x) => texts.has(identity(x)) && texts.get(identity(x)) !== x.text)) return;
+  const parts = combine(left, right);
   const body = a.body === b.body ? a.body : render(parts);
   if (body.length > 100000) return;
   return {
@@ -99,7 +135,7 @@ function merge(a, b) {
 function record(id, body, existing, base) {
   const p = db.prepare('SELECT slot FROM personal_profile').get();
   if (!p || body === existing?.body) return;
-  const old = existing ? partsOf(existing, p.slot) : [];
+  const old = existing ? originalParts(existing.body, partsOf(existing, p.slot)) : [];
   const visible = existing && visibleBody(existing.body, old);
   const stale = existing && typeof base === 'string' && base !== existing.body && base !== visible;
   const prior = typeof base === 'string' ? base : existing?.body;
@@ -126,8 +162,9 @@ function edit(report, input) {
   const profile = db.prepare('SELECT slot FROM personal_profile').get();
   const saved = get.get(report.id);
   if (!profile || !saved || saved.digest !== digest(report.body)) return;
-  const parts = JSON.parse(saved.parts);
-  if (!valid(parts) || !Array.isArray(input?.changes) || typeof input.append !== 'string') return;
+  const stored = JSON.parse(saved.parts);
+  if (!valid(stored) || !Array.isArray(input?.changes) || typeof input.append !== 'string') return;
+  const parts = originalParts(report.body, stored);
   const changes = new Map();
   for (const change of input.changes) {
     if (
