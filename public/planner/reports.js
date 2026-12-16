@@ -270,21 +270,52 @@ function toFileHref(p) {
   return p;
 }
 
-function renderReportComputers(report) {
-  const panel = $('#report-computers');
-  const list = panel.querySelector('ol');
+// Device headers are separate DOM nodes. Only the entry text can be submitted.
+function renderReportBody(report, canEdit) {
+  const entries = $('#report-entries');
+  const body = els.reportForm.body;
   const sources = state.isOwner ? report?.personalSources : null;
-  list.replaceChildren();
-  panel.classList.toggle('hidden', !sources?.length);
-  for (const { time, machine } of sources || []) {
-    const item = document.createElement('li');
-    const computer = machine
+  const inline = !!sources?.length && sources.every(item => item.key && typeof item.text === 'string');
+  entries.replaceChildren();
+  entries.parentNode.classList.toggle('has-entries', inline);
+  entries.parentNode.scrollTop = 0;
+  body.rows = inline ? 2 : 12;
+  body.style.height = '';
+  body.placeholder = inline ? '이어서 작성…' : '오늘 진행 사항, 이슈, 다음 할 일 등';
+  body.value = inline ? '' : report?.body || '';
+  if (!inline) return;
+  for (const { key, time, machine, text } of sources) {
+    const label = document.createElement('label');
+    label.className = 'report-entry';
+    const heading = document.createElement('span');
+    heading.className = 'report-entry-info';
+    const stamp = document.createElement('time');
+    stamp.textContent = time;
+    const computer = document.createElement('span');
+    computer.textContent = machine
       ? [machine.hostname, machine.os, machine.ip, 'ID ' + machine.id].filter(Boolean).join(' · ')
       : '연결 해제된 기기';
-    item.textContent = time + ' · ' + computer;
-    list.appendChild(item);
+    heading.append(stamp, computer);
+    const field = document.createElement('textarea');
+    field.rows = 1;
+    field.disabled = !canEdit;
+    field.dataset.key = key;
+    field.value = text;
+    field.defaultValue = field.value;
+    field.addEventListener('input', () => fitReportEntry(field));
+    label.append(heading, field);
+    entries.appendChild(label);
   }
 }
+function fitReportEntry(field) {
+  field.style.height = 'auto';
+  field.style.height = field.scrollHeight + 'px';
+}
+function fitReportEntries() {
+  if (!els.reportModal.classList.contains('hidden'))
+    $('#report-entries').querySelectorAll('textarea').forEach(fitReportEntry);
+}
+window.addEventListener('resize', fitReportEntries);
 
 let reportLookup = 0;
 function openReportModal(report, context) {
@@ -309,8 +340,7 @@ function openReportModal(report, context) {
   const date = report?.report_date || context?.date || todayIso();
   const category = context?.schedule.category_id ?? state.selectedCategoryId;
   els.reportForm.report_date.value = date;
-  els.reportForm.body.value = report?.body || '';
-  renderReportComputers(report);
+  renderReportBody(report, canEdit);
   renderReportCategoryChecks(report
     ? report.categories.map(c => c.id).concat(report.outsideCategories || [])
     : category ? [category] : []);
@@ -324,6 +354,7 @@ function openReportModal(report, context) {
   els.attachmentsSection.classList.remove('hidden');
   state.reportModalSnapshot = snapshotReportForm();
   els.reportModal.classList.remove('hidden');
+  fitReportEntries();
 }
 
 // 리포트 날짜 input 의 min/max 를 연결된 스케줄(들) 의 계획 기간으로 제한.
@@ -423,6 +454,8 @@ function hideReportMetaBox() {
 function snapshotReportForm() {
   return {
     body: els.reportForm.body.value,
+    entries: Array.from($('#report-entries').querySelectorAll('textarea'),
+      field => ({ key: field.dataset.key, text: field.value })),
     report_date: els.reportForm.report_date.value,
     categoryIds: selectedCategoryIdsFromForm().slice().sort().join(','),
     pendingCount: state.pendingAttachments.length,
@@ -436,6 +469,7 @@ function isReportModalDirty(ignoreAttachments = false) {
   const now = snapshotReportForm();
   return (
     now.body !== snap.body ||
+    now.entries.some((entry, i) => entry.text !== snap.entries[i]?.text) ||
     now.report_date !== snap.report_date ||
     now.categoryIds !== snap.categoryIds ||
     (!ignoreAttachments && now.pendingCount !== snap.pendingCount) ||
@@ -604,6 +638,7 @@ els.reportForm.addEventListener('submit', async (e) => {
       exclude_from_team: snapshot.excludeFromTeam ? 1 : 0,
     };
     els.reportModal.inert = true;
+    let saved;
     try {
       if (!state.editingReportId) {
         // A clicked bar identifies the new report's schedule. On edit it
@@ -612,18 +647,26 @@ els.reportForm.addEventListener('submit', async (e) => {
           payload.schedule_ids = [state.reportLinkedSchedule.schedule.id];
           payload.daily = true;
         }
-        const created = await api('POST', '/api/reports', payload);
-        state.editingReportId = created.id;
+        saved = await api('POST', '/api/reports', payload);
+        state.editingReportId = saved.id;
       } else if (isReportModalDirty(true)) {
         const before = state.reportModalSnapshot;
-        if (snapshot.body === before.body) delete payload.body;
+        if (before.entries.length) {
+          delete payload.body;
+          const changes = snapshot.entries.filter((item, i) => item.text !== before.entries[i].text);
+          if (changes.length || snapshot.body) payload.personalEdit = { changes, append: snapshot.body };
+        } else if (snapshot.body === before.body) delete payload.body;
         else payload.base_body = before.body;
         if (snapshot.categoryIds === before.categoryIds) delete payload.category_ids;
         if (snapshot.excludeFromTeam === before.excludeFromTeam) delete payload.exclude_from_team;
-        await api('PUT', `/api/reports/${state.editingReportId}`, payload);
+        saved = await api('PUT', `/api/reports/${state.editingReportId}`, payload);
       }
-      state.reportModalSnapshot = { ...snapshot, pendingCount: 0 };
       if (state.pendingAttachments.length && !(await uploadPendingAttachments())) {
+        if (saved) {
+          renderReportBody(saved, true);
+          fitReportEntries();
+        }
+        state.reportModalSnapshot = { ...snapshotReportForm(), pendingCount: 0 };
         els.reportModalTitle.textContent = '리포트 저장됨 · 첨부 재시도 필요';
         els.reportForm.querySelector('[type=submit]').textContent = '저장 및 첨부 재시도';
         els.reportDeleteBtn?.classList.remove('hidden');

@@ -233,7 +233,16 @@ router.put('/:id', (req, res) => {
 
   const body = req.body || {};
   const newDate = body.report_date ?? existing.report_date;
-  const newBody = body.body ?? existing.body;
+  const notes = require('../projects/personalReports');
+  let edited;
+  if (body.personalEdit !== undefined) {
+    if (!req.isOwner) return res.sendStatus(403);
+    edited = notes.edit(existing, body.personalEdit);
+    if (!edited) return res.status(409).json({
+      error: '수정 중인 기록이 바뀌었습니다. 작성한 내용을 복사한 뒤 리포트를 다시 열어 주세요.'
+    });
+  }
+  const newBody = edited?.body ?? body.body ?? existing.body;
   const newExclude = body.exclude_from_team === undefined
     ? (existing.exclude_from_team ? 1 : 0)
     : (body.exclude_from_team ? 1 : 0);
@@ -315,7 +324,8 @@ router.put('/:id', (req, res) => {
     return res.status(409).json({ error: '여러 프로젝트에 걸친 리포트입니다. 팀원 공유 제외 후 연결을 변경하세요.' });
   db.transaction(() => {
     updateReport.run(newDate, newBody, newExclude, id);
-    require('../projects/personalReports').record(id,newBody,existing,body.base_body);
+    if (edited) notes.store(id, newBody, edited.parts);
+    else notes.record(id,newBody,existing,body.base_body);
     if (categoryIds !== null) {
       deleteReportCategories.run(id);
       for (const cid of categoryIds) insertReportCategory.run(id, cid);

@@ -555,11 +555,13 @@
             <label>카테고리 태그
               <div id="report-category-checks" class="checkgrid"></div>
             </label>
-            <div id="report-computers" class="report-meta-box hidden">
-              <strong>작성 기기</strong> <span class="muted">나에게만 표시</span>
-              <ol></ol>
+            <div id="report-body-field">
+              <label for="report-body">본문</label>
+              <div class="report-writing">
+                <div id="report-entries"></div>
+                <textarea id="report-body" name="body" rows="12" placeholder="오늘 진행 사항, 이슈, 다음 할 일 등"></textarea>
+              </div>
             </div>
-            <label>본문<textarea name="body" rows="12" placeholder="오늘 진행 사항, 이슈, 다음 할 일 등"></textarea></label>
 
             <div id="attachments-section" class="hidden">
               <div class="section-head sub" style="margin-top: 14px;">

@@ -41,10 +41,34 @@ function describe(pub, ip, machine) {
     .toUpperCase();
   return { id, ip, ...machine };
 }
+// Prefer a recent connection to the issuing PC, then the first active link.
+const endpoints = new Map();
+function connected(device, ip) {
+  if (net.lan(ip)) endpoints.set(device, { ip, at: Date.now() });
+}
+function disconnected(device) {
+  endpoints.delete(device);
+}
 function self() {
-  return describe(require('./devices').keys().pub, net.addresses().join(', '), local());
+  const available = net.addresses();
+  const links = db
+    .prepare('SELECT id FROM personal_devices ORDER BY slot, id')
+    .all()
+    .map(({ id }) => endpoints.get(id))
+    .filter((link) => link && available.includes(link.ip));
+  const active = links.find((link) => Date.now() - link.at < 35000);
+  const ip = active?.ip || links.sort((a, b) => b.at - a.at)[0]?.ip || '';
+  return describe(require('./devices').keys().pub, ip, local());
 }
 function peer(d) {
   return describe(d.public_key, d.ip, find.get(d.id));
 }
-module.exports = { local, remember, self, peer, lookup: (id) => find.get(id) };
+module.exports = {
+  local,
+  remember,
+  self,
+  peer,
+  connected,
+  disconnected,
+  lookup: (id) => find.get(id),
+};

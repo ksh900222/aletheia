@@ -158,7 +158,7 @@ function allowed(id, pub) {
     personal.get(id)?.public_key === pub
   );
 }
-function handle(id, public_key, ip, body) {
+function handle(id, public_key, ip, body, localAddress) {
   prune();
   if (body.op === 'join' || body.op === 'personal-join') {
     const own = body.op === 'personal-join';
@@ -168,7 +168,7 @@ function handle(id, public_key, ip, body) {
         !db.prepare('SELECT 1 FROM devices WHERE public_key=?').get(public_key)
     );
     const { name } = invite;
-    if (own) personal.add({ id, public_key, ip }, name, 'incoming', body.machine);
+    if (own) personal.add({ id, public_key, ip }, name, 'incoming', body.machine, localAddress);
     else add({ id, public_key, ip }, body.name, 'incoming');
     invite = null;
     return own ? { name, personal: true } : { name };
@@ -176,7 +176,7 @@ function handle(id, public_key, ip, body) {
   const mine = personal.get(id);
   if (mine) {
     check(mine.public_key === public_key);
-    return personal.handle(mine, body, ip);
+    return personal.handle(mine, body, ip, localAddress);
   }
   const d = get(id);
   check(d && d.public_key === public_key);
@@ -226,7 +226,7 @@ async function join({ code, name }) {
     const result = await net.request(keys(), d, body);
     if (d.personal) {
       check(result.personal === true);
-      personal.add(d, label(result.name), 'waiting');
+      personal.add(d, label(result.name), 'waiting', undefined, result.localAddress);
       invite = null;
       return;
     }

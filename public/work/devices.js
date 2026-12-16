@@ -9,7 +9,7 @@ const displayName =
 function machineLabel(machine) {
   const { hostname, os, ip, id } = machine;
   return `<span class="machine-details"><strong>${esc(hostname || '기기 정보 대기 중')}</strong>
-    ${os ? '<span>' + esc(os) + '</span>' : ''}<span>${esc(ip || '사설 IP 없음')}</span><small>ID ${esc(id)}</small></span>`;
+    ${os ? '<span>' + esc(os) + '</span>' : ''}<span>${esc(ip || '연결 IP 확인 중')}</span><small>ID ${esc(id)}</small></span>`;
 }
 function personalList(group) {
   if (!group?.devices?.length) return '';

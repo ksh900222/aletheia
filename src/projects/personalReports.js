@@ -41,6 +41,7 @@ function render(parts, legacy = false) {
 function visibleBody(body, parts) {
   return parts.length && body === render(parts, true) ? render(parts) : body;
 }
+const entryKey = ({ at, slot, text }) => digest(JSON.stringify([at, slot, text]));
 function ownerView() {
   const personal = require('./personal');
   const p = personal.profile();
@@ -55,9 +56,11 @@ function ownerView() {
     if (!valid(parts) || !parts.length) return;
     return {
       body: visibleBody(report.body, parts),
-      personalSources: parts.map(({ at, slot }) => ({
-        time: displayTime(at),
-        machine: bySlot.get(slot),
+      personalSources: parts.map((part) => ({
+        key: entryKey(part),
+        text: part.text,
+        time: displayTime(part.at),
+        machine: bySlot.get(part.slot),
       })),
     };
   };
@@ -117,4 +120,34 @@ function record(id, body, existing, base) {
   }
   store(id, body, parts);
 }
-module.exports = { record, partsOf, merge, valid, store, ownerView };
+// Edits refer to the exact entry opened in the form. An append can coexist
+// with newer remote entries, but a stale correction may not replace one.
+function edit(report, input) {
+  const profile = db.prepare('SELECT slot FROM personal_profile').get();
+  const saved = get.get(report.id);
+  if (!profile || !saved || saved.digest !== digest(report.body)) return;
+  const parts = JSON.parse(saved.parts);
+  if (!valid(parts) || !Array.isArray(input?.changes) || typeof input.append !== 'string') return;
+  const changes = new Map();
+  for (const change of input.changes) {
+    if (
+      typeof change?.key !== 'string' ||
+      typeof change.text !== 'string' ||
+      changes.has(change.key)
+    )
+      return;
+    changes.set(change.key, change.text);
+  }
+  const next = [];
+  for (const part of parts) {
+    const key = entryKey(part);
+    const text = changes.get(key) ?? part.text;
+    changes.delete(key);
+    if (text) next.push({ ...part, text });
+  }
+  if (changes.size) return;
+  if (input.append) next.push({ at: Date.now(), slot: profile.slot, text: input.append });
+  next.sort((a, b) => a.at - b.at || a.slot - b.slot);
+  return { body: next.length > 1 ? render(next) : next[0]?.text || '', parts: next };
+}
+module.exports = { record, partsOf, merge, valid, store, ownerView, edit };

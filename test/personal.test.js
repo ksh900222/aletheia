@@ -27,7 +27,7 @@ if (!isMainThread) {
   const keys = devices.keys(),
     request = net.request;
   let ports;
-  net.addresses = () => [ip];
+  net.addresses = () => ['10.90.80.70', ip, '192.168.3.77'];
   net.request = (k, d, body) => request(k, d, body, ports[d.public_key]);
   const server = net.serve(keys, devices.allowed, devices.handle);
   server.listen(0, ip, () =>
@@ -297,6 +297,8 @@ if (!isMainThread) {
     await b('join', code);
     const pending = (await a('info')).personal;
     assert.equal(pending.devices[0].computer.hostname, 'LAB-b');
+    assert.equal(pending.computer.ip, ip);
+    assert.equal((await b('info')).personal.computer.ip, ip);
     assert.equal((await b('info')).personal.devices[0].computer.hostname, undefined);
     await a('approve', { id: code.split(':')[2] });
     await poll(b);

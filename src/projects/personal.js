@@ -53,7 +53,7 @@ function canIssue(own) {
 function canJoin() {
   check(!profile() && !needed(), '이미 내 컴퓨터 그룹에 연결됐거나 요청이 진행 중입니다.');
 }
-function add({ id, public_key, ip }, name, state, machine) {
+function add({ id, public_key, ip }, name, state, machine, localAddress) {
   if (state === 'waiting') canJoin();
   else canIssue(true);
   db.prepare('INSERT INTO personal_devices VALUES (?,?,?,?,?,?,0,?)').run(
@@ -66,6 +66,7 @@ function add({ id, public_key, ip }, name, state, machine) {
     state === 'waiting' ? 'leader' : 'child'
   );
   machines.remember(id, machine);
+  machines.connected(id, localAddress);
 }
 function install(gid, name, leader, slot) {
   db.prepare('INSERT INTO personal_profile VALUES (1,?,?,?,?,0)').run(gid, name, leader, slot);
@@ -96,6 +97,7 @@ function remove(id) {
   status.delete(id);
   choices.delete(id);
   alternate.delete(id);
+  machines.disconnected(id);
 }
 const drop = db.transaction((d) => {
   if (d.path === 'leader') {
@@ -121,7 +123,7 @@ async function forget(id, keys) {
   );
   return { ok: true, offline: results.some((r) => r.status === 'rejected') };
 }
-function handle(d, body, ip) {
+function handle(d, body, ip, localAddress) {
   if (body.op === 'personal-forget') {
     drop(d);
     return { ok: true };
@@ -132,6 +134,7 @@ function handle(d, body, ip) {
   check(p && (body.gid === p.gid || (!body.gid && d.path === 'child')));
   if (ip !== d.ip && net.lan(ip)) alternate.set(d.id, ip);
   if (body.part !== 'info') return sync.chunk(body);
+  machines.connected(d.id, localAddress);
   let meta;
   try {
     meta = sync.metadata(p);
@@ -202,6 +205,7 @@ async function pull(keys, d) {
       d.ip = other;
     }
     const remote = await request({ part: 'info' });
+    machines.connected(d.id, remote.localAddress);
     if (remote.pending) return;
     connected = true;
     if (remote.error) throw Error(remote.error);

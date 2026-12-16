@@ -104,7 +104,9 @@ function unseal(key, context, buf) {
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
   decipher.setAAD(Buffer.from(context));
   decipher.setAuthTag(buf.subarray(12, 28));
-  return JSON.parse(Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString());
+  return JSON.parse(
+    Buffer.concat([decipher.update(buf.subarray(28)), decipher.final()]).toString()
+  );
 }
 async function bytes(stream, limit) {
   const list = [];
@@ -127,7 +129,8 @@ function serve(keys, lookup, handle) {
       if (!lookup(id, other)) throw Error();
       const key = keys.derive(id, other);
       const body = unseal(key, 'request' + req.url, packet);
-      const data = handle(id, other, ip, body);
+      const localAddress = req.socket.localAddress?.replace(/^::ffff:/, '') || '';
+      const data = handle(id, other, ip, body, localAddress);
       const result = seal(key, 'response' + req.url, data);
       if (result.length > maxBytes) throw Error();
       res
@@ -143,6 +146,25 @@ async function request(keys, device, data, listenPort = port) {
   if (!lan(ip)) throw Error('사설망 주소를 확인하세요.');
   const key = keys.derive(id, public_key);
   const path = '/device/' + id + '/' + keys.pub + '/' + hex(16);
+  // Only the personal handshake needs the local interface. Read it directly
+  // from the TCP connection, including when the other PC runs an older build.
+  if (data.op === 'personal-join' || (data.op === 'personal' && data.part === 'info')) {
+    const response = await new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: ip, port: listenPort, path, method: 'POST', signal: AbortSignal.timeout(5000) },
+        resolve
+      );
+      req.on('error', reject);
+      req.end(seal(key, 'request' + path, data));
+    });
+    if (response.statusCode !== 200) {
+      response.resume();
+      throw Error('연결 요청 실패');
+    }
+    const localAddress = response.socket.localAddress?.replace(/^::ffff:/, '') || '';
+    const result = unseal(key, 'response' + path, await bytes(response, maxBytes));
+    return { ...result, localAddress };
+  }
   const res = await fetch('http://' + ip + ':' + listenPort + path, {
     method: 'POST',
     body: seal(key, 'request' + path, data),

@@ -24,7 +24,7 @@ if (process.argv[2] === 'member') {
   const net = require('../../src/projects/transport');
   const original = net.serve,
     request = net.request;
-  net.addresses = () => ['127.0.0.1'];
+  net.addresses = () => ['127.0.0.1', '10.123.45.67'];
   net.serve = (...args) => {
     const s = original(...args),
       listen = s.listen.bind(s);
@@ -502,6 +502,7 @@ if (process.argv[2] === 'member') {
     assert.equal(await b.p.locator('#issue').isVisible(), false);
     const labels = await b.p.locator('#device-list .machine-details').allTextContents();
     assert.equal(labels.length, 2);
+    assert.doesNotMatch(labels.join(' '), /10\.123\.45\.67/);
     assert.match(labels[0], /VNV-LAPTOP\s*Ubuntu\s*127\.0\.0\.1\s*ID [A-F0-9]{10}/);
     assert.match(labels[1], /VNV-DESK\s*Windows\s*127\.0\.0\.1\s*ID [A-F0-9]{10}/);
     const daily = { report_date: '2026-12-17', schedule_ids: [1], category_ids: [1], daily: true };
@@ -535,11 +536,58 @@ if (process.argv[2] === 'member') {
     await p.click('#all-reports-btn');
     await p.click('#all-reports-date-clear');
     await p.locator('#all-reports-content .report-item-body').first().click();
-    await p.waitForSelector('#report-computers');
-    const writers = await p.innerText('#report-computers');
-    assert.match(writers, /VNV-DESK · Windows · 127\.0\.0\.1/);
-    assert.match(writers, /VNV-LAPTOP · Ubuntu · 127\.0\.0\.1/);
-    assert.equal(await p.inputValue('#report-form [name=body]'), final);
+    await p.waitForSelector('#report-entries textarea');
+    const entries = p.locator('#report-entries .report-entry');
+    assert.equal(await entries.count(), 4);
+    for (const [i, text] of ['작업 A', '작업 B', '후속 A', '후속 B'].entries()) {
+      const entry = entries.nth(i);
+      const info = await entry.locator('.report-entry-info').innerText();
+      assert.match(info, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+      assert.ok(
+        info.includes(i % 2 ? 'VNV-LAPTOP · Ubuntu · 127.0.0.1' : 'VNV-DESK · Windows · 127.0.0.1')
+      );
+      assert.doesNotMatch(info, /10\.123\.45\.67/);
+      assert.equal(await entry.locator('textarea').inputValue(), text);
+    }
+    assert.equal(await p.inputValue('#report-body'), '');
+    if (process.env.INLINE_PREVIEW)
+      await p.locator('#report-body-field').screenshot({ path: process.env.INLINE_PREVIEW });
+    const original = (await read(a))[0];
+    await entries.nth(1).locator('textarea').fill('작업 B 수정\n두 번째 줄');
+    await p.fill('#report-body', '세 번째 작업 A');
+    const response = p.waitForResponse(
+      (r) => r.url().endsWith('/api/reports/1') && r.request().method() === 'PUT'
+    );
+    await p.click('#report-form button[type=submit]');
+    const saved = await response;
+    assert.ok(saved.ok(), await saved.text());
+    assert.doesNotMatch(saved.request().postData(), /VNV-|127\.0\.0\.1|10\.123\.45\.67/);
+    const edited = await saved.json();
+    assert.deepEqual(
+      edited.personalSources.map((s) => s.text),
+      ['작업 A', '작업 B 수정\n두 번째 줄', '후속 A', '후속 B', '세 번째 작업 A']
+    );
+    assert.deepEqual(
+      edited.personalSources.map((s) => s.machine.hostname),
+      ['VNV-DESK', 'VNV-LAPTOP', 'VNV-DESK', 'VNV-LAPTOP', 'VNV-DESK']
+    );
+    assert.equal(edited.personalSources[1].time, original.personalSources[1].time);
+    assert.doesNotMatch(edited.body, /VNV-|127\.0\.0\.1/);
+    const stale = await p.request.put(a.base + '/api/reports/1', {
+      data: {
+        personalEdit: {
+          changes: [{ key: original.personalSources[1].key, text: '이전 화면의 수정' }],
+          append: '',
+        },
+      },
+    });
+    assert.equal(stale.status(), 409);
+    await b.post('work/projects/poll', {});
+    assert.deepEqual((await read(b))[0].personalSources, edited.personalSources);
+    await p.waitForSelector('#report-modal.hidden', { state: 'attached' });
+    await p.locator('#all-reports-content .report-item-body').first().click();
+    await entries.nth(4).waitFor();
+    assert.equal(await entries.nth(4).locator('textarea').inputValue(), '세 번째 작업 A');
     for (const x of [a, b]) {
       await x.p.context().close();
       x.child.kill();
