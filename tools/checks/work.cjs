@@ -83,7 +83,7 @@ const server = app.listen(0, '127.0.0.1');
     await p.screenshot({ path: require('path').join(temp, 'work-dash.png'), fullPage: true });
     const pdf = await p.pdf({ format: 'A4', printBackground: true });
     assert.equal(pdf.slice(0, 4).toString(), '%PDF');
-    const optional = ['planning', 'knowledge', 'assistant'];
+    const optional = ['planning', 'knowledge', 'assistant', 'connectors'];
     for (const key of optional) assert.equal(await p.locator('[data-key=' + key + ']').count(), 0);
     const bookmark = (key) => p.goto(base + '/work.html#' + key);
     await bookmark('planning');
@@ -131,14 +131,14 @@ const server = app.listen(0, '127.0.0.1');
     await p.waitForFunction(() => document.querySelector('.draft').textContent.includes('저장 완료'));
     p.on('dialog', dismiss);
     assert.equal((await rows()).length, 7);
-    await click('[data-key=connectors]');
+    await bookmark('connectors');
     await p.waitForSelector('#outgoing');
     await click('[data-key=admin]');
     await p.waitForSelector('#screen .box');
     await click('[data-op=check]');
     await p.waitForFunction(() => document.querySelector('#msg').textContent.includes('통과'));
     await p.setViewportSize({ width: 390, height: 780 });
-    for (const key of ['dashboard', ...optional, 'connectors', 'admin']) {
+    for (const key of ['dashboard', ...optional, 'admin']) {
       if (optional.includes(key)) await bookmark(key);
       else await click('[data-key=' + key + ']');
       await p.waitForSelector('#screen .box');

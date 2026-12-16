@@ -1,8 +1,8 @@
 # Aletheia 업무 분석과 운영 안내
 
 홈 상단에 **연결 관리**, **프로젝트**, **프로젝트 분석**이 있습니다. 서버 PC에서 **프로젝트 분석**을 누르면 `/work.html`이 열립니다.
-상단 메뉴 주소는 `#devices`, `#projects`, `#dashboard`, `#connectors`, `#admin`입니다.
-0.2.15부터 자원·시나리오(`/work.html#planning`), 관계·기록(`/work.html#knowledge`), 보고·도우미(`/work.html#assistant`)는 메뉴에서 숨겼습니다. 기존 즐겨찾기와 저장한 자료는 계속 사용할 수 있습니다.
+상단 메뉴 주소는 `#devices`, `#projects`, `#dashboard`, `#admin`입니다.
+0.2.15부터 자원·시나리오(`/work.html#planning`), 관계·기록(`/work.html#knowledge`), 보고·도우미(`/work.html#assistant`)는 메뉴에서 숨겼습니다. 0.2.16부터 외부 연동(`/work.html#connectors`)도 숨겼습니다. 기존 즐겨찾기와 저장한 자료는 계속 사용할 수 있습니다.
 운영 DB를 처음 열기 전에는 [업데이트 절차](README.md#기존-설치를-업데이트할-때)에 따라 외부 사본을 남기세요.
 
 ## 데스크톱 앱

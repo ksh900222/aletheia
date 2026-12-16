@@ -137,7 +137,7 @@ const wait = require('node:timers/promises').setTimeout;
       await page.click(link);
       await page.waitForSelector('#nav button');
       assert.deepEqual(await page.locator('#nav button').allTextContents(), [
-        '연결 관리', '프로젝트', '프로젝트 분석', '외부 연동', '관리·복원',
+        '연결 관리', '프로젝트', '프로젝트 분석', '관리·복원',
       ]);
       assert.deepEqual(await brand(), homeBrand);
       await page.click('header a.app-brand');

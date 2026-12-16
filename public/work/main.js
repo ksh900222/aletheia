@@ -66,7 +66,7 @@ export async function reload() {
   }
 }
 // Keep older bookmarks usable without listing optional tools in the main navigation.
-for (const key of ['devices', 'projects', 'dashboard', 'connectors', 'admin']) {
+for (const key of ['devices', 'projects', 'dashboard', 'admin']) {
   const [name] = pages[key];
   const btn = document.createElement('button');
   btn.textContent = name;
