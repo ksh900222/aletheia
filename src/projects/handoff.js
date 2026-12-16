@@ -22,7 +22,7 @@ function revoke(id) {
 }
 function valid(id) {
   const a = approvals.get(id);
-  if (a && a.expires > Date.now() && grant(id)) return a;
+  if (a && a.expires > Date.now() && grant(id) && require('./team').permitted(id)) return a;
   revoke(id);
 }
 const expiry = (id) => valid(id)?.expires;
@@ -58,7 +58,7 @@ function own(g) {
 }
 function approve({ id, action, proof }) {
   const g = grant(id);
-  check(g, '공유 중인 기기를 선택하세요.');
+  check(g && (action === 'revoke' || require('./team').permitted(id)), '공유 중인 기기를 선택하세요.');
   if (action === 'revoke') {
     revoke(id);
     return { ok: true };

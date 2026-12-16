@@ -114,10 +114,12 @@ if (process.argv[2] === 'member') {
       await x.p.waitForSelector('#add-member');
       assert.equal(await x.p.locator('[data-person]').count(), 0);
     }
-    // Adding a member alone never publishes. The initiator chooses a scope and
-    // the recipient chooses a local project before accepting one mutual request.
+    // Team sharing is the default. Roster-only membership remains an explicit choice.
     await a.p.click('#add-member');
     await a.p.selectOption('#member-form [name=device]', { index: 1 });
+    assert.equal(await a.p.inputValue('#member-form [name=scope]'), 'full');
+    assert.equal(await a.p.inputValue('#member-form [name=source]'), 'team');
+    await a.p.selectOption('#member-form [name=scope]', 'none');
     await a.p.click('#member-form [type=submit]');
     await a.p.waitForSelector('[data-configure]');
     assert.equal(await a.p.locator('[data-stop]').count(), 0);
@@ -131,14 +133,11 @@ if (process.argv[2] === 'member') {
       data: { id: initial.id, mode: 'freeze' },
     });
     assert.equal((await check.json()).ready, false);
-    await a.p.click('[data-configure]');
-    await a.p.selectOption('#member-form [name=scope]', 'full');
-    await a.p.selectOption('#member-form [name=source]', 'invite');
-    await a.p.click('#member-form [type=submit]');
+    await a.p.click('#share-roster');
     await a.p.waitForSelector('[data-cancel-request]');
     await p.click('#update-links');
     await p.click('[data-incoming]');
-    await p.getByText('수락하고 서로 공유', { exact: true }).click();
+    await p.getByText('수락하고 팀 전체 공유', { exact: true }).click();
     await p.waitForSelector('[data-disconnect]');
     assert.equal(await p.locator('[data-incoming]').count(), 0);
     await a.p.click('#update-links');

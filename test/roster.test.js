@@ -44,7 +44,7 @@ test('removing one member revokes all their local project links but leaves other
     assert.equal(view(id).roster.length, 1);
   }
   const old = view(a);
-  await roster.configure(args(a, other));
+  await roster.configure({ ...args(a, other), scope: 'none' });
   const person = old.roster[0].id;
   assert.throws(() => roster.remove({ id: b, rev: view(b).rev, person }));
   assert.throws(() => roster.remove({ id: a, rev: old.rev, person }));

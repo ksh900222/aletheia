@@ -106,22 +106,26 @@ function setCollaboration({ grant, enabled, rev }) {
 function offers(device) {
   const offers = db
     .prepare(
-      `SELECT p.uid source,g.title,g.id,i.token invite
+      `SELECT g.project,p.uid source,g.title,g.id,i.token invite
     FROM device_shares g JOIN projects p ON g.project=p.id
     LEFT JOIN project_invitations i ON i.grant_id=g.id
     WHERE g.device=?`
     )
     .all(device);
   const replies = db.prepare('SELECT token FROM project_replies WHERE grant_id=?').pluck();
-  return offers.map(({ id, source, title, invite }) => {
-    const tokens = replies.all(id);
-    return {
-      source,
-      title,
-      ...(invite ? { invite } : {}),
-      ...(tokens.length ? { replies: tokens } : {}),
-    };
-  });
+  const team = require('./team');
+  return offers
+    .filter((g) => team.permitted(g.id))
+    .map(({ project, id, source, title, invite }) => {
+      const tokens = replies.all(id);
+      return {
+        source,
+        title,
+        ...team.metadata(project, id),
+        ...(invite ? { invite } : {}),
+        ...(tokens.length ? { replies: tokens } : {}),
+      };
+    });
 }
 function roster(project) {
   return db
@@ -135,10 +139,10 @@ function roster(project) {
 function publish(device, uid) {
   const grant = db
     .prepare(
-      'SELECT g.project FROM device_shares g JOIN projects p ON g.project=p.id WHERE g.device=? AND p.uid=?'
+      'SELECT g.id,g.project FROM device_shares g JOIN projects p ON g.project=p.id WHERE g.device=? AND p.uid=?'
     )
     .get(device, uid);
-  if (!grant) return null;
+  if (!grant || !require('./team').permitted(grant.id)) return null;
   const saved = overview(grant.project);
   return saved ? { source: uid, alias: saved.alias, rows: saved.rows } : own(grant.project);
 }
@@ -321,7 +325,13 @@ function list() {
           'SELECT g.id,d.label,g.device,g.title,EXISTS(SELECT 1 FROM project_collaboration WHERE grant_id=g.id) collaboration FROM device_shares g JOIN devices d ON d.id=g.device WHERE g.project=?'
         )
         .all(p.id);
-      for (const g of grants) g.companyUntil = require('./handoff').expiry(g.id);
+      for (const g of grants) {
+        g.companyUntil = require('./handoff').expiry(g.id);
+        const team = require('./team');
+        const relation = team.relation(p.id, g);
+        if (relation) g.team = relation;
+        if (!team.permitted(g.id)) g.paused = true;
+      }
       if (saved)
         return {
           ...p,
@@ -334,6 +344,7 @@ function list() {
         };
       return {
         ...p,
+        team: require('./team').role(p.id),
         roster: roster(p.id),
         grants,
         members,

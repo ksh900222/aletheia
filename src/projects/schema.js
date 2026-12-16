@@ -114,6 +114,31 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
   CREATE TRIGGER IF NOT EXISTS roster_unpaired AFTER UPDATE OF device ON project_roster BEGIN
     UPDATE projects SET rev=rev+1 WHERE id=NEW.project;
   END;`);
+  // Only a host may introduce members. Its one-use invitation is retained as
+  // the membership identity after acceptance. Never infer a team from a name.
+  db.exec(`CREATE TABLE IF NOT EXISTS team_hosts(
+    grant_id TEXT PRIMARY KEY REFERENCES device_shares(id) ON DELETE CASCADE,
+    token TEXT UNIQUE NOT NULL, source INTEGER REFERENCES project_sources ON DELETE CASCADE);
+  CREATE TABLE IF NOT EXISTS team_join(
+    project INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    token TEXT UNIQUE NOT NULL REFERENCES project_replies(token) ON DELETE CASCADE,
+    owned TEXT REFERENCES device_shares(id) ON DELETE CASCADE);
+  CREATE TABLE IF NOT EXISTS team_links(
+    project INTEGER NOT NULL REFERENCES team_join(project) ON DELETE CASCADE,
+    pub TEXT NOT NULL, uid TEXT NOT NULL, device TEXT REFERENCES devices(id) ON DELETE SET NULL,
+    person INTEGER REFERENCES project_roster(id) ON DELETE SET NULL,
+    grant_id TEXT REFERENCES device_shares(id) ON DELETE SET NULL,
+    source INTEGER REFERENCES project_sources(id) ON DELETE SET NULL,
+    subscribed INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(project,pub));
+  CREATE TRIGGER IF NOT EXISTS team_link_removed AFTER DELETE ON team_links BEGIN
+    DELETE FROM device_shares WHERE id=OLD.grant_id;
+    UPDATE projects SET rev=rev+1 WHERE id=OLD.project;
+  END;
+  CREATE TRIGGER IF NOT EXISTS team_left AFTER DELETE ON team_join BEGIN
+    DELETE FROM device_shares WHERE id=OLD.owned;
+    UPDATE projects SET rev=rev+1 WHERE id=OLD.project;
+  END;`);
   // Local link assignments override category-derived membership. Both migration
   // and the home page use this view to avoid assigning a visible link twice.
   db.exec(`CREATE VIEW IF NOT EXISTS collab_membership AS

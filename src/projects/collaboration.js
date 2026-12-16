@@ -134,7 +134,7 @@ function handle(d, body) {
     WHERE g.device=? AND p.uid=?`
     )
     .get(d.id, body.uid);
-  if (!g) return { error: 'withdrawn' };
+  if (!g || !require('./team').permitted(g.id)) return { error: 'withdrawn' };
   if (!g.grant_id || model.frozen(g.project)) return { error: 'summary' };
   if (body.part === 'comment' || body.part === 'file') {
     check(

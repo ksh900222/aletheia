@@ -83,10 +83,10 @@ function info() {
         number: number(d),
         online,
         offers: online
-          ? seen.offers.map(({ source, title, invite }) => ({
+          ? seen.offers.map(({ source, title, invite, team }) => ({
               source,
               title,
-              ...(invite && !accepted.has(invite) ? { invite } : {}),
+              ...(invite && !accepted.has(invite) ? { invite, ...(team ? { team: true } : {}) } : {}),
             }))
           : [],
       };
@@ -149,7 +149,18 @@ function handle(id, public_key, ip, body) {
   if (body.op === 'company') return require('./handoff').handle(id, body);
   check(body.op === 'read' && net.validId(body.uid));
   if (body.reply) check(require('./roster').confirms(id, body.uid, body.reply), 'expired');
-  return { project: model.publish(id, body.uid) };
+  const team = require('./team');
+  if (body.joinTeam)
+    check(
+      body.reply &&
+        model.offers(id).some((o) => o.source === body.uid && o.invite === body.reply && o.team)
+    );
+  if (body.membership) check(team.matches(id, body.uid, body.membership));
+  return {
+    project: model.publish(id, body.uid),
+    ...(body.joinTeam ? { team: true } : {}),
+    ...(body.membership ? { matched: true } : {}),
+  };
 }
 async function join({ code, name }) {
   const d = net.parse(code);
@@ -177,7 +188,16 @@ async function forget(id) {
   }
   return { ok: true };
 }
-async function poll(d) {
+const polling = new Map();
+function poll(d) {
+  if (!polling.has(d.id))
+    polling.set(
+      d.id,
+      pollOnce(d).finally(() => polling.delete(d.id))
+    );
+  return polling.get(d.id);
+}
+async function pollOnce(d) {
   if (d.state === 'incoming') return;
   try {
     const result = await net.request(keys(), d, { op: d.state === 'approved' ? 'approved' : 'list' });
@@ -186,21 +206,27 @@ async function poll(d) {
       check(net.validId(x.source));
       const offer = { source: x.source, title: label(x.title) };
       if (net.validId(x.invite)) offer.invite = x.invite;
+      if (x.team === true) offer.team = true;
+      if (net.validId(x.joined)) offer.joined = x.joined;
+      if (net.validId(x.directory?.token)) offer.directory = x.directory;
       if (Array.isArray(x.replies)) offer.replies = x.replies.filter(net.validId);
       return offer;
     });
     if (get(d.id).state === 'waiting') approve(d.id, 'waiting');
     status.set(d.id, { offers, at: Date.now() });
     await require('./roster').collectReplies(d.id, offers);
+    if (get(d.id)?.public_key === d.public_key) await require('./team').refresh(d.id, offers, keys());
   } catch {
     status.delete(d.id);
   }
 }
-async function read(device, uid, reply) {
+async function read(device, uid, reply, membership, joinTeam = false) {
   const d = get(device);
   check(d?.state === 'approved' && net.validId(uid), '승인한 기기를 확인하세요.');
-  const data = await net.request(keys(), d, { op: 'read', uid, reply });
+  const data = await net.request(keys(), d, { op: 'read', uid, reply, membership, joinTeam });
+  if (joinTeam) check(data.team === true, '팀 초대를 다시 확인하세요.');
   check(get(device)?.state === 'approved' && get(device).public_key === d.public_key);
+  if (data.project === null && membership && data.matched === true) return null;
   if (data.project === null) throw Error('withdrawn');
   const result = net.validate(data.project);
   check(result.source === uid);

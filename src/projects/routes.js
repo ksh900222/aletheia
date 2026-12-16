@@ -135,6 +135,7 @@ post('forget', async ({ id }) => {
 post('poll', () => refresh());
 const roster = require('./roster');
 post('roster', roster.configure);
+post('share-roster', roster.shareAll);
 post('remove-member', roster.remove);
 post('cancel-request', roster.cancelRequest);
 post('share', model.share);

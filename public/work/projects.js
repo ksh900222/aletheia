@@ -102,7 +102,7 @@ function editor(p) {
   return `<form id="project-editor">
  <div class="tools"><label>프로젝트 이름 · 공유 시 상대에게 표시<input required maxlength="50" name="title" value="${esc(p?.name)}"></label>
  <label>공유할 내 표시 이름<input required maxlength="50" name="alias" value="${esc(p?.alias)}"></label></div>
- <p>내 업무마다 비공개 또는 공유 대상을 고르세요. 공유 대상은 기기를 지정한 뒤에만 공개됩니다. 업무명, 계획일, 예상일, 상태가 공유됩니다.</p>
+ <p>내 업무마다 비공개 또는 공유 대상을 고르세요. 공유 대상으로 선택한 업무는 팀 공유 참여자와 개별 공유한 기기에 공개됩니다. 업무명, 계획일, 예상일, 상태가 공유됩니다.</p>
  <p class="note">일정·리포트 공유를 켠 기기에는 업무 설명과 실제 수행일도 보입니다. 새 일정은 직접 선택해야 합니다.</p>
  <div class="net-pick">${
    state.rows

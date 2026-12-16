@@ -1,6 +1,7 @@
 // Membership is local to this project. Only a grant can publish records.
 const db = require('../db');
 const model = require('./model');
+const teams = require('./team');
 const { check } = model;
 const { hex, validId } = require('./transport');
 const grantFor = db.prepare('SELECT id FROM device_shares WHERE project=? AND device=?').pluck();
@@ -30,15 +31,55 @@ function cancelRequest({ id, device, rev }) {
     validId(device) && cancel.run(grantFor.get(id, device) || '').changes,
     '진행 중인 요청이 없습니다.'
   );
+  teams.confirm(grantFor.get(id, device), null, null);
   bump.run(id);
 }
-function received(id, device, data) {
+function received(id, device, data, joined) {
   const source = model.connect(id, device, data);
-  cancel.run(grantFor.get(id, device) || '');
+  const grant = grantFor.get(id, device) || '';
+  teams.confirm(grant, source, joined);
+  cancel.run(grant);
   return source;
 }
-async function configure({ id, rev, device, scope = 'none', source, invite = false, reply }) {
+function request(id, device, grant, team) {
+  const token = hex(16);
+  if (team) teams.invite(id, grant, token);
+  else
+    check(
+      !db.prepare('SELECT 1 FROM project_sources WHERE project=? AND code=?').get(id, device),
+      '이미 수신 중인 팀원입니다.'
+    );
+  db.prepare('INSERT INTO project_invitations VALUES(?,?)').run(grant, token);
+  bump.run(id);
+}
+function shareAll({ id, rev }) {
+  return db.transaction(() => {
+    current(id, rev);
+    const members = model
+      .roster(id)
+      .filter((r) => r.device && !teams.host.get(grantFor.get(id, r.device) || ''));
+    check(members.length, '초대할 구성원이 없습니다.');
+    for (const { device } of members) {
+      let grant = grantFor.get(id, device);
+      if (!grant) {
+        model.share({ id, device, rev: model.project(id).rev, collaboration: true });
+        grant = grantFor.get(id, device);
+      } else {
+        model.setCollaboration({ grant, enabled: true, rev: model.project(id).rev });
+        cancel.run(grant);
+      }
+      request(id, device, grant, true);
+    }
+  })();
+}
+async function configure({ id, rev, device, scope, source, invite, reply, team }) {
   current(id, rev);
+  const automatic = scope === undefined && !source && invite === undefined && team === undefined;
+  if (automatic) check(validId(device) && !personFor.get(id, device), '이미 등록된 구성원입니다.');
+  scope ??= automatic ? 'full' : 'none';
+  invite ??= automatic;
+  team ??= automatic;
+  check(typeof team === 'boolean' && (!team || ((invite || reply) && ['full', 'keep'].includes(scope))));
   check(validId(device) && ['none', 'summary', 'full', 'keep'].includes(scope));
   check(typeof invite === 'boolean' && (!invite || (!source && scope !== 'none')));
   check(!reply || (validId(reply) && source && scope !== 'none'));
@@ -46,7 +87,7 @@ async function configure({ id, rev, device, scope = 'none', source, invite = fal
   let data;
   if (source) {
     check(validId(source));
-    data = await devices.read(device, source, reply);
+    data = await devices.read(device, source, reply, undefined, team);
   }
   return db.transaction(() => {
     // The member or grant might have been removed while the remote read ran.
@@ -57,14 +98,9 @@ async function configure({ id, rev, device, scope = 'none', source, invite = fal
     }
     const grant = grantFor.get(id, device);
     if (scope !== 'none') check(grant, '공유 설정을 다시 확인하세요.');
-    if (invite) {
-      check(
-        !db.prepare('SELECT 1 FROM project_sources WHERE project=? AND code=?').get(id, device),
-        '이미 수신 중인 팀원입니다.'
-      );
-      db.prepare('INSERT INTO project_invitations VALUES(?,?)').run(grant, hex(16));
-      bump.run(id);
-    }
+    if (team && scope === 'keep')
+      model.setCollaboration({ grant, enabled: true, rev: model.project(id).rev });
+    if (invite) request(id, device, grant, team);
     if (data) {
       const peer = received(id, device, data);
       if (reply) {
@@ -76,6 +112,7 @@ async function configure({ id, rev, device, scope = 'none', source, invite = fal
           `INSERT INTO project_replies(grant_id,source,token) VALUES(?,?,?)
           ON CONFLICT(source) DO UPDATE SET grant_id=excluded.grant_id,token=excluded.token`
         ).run(grant, peer, reply);
+        if (team) teams.accept(id, grant, reply, scope === 'full');
         bump.run(id);
       }
     }
@@ -118,11 +155,11 @@ async function collectReplies(device, offers) {
       try {
         const data = await require('./devices').read(device, offer.source);
         if (pending.get(token, device) !== id || model.frozen(id)) continue;
-        db.transaction(received)(id, device, data);
+        db.transaction(received)(id, device, data, offer.joined === token ? token : undefined);
       } catch {
         // Try again on the next authenticated poll if the invitation still exists.
       }
     }
   }
 }
-module.exports = { configure, remove, cancelRequest, collectReplies, confirms, received };
+module.exports = { shareAll, configure, remove, cancelRequest, collectReplies, confirms, received };
