@@ -1,6 +1,6 @@
 {
   "name": "project-planner",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "private": true,
   "description": "Category-based scheduler with DAG dependencies and daily reports",
   "main": "src/server.js",

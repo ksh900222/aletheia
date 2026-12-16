@@ -190,7 +190,9 @@ if (process.argv[2] === 'member') {
     await receiver.click('#home-sync');
     await receiver.waitForSelector('#home-sync:enabled');
     assert.equal(await receiver.isVisible('#project-request'), false);
-    await receiver.getByRole('button', { name: /VnV 수락하고 열기/ }).click();
+    const vnv = receiver.getByRole('group', { name: /Linux · VnV/ });
+    assert.deepEqual(await vnv.locator('button').allTextContents(), ['수락', '거절']);
+    await vnv.getByRole('button', { name: '수락' }).click();
     await receiver.waitForSelector('#category-list [role=button]');
     assert.equal(await receiver.inputValue('#home-project'), '1');
     const check = async () => {
@@ -815,7 +817,24 @@ if (process.argv[2] === 'member') {
     await a.p.click('#member-form [type=submit]');
     await a.p.waitForSelector('[data-cancel-request]');
     await p.click('#update-links');
-    await p.getByRole('button', { name: '수락하고 abc 참여' }).click();
+    const abc = p.locator('.member-invite').filter({ hasText: 'abc' });
+    await abc.waitFor();
+    assert.deepEqual(await abc.locator('button').allTextContents(), ['수락', '거절']);
+    await abc.locator('input').fill('');
+    await abc.getByRole('button', { name: '거절' }).click();
+    await abc.waitFor({ state: 'detached' });
+    assert.equal((await inspect(b)).length, 2);
+    await a.p.click('#update-links');
+    await a.p.locator('#net-people').getByText('상대가 거절함').waitFor();
+    await p.click('#update-links');
+    await p.waitForSelector('#update-links:enabled');
+    assert.equal(await abc.count(), 0);
+    // A fresh invitation for the same project can be accepted normally.
+    await a.p.click('[data-configure]');
+    await a.p.click('#member-form [type=submit]');
+    await a.p.waitForSelector('[data-cancel-request]');
+    await p.click('#update-links');
+    await abc.getByRole('button', { name: '수락' }).click();
     await p.waitForFunction(
       () => document.querySelector('#project-choice option:checked')?.textContent === 'abc'
     );
@@ -850,9 +869,22 @@ if (process.argv[2] === 'member') {
     await invitePage.click('#home-sync');
     await invitePage.waitForSelector('#home-sync:enabled');
     assert.equal(await invitePage.isVisible('#project-request'), false);
-    assert.ok(
-      await invitePage.getByRole('button', { name: /상호 검증 수락하고 열기/ }).isVisible()
-    );
+    const mutual = invitePage.getByRole('group', { name: /상호 검증/ });
+    const reject = mutual.getByRole('button', { name: '거절' });
+    invitePage.once('dialog', (d) => d.dismiss());
+    await reject.click();
+    assert.ok(await mutual.isVisible());
+    invitePage.once('dialog', (d) => d.accept());
+    await reject.click();
+    await mutual.waitFor({ state: 'detached' });
+    await a.p.click('#update-links');
+    await a.p.locator('#net-people').getByText('상대가 거절함').waitFor();
+    await invitePage.reload();
+    await openHomeTools(invitePage);
+    await invitePage.click('#home-sync');
+    await invitePage.waitForSelector('#home-sync:enabled');
+    assert.doesNotMatch(await invitePage.innerText('#home-offers'), /상호 검증/);
+    assert.equal(await invitePage.isVisible('#project-request'), false);
     assert.equal((await inspect(b)).length, joined.length);
     await invitePage.close();
     await a.p.click('[data-key=devices]');

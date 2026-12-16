@@ -199,12 +199,12 @@ async function initHomeProject() {
     });
     for (const p of projects)
       for (const r of p.roster) {
-        if (!p.members.some((m) => m.person === r.id))
+        if (r.declined || !p.members.some((m) => m.person === r.id))
           details.push(
             (current ? '' : p.name + ' · ') +
               r.label +
               ' · ' +
-              (r.pending ? '상대 수락 대기' : '수신 미설정')
+              (r.declined ? '상대가 거절함' : r.pending ? '상대 수락 대기' : '수신 미설정')
           );
       }
     $('#home-received').textContent = details.join('\n');
@@ -439,10 +439,10 @@ function showProjectRequests(requests) {
     event.stopPropagation();
     dismiss();
     $('#home-tools').open = true;
-    first.button.classList.add('request-target');
-    first.button.onblur = () => first.button.classList.remove('request-target');
-    first.button.focus({ preventScroll: true });
-    first.button.scrollIntoView({ block: 'nearest' });
+    first.group.classList.add('request-target');
+    first.group.onblur = () => first.group.classList.remove('request-target');
+    first.group.focus({ preventScroll: true });
+    first.group.scrollIntoView({ block: 'nearest' });
   };
 }
 
@@ -456,11 +456,13 @@ function homeOffers(data, projects) {
     !devices.length && !projects.some((p) => p.roster.length)
   );
   const requests = [];
-  const restoreFocus =
-    focusedRequest?.button === document.activeElement ? focusedRequest.token : null;
+  const restoreFocus = focusedRequest?.group.contains(document.activeElement)
+    ? focusedRequest
+    : null;
+  const focused = document.activeElement;
   focusedRequest = null;
   root.replaceChildren();
-  function action(text, work) {
+  function action(text, work, container = root) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn';
@@ -475,7 +477,7 @@ function homeOffers(data, projects) {
         button.disabled = false;
       }
     };
-    root.append(button);
+    container.append(button);
     return button;
   }
   let incoming = 0;
@@ -489,8 +491,20 @@ function homeOffers(data, projects) {
         continue;
       if (p?.frozenAt || (o.team && p?.team)) continue;
       incoming++;
-      const button = action(
-        d.label + ' · ' + o.title + (o.invite ? ' 수락하고 열기' : ' 현황 받기'),
+      const name = d.label + ' · ' + o.title;
+      const group = o.invite ? document.createElement('div') : root;
+      if (o.invite) {
+        group.className = 'home-invite';
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', name);
+        group.tabIndex = -1;
+        const caption = document.createElement('strong');
+        caption.textContent = name + (o.team ? ' · 팀 전체 공유 요청' : ' · 서로 공유 요청');
+        group.append(caption);
+        root.append(group);
+      }
+      const accept = action(
+        o.invite ? '수락' : name + ' 현황 받기',
         async () => {
           const alias =
             p?.alias ||
@@ -534,15 +548,48 @@ function homeOffers(data, projects) {
           state.scope = 'all';
           saveLastView();
           location.assign(location.pathname);
-        }
+        },
+        group
       );
       if (o.invite) {
-        const request = { token: o.invite, label: d.label, project: o.title, team: o.team, button };
-        requests.push(request);
-        button.onfocus = () => {
-          focusedRequest = request;
+        const decline = action(
+          '거절',
+          async () => {
+            if (!confirm(name + '\n이 공유 요청을 거절할까요? 기존 연결과 공유 설정은 유지됩니다.'))
+              return;
+            await api('POST', '/api/work/projects/decline-invite', {
+              device: d.id,
+              source: o.source,
+              reply: o.invite,
+              title: o.title,
+            });
+            await state.refreshMembers();
+            showToast('공유 요청을 거절했습니다.');
+          },
+          group
+        );
+        const request = {
+          token: o.invite,
+          label: d.label,
+          project: o.title,
+          team: o.team,
+          group,
+          accept,
+          decline,
         };
-        if (restoreFocus === o.invite) button.focus({ preventScroll: true });
+        requests.push(request);
+        group.addEventListener('focusin', () => {
+          focusedRequest = request;
+        });
+        if (restoreFocus?.token === o.invite) {
+          const target =
+            focused === restoreFocus.accept
+              ? accept
+              : focused === restoreFocus.decline
+                ? decline
+                : group;
+          target.focus({ preventScroll: true });
+        }
       }
     }
   }

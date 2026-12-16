@@ -60,7 +60,7 @@ function row(p, r, d, approval) {
       <button data-stop="${g.id}">공유 중지</button></div>`
         : '공유 안 함'
     }</div>
-    <div><small>상대 자료 수신</small>${incoming}${r.pending ? '<span class="gold">상대 수락 대기</span> <button data-cancel-request>요청 취소</button>' : incoming ? '' : '수신 미설정'}</div>
+    <div><small>상대 자료 수신</small>${incoming}${r.pending ? '<span class="gold">상대 수락 대기</span> <button data-cancel-request>요청 취소</button>' : r.declined ? '<span class="gold">상대가 거절함</span>' : incoming ? '' : '수신 미설정'}</div>
     <div class="member-actions">${d ? '<button data-configure>공유·수신 설정</button>' : ''}
       ${g ? approval(g) : ''}<button data-remove-member>구성원 제외</button></div>
   </div>`;
@@ -338,6 +338,28 @@ export function invitations(select) {
     e.preventDefault();
     const form = e.target;
     const { d, o, p } = incoming[Number(form.dataset.index)];
+    if (e.submitter?.hasAttribute('data-decline')) {
+      if (
+        !confirm(
+          person(d) +
+            ' · ' +
+            o.title +
+            '\n이 공유 요청을 거절할까요? 기존 연결과 공유 설정은 유지됩니다.'
+        )
+      )
+        return;
+      await api(target + 'decline-invite', {
+        device: d.id,
+        source: o.source,
+        reply: o.invite,
+        title: o.title,
+      });
+      // Keep other invitations and unsaved project edits intact.
+      form.remove();
+      const peer = state.network.devices.find((item) => item.id === d.id);
+      if (peer) peer.offers = peer.offers.filter((item) => item.invite !== o.invite);
+      return;
+    }
     const alias = p?.alias || form.elements.alias.value.trim();
     const scope = p?.grants.find((g) => g.device === d.id);
     const detail = !o.invite
@@ -397,8 +419,9 @@ export function invitations(select) {
         : (p
             ? ''
             : `<label>내 표시 이름<input name="alias" required maxlength="50" value="${esc(network.projects[0]?.alias || '')}"></label>`) +
-          `<button class="main" type="submit" ${o.invite ? 'data-incoming="' + d.id + '"' : 'data-receive'}>${o.invite ? '수락하고 ' + esc(o.title) + ' 참여' : esc(o.title) + ' 현황 받기'}</button>`
+          `<button class="main" type="submit" ${o.invite ? 'data-incoming="' + d.id + '"' : 'data-receive'}>${o.invite ? '수락' : esc(o.title) + ' 현황 받기'}</button>`
     }
+    ${o.invite ? '<button type="submit" formnovalidate data-decline>거절</button>' : ''}
     </form>`;
       })
       .join('');

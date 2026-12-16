@@ -305,3 +305,26 @@ test('0.2.11 converts previous private tasks in place, without widening frozen p
   assert.equal(next.prepare('SELECT rev FROM projects WHERE id=2').pluck().get(), 0);
   next.close();
 });
+
+test('adding invitation decisions preserves pending requests and keeps refusals after restart', (t) => {
+  const { open, boot } = fixture(t);
+  boot();
+  const old = open();
+  old.exec(`DROP TABLE project_declines;
+    DROP TABLE declined_requests;
+    INSERT INTO projects(uid,name,alias) VALUES('outgoing','업무','담당자');
+    INSERT INTO devices VALUES('device','peer','127.0.0.1','팀원','approved',0);
+    INSERT INTO device_shares VALUES('grant',1,'device','업무');
+    INSERT INTO project_invitations VALUES('grant','pending');`);
+  old.close();
+  boot();
+  const current = open();
+  current.exec("INSERT INTO project_declines VALUES('device','incoming','declined')");
+  current.close();
+  boot();
+  const next = open();
+  assert.equal(next.prepare('SELECT token FROM project_invitations').pluck().get(), 'pending');
+  assert.equal(next.prepare('SELECT token FROM project_declines').pluck().get(), 'declined');
+  assert.deepEqual(next.pragma('foreign_key_check'), []);
+  next.close();
+});

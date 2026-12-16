@@ -67,6 +67,7 @@ function number(d) {
     .match(/.{5}/g)
     .join(' ');
 }
+const declines = db.prepare('SELECT source,token FROM project_declines WHERE device=?');
 function info() {
   prune();
   const accepted = new Set(db.prepare('SELECT token FROM project_replies').pluck().all());
@@ -75,6 +76,7 @@ function info() {
     devices: rows().map((d) => {
       const seen = status.get(d.id);
       const online = d.state === 'approved' && !!seen && Date.now() - seen.at < 75000;
+      const declined = new Map(declines.all(d.id).map((r) => [r.source, r.token]));
       return {
         id: d.id,
         ip: d.ip,
@@ -83,11 +85,18 @@ function info() {
         number: number(d),
         online,
         offers: online
-          ? seen.offers.map(({ source, title, invite, team }) => ({
-              source,
-              title,
-              ...(invite && !accepted.has(invite) ? { invite, ...(team ? { team: true } : {}) } : {}),
-            }))
+          ? seen.offers
+              // A declined invitation must not come back as a read-only offer.
+              .filter(
+                (o) => !declined.has(o.source) || (o.invite && declined.get(o.source) !== o.invite)
+              )
+              .map(({ source, title, invite, team }) => ({
+                source,
+                title,
+                ...(invite && !accepted.has(invite)
+                  ? { invite, ...(team ? { team: true } : {}) }
+                  : {}),
+              }))
           : [],
       };
     }),
@@ -144,7 +153,8 @@ function handle(id, public_key, ip, body) {
   if (get(id).state !== 'approved') return { pending: true };
   if (body.op === 'probe') return { confirmed: true };
   if (body.op === 'approved') void verifyAddress(d, ip);
-  if (body.op === 'list' || body.op === 'approved') return { offers: model.offers(id) };
+  if (body.op === 'list' || body.op === 'approved')
+    return { offers: model.offers(id), declines: declines.all(id) };
   if (body.op === 'collaboration') return require('./collaboration').handle(d, body);
   if (body.op === 'company') return require('./handoff').handle(id, body);
   check(body.op === 'read' && net.validId(body.uid));
@@ -216,7 +226,9 @@ async function pollOnce(d) {
     });
     if (get(d.id).state === 'waiting') approve(d.id, 'waiting');
     status.set(d.id, { offers, at: Date.now() });
-    await require('./roster').collectReplies(d.id, offers);
+    const roster = require('./roster');
+    if (Array.isArray(result.declines)) roster.collectDeclines(d.id, result.declines);
+    await roster.collectReplies(d.id, offers);
     if (get(d.id)?.public_key === d.public_key) await require('./team').refresh(d.id, offers, keys());
   } catch {
     status.delete(d.id);

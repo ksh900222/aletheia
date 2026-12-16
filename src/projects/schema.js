@@ -91,6 +91,11 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
   CREATE TABLE IF NOT EXISTS project_invitations(
     grant_id TEXT PRIMARY KEY REFERENCES device_shares(id) ON DELETE CASCADE,
     token TEXT UNIQUE NOT NULL);
+  CREATE TABLE IF NOT EXISTS project_declines(
+    device TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    source TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY(device,source));
+  CREATE TABLE IF NOT EXISTS declined_requests(
+    grant_id TEXT PRIMARY KEY REFERENCES device_shares(id) ON DELETE CASCADE);
   CREATE TABLE IF NOT EXISTS project_replies(
     grant_id TEXT NOT NULL REFERENCES device_shares(id) ON DELETE CASCADE,
     source INTEGER UNIQUE NOT NULL REFERENCES project_sources ON DELETE CASCADE,

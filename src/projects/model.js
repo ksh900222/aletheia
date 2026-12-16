@@ -123,9 +123,11 @@ function offers(device) {
 function roster(project) {
   return db
     .prepare(
-      `SELECT r.id,r.label,r.device,i.token IS NOT NULL AS pending
+      `SELECT r.id,r.label,r.device,i.token IS NOT NULL AS pending,
+    d.grant_id IS NOT NULL AS declined
     FROM project_roster r LEFT JOIN device_shares g ON g.project=r.project AND g.device=r.device
-    LEFT JOIN project_invitations i ON i.grant_id=g.id WHERE r.project=? ORDER BY r.id`
+    LEFT JOIN project_invitations i ON i.grant_id=g.id
+    LEFT JOIN declined_requests d ON d.grant_id=g.id WHERE r.project=? ORDER BY r.id`
     )
     .all(project);
 }

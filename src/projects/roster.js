@@ -34,9 +34,12 @@ function cancelRequest({ id, device, rev }) {
   teams.confirm(grantFor.get(id, device), null, null);
   bump.run(id);
 }
+const clearDeclined = db.prepare('DELETE FROM declined_requests WHERE grant_id=?');
 function received(id, device, data, joined) {
   const source = model.connect(id, device, data);
   const grant = grantFor.get(id, device) || '';
+  clearDeclined.run(grant);
+  db.prepare('DELETE FROM project_declines WHERE device=? AND source=?').run(device, data.source);
   teams.confirm(grant, source, joined);
   cancel.run(grant);
   return source;
@@ -49,6 +52,7 @@ function request(id, device, grant, team) {
       !db.prepare('SELECT 1 FROM project_sources WHERE project=? AND code=?').get(id, device),
       '이미 수신 중인 팀원입니다.'
     );
+  clearDeclined.run(grant);
   db.prepare('INSERT INTO project_invitations VALUES(?,?)').run(grant, token);
   bump.run(id);
 }
@@ -72,6 +76,39 @@ function shareAll({ id, rev }) {
     }
   })();
 }
+// A refusal needs no local project, alias or grant. Persist it before polling
+// so an offline inviter will receive the decision when it next reconnects.
+function declineInvite({ device, source, reply, title }) {
+  const peer = require('./devices')
+    .info()
+    .devices.find((d) => d.id === device);
+  check(
+    validId(reply) &&
+      peer?.state === 'approved' &&
+      peer.offers.some((o) => o.source === source && o.invite === reply && o.title === title),
+    '초대가 변경됐습니다. 다시 동기화하세요.'
+  );
+  db.prepare(
+    `INSERT INTO project_declines(device,source,token) VALUES(?,?,?)
+    ON CONFLICT(device,source) DO UPDATE SET token=excluded.token`
+  ).run(device, source, reply);
+}
+
+// Only the addressed device can decline this exact, still-pending request.
+// The sender's independent publication and existing feeds stay intact.
+const collectDeclines = db.transaction((device, decisions) => {
+  for (const decision of decisions) {
+    if (!validId(decision?.source) || !validId(decision.token)) continue;
+    const id = pending.get(decision.token, device);
+    if (!id || model.frozen(id) || model.project(id).uid !== decision.source) continue;
+    const grant = grantFor.get(id, device);
+    cancel.run(grant);
+    teams.confirm(grant, null, null);
+    db.prepare('INSERT OR IGNORE INTO declined_requests VALUES(?)').run(grant);
+    bump.run(id);
+  }
+});
+
 // Resolve the invitation independently of the selected project. A same-name
 // project may be reused only after its ID and revision were explicitly reviewed.
 async function acceptInvite({ id, rev, device, source, reply, title, alias }) {
@@ -131,6 +168,14 @@ function apply({ id, rev, device, scope, invite, reply, team, data }) {
   return db.transaction(() => {
     // The member or grant might have been removed while the remote read ran.
     current(id, rev);
+    // Another window may have declined while the peer was answering the read.
+    if (reply)
+      check(
+        !db
+          .prepare('SELECT 1 FROM project_declines WHERE device=? AND source=? AND token=?')
+          .get(device, data.source, reply),
+        '이미 거절한 요청입니다.'
+      );
     add(id, device);
     const previous = grantFor.get(id, device);
     if (!previous && (scope === 'summary' || scope === 'full')) {
@@ -211,6 +256,8 @@ async function collectReplies(device, offers) {
 }
 module.exports = {
   acceptInvite,
+  declineInvite,
+  collectDeclines,
   shareAll,
   configure,
   remove,

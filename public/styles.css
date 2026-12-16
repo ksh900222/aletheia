@@ -1535,7 +1535,7 @@ body.readonly.can-comment .team-comment-edit-actions .btn-primary {
 #project-request-text { width: 100%; overflow-wrap: anywhere; line-height: 1.5; }
 #home-offers .request-target { outline: 2px solid var(--primary); outline-offset: 2px; }
 @media (prefers-reduced-motion: no-preference) {
-  #home-offers .request-target, .member-invite [data-incoming], #project-request-open {
+  #home-offers .request-target, .member-invite:has([data-incoming]), #project-request-open {
     animation: request-pulse 0.85s ease-out 3;
   }
   @keyframes request-pulse {
@@ -2969,6 +2969,12 @@ body.project-scope #delete-category-btn, body.project-scope #edit-category-btn {
 /* Project feeds and invitations on Home */
 #home-sharing, #home-offers, #shared-category-records { display:grid; gap:7px; }
 #home-received { white-space:pre-line; color:var(--muted); }
+.home-invite {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 8px;
+}
+.home-invite strong { grid-column: 1 / -1; overflow-wrap: anywhere; }
+#home-offers .home-invite .btn { text-align: center; padding: 6px; }
 #shared-category-records .btn { white-space:normal; text-align:left; }
 #home-sharing a, #shared-category-records a { color:var(--primary); }
 .category-list li.team-readonly[role=button] { cursor:pointer !important; overflow-wrap:anywhere; }
