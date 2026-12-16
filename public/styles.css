@@ -2860,9 +2860,31 @@ body.readonly [data-collab-action] { display: none !important; }
  #task-request-launcher,#collab-btn,#team-refresh-topbar-btn){display:none!important}
 .personal-planner :is(#team-toggle-btn,#team-manage-btn,#team-status-btn,#team-refresh-topbar-btn){display:none!important}
 
-#home-scope { padding:12px 0; margin:6px 0; border-block:1px solid var(--border); }
-#home-scope label, #home-note { display:block; font-size:12px; color:var(--muted); }
-#home-project { width:100%; margin:6px 0; padding:8px; border:1px solid var(--primary); color:var(--text); background:var(--panel-2); border-radius:7px; }
+#home-scope { position:relative; margin-bottom:10px; }
+#home-project {
+  display:block; width:100%; height:40px; min-width:0; padding:0 9px;
+  font:inherit; border:1px solid var(--primary); color:var(--text);
+  background:var(--panel-2); border-radius:var(--radius); text-overflow:ellipsis;
+}
+#home-scope:has(#home-tools:not(.hidden)) #home-project { width:calc(100% - 46px); }
+#home-tools > summary {
+  position:absolute; top:0; right:0; width:40px; height:40px; padding:0;
+  display:grid; place-items:center; list-style:none; font-size:21px; line-height:1;
+}
+#home-tools > summary::-webkit-details-marker { display:none; }
+#home-tools[open] > summary { color:var(--primary); background:var(--primary-soft); }
+#home-tools.pending:not([open]) > summary::after {
+  content:""; position:absolute; top:6px; right:6px; width:6px; height:6px;
+  background:var(--primary); border-radius:50%;
+}
+#home-panel {
+  display:grid; gap:7px; margin-top:7px; padding:10px; font-size:13px;
+  line-height:1.5; overflow-wrap:anywhere; border-radius:var(--radius);
+  border:1px solid var(--border); background:var(--bg);
+}
+#home-panel .btn { text-align:left; white-space:normal; }
+#home-note { color:var(--warning); }
+#home-note:empty, #home-received:empty, #home-offers:empty { display:none; }
 body.project-scope #delete-category-btn, body.project-scope #edit-category-btn { display:none; }
 
 #collab-projects { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin: 0 0 12px; min-width: 0; }
@@ -2894,9 +2916,8 @@ body.project-scope #delete-category-btn, body.project-scope #edit-category-btn {
 
 /* Project feeds and invitations on Home */
 #home-sharing, #home-offers, #shared-category-records { display:grid; gap:7px; }
-#home-sharing { margin-top:8px; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
 #home-received { white-space:pre-line; color:var(--muted); }
-#home-sharing .btn, #shared-category-records .btn { white-space:normal; text-align:left; }
+#shared-category-records .btn { white-space:normal; text-align:left; }
 #home-sharing a, #shared-category-records a { color:var(--primary); }
 .category-list li.team-readonly[role=button] { cursor:pointer !important; overflow-wrap:anywhere; }
 #shared-category-records { margin:18px 0; overflow-wrap:anywhere; }

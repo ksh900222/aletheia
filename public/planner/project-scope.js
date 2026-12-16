@@ -35,7 +35,6 @@ async function initHomeProject() {
       state.canWrite = false;
       state.canComment = false;
       $('#frozen-banner').classList.remove('hidden');
-      $('#home-note').textContent = '데이터 보관에서 회사 DB를 다시 받을 수 있습니다.';
       const frame = document.createElement('iframe');
       frame.title = current.name + ' 동결 기록';
       frame.id = 'frozen-record';
@@ -50,8 +49,23 @@ async function initHomeProject() {
     els.allReportsBtn.textContent = '프로젝트 리포트';
     els.deleteCategoryBtn.classList.add('hidden');
     els.editCategoryBtn.classList.add('hidden');
-    $('#home-note').textContent = '프로젝트의 기존 일정과 새 일정 모두 참여한 팀원에게 보입니다.';
   }
+  const tools = $('#home-tools');
+  document.addEventListener('click', (event) => {
+    if (tools.open && !tools.contains(event.target)) tools.open = false;
+  });
+  // Sync temporarily disables its button, which can move focus back to the document.
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape' || !tools.open) return;
+      if (event.target !== document.body && !tools.contains(event.target)) return;
+      event.stopPropagation();
+      tools.open = false;
+      tools.querySelector('summary').focus();
+    },
+    true
+  );
   mergeTeamViews();
   const views = new Map();
   function sharingNote(p) {
@@ -242,14 +256,14 @@ async function initHomeProject() {
       return;
     }
     await peers(data);
-    if (!current) return;
+    if (!current) return homeWarning('');
     if (initialRev !== next.rev && !document.querySelector('.modal:not(.hidden),dialog[open]')) {
       if (
         state.sprintReview.mode ||
         state.depDraft ||
         document.querySelector('.batch-id:checked')
       ) {
-        $('#home-note').textContent = '프로젝트가 변경됐습니다. 새로고침하세요.';
+        homeWarning('프로젝트가 변경됐습니다. 새로고침하세요.');
         return;
       }
       initialRev = next.rev;
@@ -262,12 +276,13 @@ async function initHomeProject() {
       }
       if (state.scope === 'collab') await selectCollabView();
     }
+    homeWarning('');
   };
   state.projectName = current?.name;
   let busy = true;
   void peers(network)
     .catch(() => {
-      $('#home-note').textContent = '팀원 현황을 갱신하지 못했습니다.';
+      homeWarning('팀원 현황을 갱신하지 못했습니다.');
     })
     .finally(() => {
       busy = false;
@@ -278,7 +293,7 @@ async function initHomeProject() {
     try {
       await state.refreshMembers();
     } catch {
-      $('#home-note').textContent = '프로젝트 상태를 갱신하지 못했습니다.';
+      homeWarning('프로젝트 상태를 갱신하지 못했습니다.');
     } finally {
       busy = false;
     }
@@ -333,6 +348,23 @@ async function projectComment(action, id, text) {
   await state.refreshMembers().catch(() => showToast('팀원 현황을 다시 확인하세요.', 'error'));
 }
 
+function updateHomeTools() {
+  const tools = $('#home-tools');
+  const empty =
+    $('#home-sharing').classList.contains('hidden') &&
+    $('#home-legacy').classList.contains('hidden') &&
+    !$('#home-note').textContent;
+  if (empty) tools.open = false;
+  tools.classList.toggle('hidden', empty);
+}
+
+function homeWarning(message) {
+  const note = $('#home-note');
+  if (message && note.textContent !== message) showToast(message, 'error');
+  note.textContent = message;
+  updateHomeTools();
+}
+
 function setupLegacyAssignment(project) {
   const button = $('#home-legacy');
   const preview = () => api('POST', '/api/work/projects/legacy-preview', { id: project.id });
@@ -341,13 +373,15 @@ function setupLegacyAssignment(project) {
     .then((p) => {
       if (count(p)) button.classList.remove('hidden');
     })
-    .catch(() => button.classList.remove('hidden'));
+    .catch(() => button.classList.remove('hidden'))
+    .finally(updateHomeTools);
   button.onclick = async () => {
     button.disabled = true;
     try {
       const p = await preview();
       if (!count(p)) {
         button.classList.add('hidden');
+        updateHomeTools();
         return showToast('연결할 기존 자료가 없습니다.');
       }
       const source = [...p.sources, '미배정 자료'].join(' · ');
@@ -463,9 +497,6 @@ function homeOffers(data, projects) {
   }
   const project = projects.find((p) => p.id === state.projectId);
   if (project) {
-    const note = document.createElement('div');
-    note.textContent = '내 프로젝트 일정 ' + project.rows.length + '건';
-    root.append(note);
     if (project.grants.some((g) => !g.collaboration)) {
       const settings = document.createElement('a');
       settings.href = '/work.html#projects';
@@ -503,13 +534,16 @@ function homeOffers(data, projects) {
             team: true,
           });
           await state.refreshMembers();
-          showToast('상대 PC에서 홈 → 지금 동기화를 누르고 초대를 수락하세요.');
+          showToast('상대 PC의 홈에서 ⋯ → 지금 동기화를 누르고 초대를 수락하세요.');
         });
       }
-  } else if (!incoming && devices.length && !projects.some((p) => p.members.length)) {
-    root.textContent =
-      '기기 연결 ' + devices.length + '대 · 상대 PC에서 프로젝트를 선택하고 이 기기에 공유하세요.';
   }
+  const tools = $('#home-tools');
+  tools.classList.toggle('pending', incoming > 0);
+  const toggle = tools.querySelector('summary');
+  toggle.title = incoming ? '프로젝트 메뉴 · 새 초대 및 공유 ' + incoming + '건' : '프로젝트 메뉴';
+  toggle.setAttribute('aria-label', toggle.title);
+  updateHomeTools();
 }
 
 function renderMemberCategory(category) {

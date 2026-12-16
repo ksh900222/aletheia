@@ -45,6 +45,12 @@ if (process.argv[2] === 'member') {
   const children = [],
     errors = [];
   let browser;
+  async function openHomeTools(page) {
+    await page.waitForSelector('#home-tools > summary');
+    assert.equal(await page.isVisible('#home-panel'), false);
+    await page.click('#home-tools > summary');
+    await page.waitForSelector('#home-panel');
+  }
   async function member(name, port = 0, blank = false) {
     const dir = path.join(temp, name);
     fs.mkdirSync(dir);
@@ -88,6 +94,7 @@ if (process.argv[2] === 'member') {
     await p.click('#project-editor button');
     await p.waitForSelector('#goto-share');
     await p.goto(base);
+    await openHomeTools(p);
     await p.click('#home-legacy');
     await p.waitForSelector('#category-list li');
     await post('categories', { name: '개인 기록' });
@@ -143,19 +150,22 @@ if (process.argv[2] === 'member') {
       document.querySelector('#device-list')?.innerText.includes('연결된 기기 · 1')
     );
     await receiver.goto(win.base);
-    await receiver.waitForSelector('#home-sync');
+    await receiver.waitForSelector('#home-tools > summary');
+    assert.equal(await receiver.isVisible('#home-sync'), false);
     assert.equal(await receiver.locator('#home-project option').count(), 1);
     await p.goto(base);
     await p.selectOption('#home-project', '1');
+    await openHomeTools(p);
     await p.click('#home-legacy');
-    await p.waitForFunction(() =>
-      document.querySelector('#home-offers')?.textContent.includes('내 프로젝트 일정 1건')
-    );
+    await p.waitForSelector('#category-list li');
+    await openHomeTools(p);
+    assert.equal(await p.isVisible('#home-legacy'), false);
     await p.click('#home-offers button');
     await p.waitForFunction(() =>
       document.querySelector('#home-received')?.textContent.includes('수락 대기')
     );
     await p.click('#collab-btn');
+    assert.equal(await p.isVisible('#home-panel'), false);
     await p.click('#collab-add-btn');
     await p.fill('#collab-form [name=url]', 'https://example.org/shared');
     await p.fill('#collab-form [name=title]', '시험 문서');
@@ -164,11 +174,29 @@ if (process.argv[2] === 'member') {
     await p.check('#collab-form [name=share]');
     await p.click('#collab-form [type=submit]');
     await p.waitForSelector('#collab-modal', { state: 'hidden' });
+    await openHomeTools(receiver);
     await receiver.click('#home-sync');
+    await receiver.waitForSelector('#home-tools.pending');
+    await receiver.keyboard.press('Escape');
+    assert.equal(await receiver.isVisible('#home-sync'), false);
+    await openHomeTools(receiver);
     await receiver.getByRole('button', { name: /VnV 수락하고 열기/ }).click();
     await receiver.waitForSelector('#category-list [role=button]');
     assert.equal(await receiver.inputValue('#home-project'), '1');
     const check = async () => {
+      assert.equal(await receiver.isVisible('#home-received'), false);
+      assert.equal(await receiver.isVisible('#home-note'), false);
+      assert.equal(await receiver.isVisible('#home-sync'), false);
+      assert.ok((await receiver.locator('#home-scope').boundingBox()).height <= 44);
+      if (process.env.HOME_SIDEBAR_PREVIEW)
+        await receiver
+          .locator('.sidebar')
+          .screenshot({
+            path:
+              process.env.HOME_SIDEBAR_PREVIEW +
+              (await receiver.inputValue('#home-project')) +
+              '.png',
+          });
       await receiver.click('#all-view-btn');
       await receiver.waitForSelector('.gantt-bar[data-owner]');
       await receiver.waitForFunction(() => {
@@ -202,6 +230,7 @@ if (process.argv[2] === 'member') {
     const shared = p.locator('#collab-rows tr').filter({ hasText: '시험 문서' });
     await shared.locator('[data-collab-action=hide]').click();
     await shared.waitFor({ state: 'hidden' });
+    await openHomeTools(receiver);
     await receiver.click('#home-sync');
     await receiver.locator('#collab-rows a').waitFor({ state: 'detached' });
     await receiver.click('#all-reports-btn');
@@ -237,12 +266,14 @@ if (process.argv[2] === 'member') {
       });
       assert.ok(result.ok(), await result.text());
     }
+    await openHomeTools(p);
     await p.click('#home-sync');
     await p.locator('#category-list [role=button]').filter({ hasText: '상호 검증' }).click();
     await p.waitForSelector('.gantt-bar[data-owner][title*="Windows 일정"]');
     assert.match(await p.innerText('#shared-category-records'), /Windows 리포트/);
     const project = (await (await p.request.get(base + '/api/work/projects')).json()).projects[0];
     await post('work/projects/stop', { id: project.grants[0].id });
+    await openHomeTools(receiver);
     await receiver.click('#home-sync');
     await receiver.waitForSelector('.gantt-bar[data-owner]', { state: 'detached' });
     assert.equal(await receiver.locator('#category-list [role=button]').count(), 0);
