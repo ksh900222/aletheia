@@ -114,6 +114,39 @@ const wait = require('node:timers/promises').setTimeout;
     await page.route('**/*', (r) => (r.request().url().startsWith(url) ? r.continue() : r.abort()));
     await page.goto(url);
     await page.waitForSelector('.topbar #work-link:visible');
+    assert.equal(await page.innerText('#find-btn'), '검색');
+    assert.equal(await page.locator('.layout-tools input[type=range]').count(), 0);
+    for (const key of ['Control+k', 'Meta+k']) {
+      await page.keyboard.press(key);
+      await page.waitForSelector('#finder[open]');
+      await page.keyboard.press('Escape');
+    }
+    const divider = page.getByRole('separator', { name: '사이드바 너비' });
+    const sidebarWidth = async () => (await page.locator('.sidebar').boundingBox()).width;
+    async function resizeSidebar(dx, expected) {
+      const { x, y, width, height } = await divider.boundingBox();
+      const cx = x + width / 2, cy = y + height / 2;
+      assert.equal(cx, await sidebarWidth());
+      await page.mouse.move(cx, cy);
+      await page.mouse.down();
+      await page.mouse.move(cx + dx, cy + 20, { steps: 4 });
+      assert.equal(await sidebarWidth(), expected);
+      await page.mouse.up();
+      assert.equal(await divider.getAttribute('aria-valuenow'), String(expected));
+    }
+    await resizeSidebar(90, 370);
+    await page.reload();
+    assert.equal(await sidebarWidth(), 370);
+    await resizeSidebar(-200, 210);
+    await resizeSidebar(300, 440);
+    await divider.press('ArrowLeft');
+    assert.equal(await sidebarWidth(), 430);
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.waitForFunction(() => document.querySelector('.sidebar').offsetWidth < 390);
+    await page.setViewportSize({ width: 1280, height: 760 });
+    await page.waitForFunction(() => document.querySelector('.sidebar').offsetWidth === 430);
+    await resizeSidebar(-150, 280);
+    console.log('Home search shortcuts, divider drag, bounds and remembered width passed');
     const navigation = page.locator('.topbar .project-nav a:visible');
     assert.deepEqual(await navigation.allTextContents(), ['연결 관리', '프로젝트', '프로젝트 분석']);
     async function brand() {

@@ -47,10 +47,10 @@
   </button>
 
   <main class="layout">
-    <aside class="sidebar">
+    <aside id="home-sidebar" class="sidebar">
       <div class="layout-tools">
-        <button class="btn" id="find-btn">검색 ⌘K</button><button class="btn" id="theme-btn">테마</button>
-        <input type="range" aria-label="사이드바 너비" id="side-width" min="210" max="440" step="10" />
+        <button class="btn" id="find-btn" aria-keyshortcuts="Control+k Meta+k">검색</button>
+        <button class="btn" id="theme-btn">테마</button>
       </div>
       <div id="home-scope" class="hidden">
         <select id="home-project" aria-label="홈 표시 범위" title="홈 표시 범위"><option value="">전체 보기</option></select>
@@ -77,6 +77,9 @@
       </div>
       <ul id="category-list" class="category-list"></ul>
     </aside>
+    <div id="sidebar-resizer" role="separator" tabindex="0" aria-label="사이드바 너비"
+         aria-controls="home-sidebar" aria-orientation="vertical"
+         aria-valuemin="210" aria-valuemax="440" aria-valuenow="280"></div>
 
     <section class="content">
       <div id="empty-state" class="empty">

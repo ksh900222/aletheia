@@ -9,13 +9,54 @@
     state.scheduleView = 'gantt';
     renderSchedules();
   };
-  const width = $('#side-width');
-  width.value = localStorage.getItem('side-width') || 280;
-  const size = () => document.documentElement.style.setProperty('--side', width.value + 'px');
-  size();
-  width.oninput = () => {
-    size();
-    localStorage.setItem('side-width', width.value);
+  const divider = $('#sidebar-resizer');
+  const min = Number(divider.getAttribute('aria-valuemin'));
+  const max = Number(divider.getAttribute('aria-valuemax'));
+  const saved = Number(localStorage.getItem('side-width'));
+  let preferred = saved >= min && saved <= max ? saved : 280;
+  let width, limit, drag;
+  function resize(value) {
+    width = Math.max(min, Math.min(limit, Math.round(value)));
+    document.documentElement.style.setProperty('--side', width + 'px');
+    divider.setAttribute('aria-valuenow', width);
+  }
+  function fit() {
+    // Keep the divider reachable on narrow screens without overwriting the desktop preference.
+    limit = Math.max(min, Math.min(max, window.innerWidth - 160));
+    divider.setAttribute('aria-valuemax', limit);
+    resize(preferred);
+  }
+  function saveWidth() {
+    preferred = width;
+    localStorage.setItem('side-width', String(width));
+  }
+  fit();
+  window.addEventListener('resize', fit);
+  divider.onpointerdown = (event) => {
+    if (drag || !event.isPrimary || event.button !== 0) return;
+    divider.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, x: event.clientX, width };
+    divider.classList.add('dragging');
+  };
+  divider.onpointermove = (event) => {
+    if (drag?.id === event.pointerId) resize(drag.width + event.clientX - drag.x);
+  };
+  function finishDrag(event) {
+    if (!drag || drag.id !== event.pointerId) return;
+    const original = drag.width;
+    drag = null;
+    divider.classList.remove('dragging');
+    if (event.type === 'pointercancel') resize(preferred);
+    else if (width !== original) saveWidth();
+  }
+  divider.onpointerup = divider.onpointercancel = divider.onlostpointercapture = finishDrag;
+  divider.onkeydown = (event) => {
+    if (drag) return;
+    const targets = { ArrowLeft: width - 10, ArrowRight: width + 10, Home: min, End: limit };
+    if (!Object.hasOwn(targets, event.key)) return;
+    event.preventDefault();
+    resize(targets[event.key]);
+    saveWidth();
   };
   $('#theme-btn').onclick = () => {
     const theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';

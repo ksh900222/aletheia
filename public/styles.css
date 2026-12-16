@@ -140,17 +140,49 @@ header .app-brand {
 
 .layout {
   display: grid;
-  grid-template-columns: 280px 1fr;
+  grid-template-columns: var(--side, 280px) 0 minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
 
 .sidebar {
+  min-width: 0;
   border-right: 1px solid var(--border);
   background: var(--panel);
   padding: 16px;
   overflow-y: auto;
 }
+/* A zero-width grid track keeps the grab area on the divider as both panes scroll. */
+#sidebar-resizer {
+  position: relative;
+  z-index: 2;
+  width: 12px;
+  justify-self: center;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+#sidebar-resizer::before,
+#sidebar-resizer::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 2px;
+}
+#sidebar-resizer::before { inset-block: 0; width: 2px; }
+#sidebar-resizer::after {
+  top: calc(50% - 16px);
+  width: 3px;
+  height: 32px;
+  background: var(--muted-2);
+}
+#sidebar-resizer:focus-visible { outline: none; }
+#sidebar-resizer:is(:hover, :focus-visible, .dragging)::before,
+#sidebar-resizer:is(:hover, :focus-visible, .dragging)::after { background: var(--primary); }
+.layout:has(#sidebar-resizer.dragging) { user-select: none; cursor: col-resize; }
+@media (pointer: coarse) { #sidebar-resizer { width: 24px; } }
+
 .content { padding: 24px 28px; overflow-y: auto; }
 
 .section-head {
@@ -2894,14 +2926,12 @@ body.readonly [data-collab-action] { display: none !important; }
   --border:#dbe1ea;--border-strong:#b9c1d0;--danger:#b33232
 }
 :root[data-theme=light] .gantt-header .holiday {color:#aa352f}
-.layout{grid-template-columns:var(--side,280px) minmax(0,1fr)}
 #finder{width:min(580px,90vw);max-height:75vh;padding:18px;background:var(--panel);color:var(--text);border:1px solid var(--border-strong);border-radius:12px}
 #finder::backdrop{background:#0009}
 #finder form,#batch-tools,.layout-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 12px}
 #find-text{flex:1;min-width:100px}
 #find-results {display:grid;gap:6px;max-height:50vh;overflow:auto}
 #find-results button {text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
-#side-width{width:80px;accent-color:var(--primary)}
 .batch-id{accent-color:var(--primary);margin-right:8px}
 .gantt-row{content-visibility:auto;contain-intrinsic-size:auto 36px}
 .gantt-day.period{font-size:11px;white-space:nowrap;overflow:hidden;display:grid;align-items:center}
