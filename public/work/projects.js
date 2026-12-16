@@ -1,4 +1,4 @@
-import { rosterBox, setupRoster } from './roster.js';
+import { rosterBox, setupRoster, invitations } from './roster.js';
 import {
   $,
   api,
@@ -103,7 +103,7 @@ function editor(p) {
  <div class="tools"><label>프로젝트 이름 · 공유 시 상대에게 표시<input required maxlength="50" name="title" value="${esc(p?.name)}"></label>
  <label>공유할 내 표시 이름<input required maxlength="50" name="alias" value="${esc(p?.alias)}"></label></div>
  <p>내 업무마다 비공개 또는 공유 대상을 고르세요. 공유 대상으로 선택한 업무는 팀 공유 참여자와 개별 공유한 기기에 공개됩니다. 업무명, 계획일, 예상일, 상태가 공유됩니다.</p>
- <p class="note">일정·리포트 공유를 켠 기기에는 업무 설명과 실제 수행일도 보입니다. 새 일정은 직접 선택해야 합니다.</p>
+ <p class="note">일정·리포트 공유를 켠 기기에는 업무 설명과 실제 수행일도 보입니다. 프로젝트 홈에서 만든 새 일정은 비공개를 선택하지 않으면 공유됩니다.</p>
  <div class="net-pick">${
    state.rows
      .map(
@@ -158,6 +158,21 @@ export function projects() {
     stopProjects();
     view.innerHTML = `<div class="tools"><select aria-label="연결 프로젝트" id="project-choice">${opts([...all.map((r) => [r.id, r.name + (r.frozenAt ? ' · 동결' : '')]), ['', '＋ 새 프로젝트']], p?.id || '')}</select>
  ${p?.frozenAt ? '<a href="/">동결 기록 열기 →</a>' : p ? '<a href="/">홈에서 보기 →</a><button id="update-links">지금 동기화</button><button id="goto-share">구성원 관리</button><a href="#dashboard" id="analyze">분석 보기 →</a>' : ''}</div>`;
+    view.insertAdjacentHTML('beforeend', '<div id="member-invitations"></div>');
+    const renderInvitations = invitations(select);
+    renderInvitations(state.network);
+    if (!p || p.frozenAt) {
+      const panel = $('#member-invitations');
+      panel.insertAdjacentHTML('beforebegin', '<button id="update-links">지금 동기화</button>');
+      const sync = async () => renderInvitations(await api(root));
+      listen('#update-links', 'click', async () => {
+        await post('poll', {});
+        await sync();
+      });
+      timer = setInterval(() => {
+        if (!document.hidden) sync().catch(() => {});
+      }, 5000);
+    }
     $('#project-choice').onchange = (e) => {
       p = all.find((r) => r.id === +e.target.value);
       if (p) select(p.id);
@@ -168,7 +183,7 @@ export function projects() {
         'beforeend',
         box(
           '내 프로젝트 만들기',
-          '<p>처음에는 나만 볼 수 있습니다. 팀원이 공개한 업무만 받으려면 업무 선택 없이 프로젝트를 만드세요. <a href="#devices">연결 관리 →</a></p>' +
+          '<p>처음에는 나만 볼 수 있습니다. 받은 초대를 수락하면 해당 프로젝트가 자동으로 만들어집니다. <a href="#devices">연결 관리 →</a></p>' +
             editor(null)
         )
       );
@@ -330,6 +345,7 @@ export function projects() {
           msg('프로젝트 설정이 변경되었습니다. 새로고침하세요.');
           return;
         }
+        renderInvitations(network);
         renderRoster(next, network);
         if (JSON.stringify(next) !== JSON.stringify(active)) {
           const open = $('#edge-list [data-op=apply]');

@@ -54,6 +54,15 @@ const wait = require('node:timers/promises').setTimeout;
       assert.ok(r.ok, route + ' ' + r.status);
       return r;
     };
+    const lan = Object.values(require('node:os').networkInterfaces())
+      .flat()
+      .find((n) => n.family === 'IPv4' && !n.internal);
+    if (lan) {
+      const local = await fetch(url.replace('127.0.0.1', lan.address) + '/api/auth/me');
+      assert.equal(local.status, 200);
+      assert.equal((await local.json()).isOwner, true);
+      console.log('Desktop LAN address passed');
+    }
     await call('categories', { name: '업무' });
     await call('schedules', {
       title: '오프라인 설치',
@@ -96,7 +105,23 @@ const wait = require('node:timers/promises').setTimeout;
       'runtime',
       working === 'a'.repeat(20) ? 'b'.repeat(20) : 'a'.repeat(20)
     );
-    fs.cpSync(path.join(home, 'runtime', working), next, { recursive: true });
+    // Mirror only regular runtime files for the rollback fixture. The Windows
+    // runner can terminate inside recursive cpSync on the packaged dependency tree.
+    function copyRuntime(src, dest) {
+      fs.mkdirSync(dest);
+      for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+        const from = path.join(src, entry.name);
+        const to = path.join(dest, entry.name);
+        if (entry.isDirectory()) copyRuntime(from, to);
+        else {
+          assert.ok(entry.isFile());
+          fs.copyFileSync(from, to);
+        }
+      }
+    }
+    console.log('Checking rollback in a disposable runtime');
+    copyRuntime(path.join(home, 'runtime', working), next);
+    console.log('Runtime fixture ready');
     const pkgPath = path.join(next, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     const version = pkg.version;

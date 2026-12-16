@@ -17,17 +17,37 @@ const visible = `SELECT r.id,r.report_date,r.body FROM reports r
      AND EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id)))
  AND NOT EXISTS(SELECT 1 FROM report_schedules rs WHERE rs.report_id=r.id
    AND NOT EXISTS(SELECT 1 FROM project_tasks WHERE project=@project AND schedule=rs.schedule_id))`;
+function visibleReport(project, report) {
+  return !!db.prepare(visible + ' AND r.id=@report').get({ project, report });
+}
 function projectView(project, uid, device) {
   const view = model.own(project);
   const details = db
     .prepare(
-      `SELECT s.id,s.description,t.performed_start,t.performed_end
+      `SELECT s.id,s.category_id,s.priority,s.description,t.performed_start,t.performed_end
     FROM project_tasks p JOIN schedules s ON s.id=p.schedule
     LEFT JOIN schedule_tracking t ON t.schedule_id=s.id WHERE p.project=?`
     )
     .all(project);
   const byId = new Map(details.map((d) => [d.id, d]));
   for (const row of view.rows) Object.assign(row, byId.get(row.id));
+  // Only export categories and dependency endpoints represented by public tasks.
+  const schedules = new Set(view.rows.map((s) => s.id));
+  const categories = new Set(view.rows.map((s) => s.category_id));
+  view.categories = db
+    .prepare('SELECT id,name,color FROM categories')
+    .all()
+    .filter((c) => categories.has(c.id));
+  const allowed = (type, id) => (type === 'schedule' ? schedules : categories).has(id);
+  view.dependencies = db
+    .prepare(
+      'SELECT id,pred_type,pred_id,succ_type,succ_id,link_type,relation,lag_days FROM dependencies'
+    )
+    .all()
+    .filter((d) => allowed(d.pred_type, d.pred_id) && allowed(d.succ_type, d.succ_id));
+  const reportCategories = db
+    .prepare('SELECT category_id FROM report_categories WHERE report_id=?')
+    .pluck();
   const links = db.prepare('SELECT schedule_id FROM report_schedules WHERE report_id=?').pluck();
   const files = db.prepare(
     "SELECT id,display_name FROM attachments WHERE report_id=? AND kind='upload'"
@@ -40,6 +60,7 @@ function projectView(project, uid, device) {
   for (const r of view.reports) {
     ids.add(r.id);
     r.schedule_ids = links.all(r.id);
+    r.category_ids = reportCategories.all(r.id).filter((id) => categories.has(id));
     r.attachments = files.all(r.id);
     r.comments = comments.all(device, r.id, uid);
   }
@@ -59,15 +80,19 @@ function projectView(project, uid, device) {
   return view;
 }
 
-function filePart(body) {
-  const { offset, attachment, report } = body;
+function attachmentFile(report, attachment) {
   check(Number.isSafeInteger(attachment));
   const a = db
     .prepare("SELECT * FROM attachments WHERE id=? AND report_id=? AND kind='upload'")
     .get(attachment, report);
   check(a);
   const source = locate(a);
-  check(source?.file && source.size <= 50 * 1024 * 1024 && offset <= source.size);
+  check(source?.file && source.size <= 50 * 1024 * 1024);
+  return { source, name: a.display_name };
+}
+function filePart({ offset, attachment, report }) {
+  const { source, name } = attachmentFile(report, attachment);
+  check(offset <= source.size);
   const fd = fs.openSync(source.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
   try {
     const stat = fs.fstatSync(fd);
@@ -77,7 +102,7 @@ function filePart(body) {
     return {
       bytes: bytes.toString('base64'),
       size: stat.size,
-      name: a.display_name,
+      name,
       revision: String(stat.mtimeMs),
     };
   } finally {
@@ -137,10 +162,7 @@ function handle(d, body) {
   if (!g || !require('./team').permitted(g.id)) return { error: 'withdrawn' };
   if (!g.grant_id || model.frozen(g.project)) return { error: 'summary' };
   if (body.part === 'comment' || body.part === 'file') {
-    check(
-      Number.isSafeInteger(body.report) &&
-        db.prepare(visible + ' AND r.id=@report').get({ project: g.project, report: body.report })
-    );
+    check(Number.isSafeInteger(body.report) && visibleReport(g.project, body.report));
     if (body.part === 'comment') {
       check(!require('../team/settings').isFrozen());
       return db.transaction(comment)(d, g, body);
@@ -160,4 +182,4 @@ function handle(d, body) {
     bytes: data.subarray(offset, offset + chunk).toString('base64'),
   };
 }
-module.exports = { handle, chunk };
+module.exports = { handle, chunk, projectView, visibleReport, attachmentFile };

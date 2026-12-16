@@ -239,7 +239,7 @@ async function run(root, first) {
   const child = require('node:child_process').spawn(process.execPath, ['src/server.js'], {
     cwd: root,
     stdio: 'inherit',
-    env: { ...process.env, HOST: '127.0.0.1', ALETHEIA_OPEN_BROWSER: '1' },
+    env: { ...process.env, HOST: process.env.HOST || '0.0.0.0', ALETHEIA_OPEN_BROWSER: '1' },
   });
   child.on('exit', (code) => {
     process.exitCode = code ?? 1;

@@ -22,6 +22,12 @@ function scope(project) {
   }
   const endpoint = (type, id) => ids(type === 'schedule' ? tasks : categories).has(id);
   return {
+    addSchedule(item, privateOnly) {
+      if (privateOnly)
+        db.prepare('INSERT INTO local_schedules(item,project) VALUES(?,?)').run(item, project);
+      else db.prepare('INSERT INTO project_tasks(schedule,project) VALUES(?,?)').run(item, project);
+      db.prepare('UPDATE projects SET rev=rev+1 WHERE id=?').run(project);
+    },
     attach(table, item) {
       if (!tables.includes(table)) throw Error('unknown table');
       db.prepare(`INSERT INTO local_${table}(item,project) VALUES(?,?)`).run(item, project);

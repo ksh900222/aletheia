@@ -2,10 +2,10 @@ import { $, api, box, esc, listen, opts, state, dateStatus } from './base.js';
 
 const target = 'work/projects/';
 const fullText =
-  '공유 대상 일정의 설명과 실제 수행일, 기존·새 리포트, 업로드 첨부, 댓글과 스프린트 리뷰를 공개합니다. 비공개 업무와 공유 제외 리포트는 제외됩니다.';
+  '공유 대상 일정의 카테고리, 선후행 관계, 우선순위, 설명과 실제 수행일, 기존·새 리포트, 업로드 첨부, 댓글과 스프린트 리뷰를 공개합니다. 비공개 업무와 공유 제외 리포트는 제외됩니다.';
 const summaryText = '선택한 업무의 제목, 상태, 계획일과 예상일만 공개합니다.';
 const person = (d) => d.label + ' · ' + d.number;
-const scopeName = (g) => (g.collaboration ? '일정·리포트' : '일정 요약');
+const scopeName = (g) => (g.collaboration ? '일정 상세·리포트' : '일정 요약');
 const teamText =
   '현재와 앞으로 초대를 수락할 팀원 모두와 이 프로젝트의 공유 자료를 주고받습니다. 다른 팀원에게 이미 설정한 개별 공유 범위는 유지됩니다. 직접 연결을 위해 팀원에게 표시 이름, 사설망 주소와 기기 공개키가 전달됩니다.';
 const candidates = (p) =>
@@ -19,7 +19,7 @@ export function rosterBox(p) {
     <p class="note">${p.team === 'member' ? '팀에 참여 중입니다. 팀원끼리 자동으로 연결됩니다. 새 팀원은 처음 초대한 사람이 추가할 수 있습니다.' : '구성원 추가 시 팀 전체 공유가 기본입니다. 각자 한 번 수락하면 팀원끼리 자동으로 연결됩니다.'} 팀 전체 공유에는 모두 0.2.8 이상이 필요합니다.</p>
     <button type="button" id="share-roster" ${p.team === 'member' || !candidates(p).length ? 'hidden' : ''}>기존 구성원 팀 초대 (${candidates(p).length}명)</button>
     <p class="note">초대자 앱과 90초간 연결되지 않으면 팀원 간 자동 공유가 일시 중지됩니다. 다시 연결되면 자동으로 재개됩니다.</p>
-    <div id="member-invitations"></div>
+    <div id="member-help"></div>
     <form id="member-form" hidden>
       <div class="tools">
         <label>연결된 기기<select name="device" required></select></label>
@@ -165,7 +165,7 @@ export function setupRoster(p, approval, approve) {
     if (scope.value !== 'none' && !feeds.length && !rosterMember(device.value)?.pending)
       choices.push(['invite', '서로 공유 요청']);
     for (const o of d?.offers || []) {
-      if (!feeds.some((m) => m.uid === o.source) || o.invite)
+      if (o.title === p.name && !o.invite && !feeds.some((m) => m.uid === o.source))
         choices.push([
           o.source,
           (o.team ? '팀 초대 · ' : o.invite ? '받은 요청 · ' : '') +
@@ -181,7 +181,7 @@ export function setupRoster(p, approval, approve) {
     const g = currentGrant();
     scope.innerHTML = opts(
       g
-        ? [['keep', scopeName(g) + ' 유지']]
+        ? [['keep', '현재 공유 중 · ' + scopeName(g)]]
         : [
             ['full', '일정 상세·리포트'],
             ['none', '공유 안 함'],
@@ -195,7 +195,7 @@ export function setupRoster(p, approval, approve) {
       describe();
     }
   }
-  function open(id, uid) {
+  function open(id) {
     const available = devices.filter((d) => (id ? d.id === id : !rosterMember(d.id)));
     device.innerHTML = opts(
       [...(id ? [] : [['', '기기 선택']]), ...available.map((d) => [d.id, person(d)])],
@@ -203,12 +203,6 @@ export function setupRoster(p, approval, approve) {
     );
     form.hidden = false;
     scopes();
-    if (uid) {
-      if (!currentGrant()) scope.value = 'full';
-      sources();
-      source.value = uid;
-      describe();
-    }
     form.scrollIntoView({ block: 'nearest' });
     device.focus();
   }
@@ -216,10 +210,6 @@ export function setupRoster(p, approval, approve) {
   scope.onchange = sources;
   source.onchange = describe;
   $('#add-member').onclick = () => open();
-  listen('#member-invitations', 'click', async (e) => {
-    const b = e.target.closest('[data-incoming]');
-    if (b) open(b.dataset.incoming, b.dataset.uid);
-  });
   listen('#member-form', 'submit', async (e) => {
     e.preventDefault();
     const d = deviceById(device.value),
@@ -312,18 +302,83 @@ export function setupRoster(p, approval, approve) {
     if (!form.hidden) return;
     devices = approved;
     $('#add-member').hidden = !devices.some((d) => !rosterMember(d.id));
-    const incoming = devices.flatMap((d) =>
+    $('#member-help').innerHTML = !devices.length
+      ? '<p><a href="#devices">연결 관리에서 팀원 기기를 먼저 연결하세요.</a></p>'
+      : '';
+  };
+}
+
+// Invitations belong to the offered project, even on an empty installation
+// or while a different (possibly frozen) project is selected.
+export function invitations(select) {
+  const panel = $('#member-invitations');
+  let incoming = [],
+    previous;
+  listen('#member-invitations', 'submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const { d, o, p } = incoming[Number(form.dataset.index)];
+    const alias = p?.alias || form.elements.alias.value.trim();
+    const scope = p?.grants.find((g) => g.device === d.id);
+    const detail = !o.invite
+      ? '내 공개 범위를 변경하지 않고 상대 자료만 받습니다.'
+      : !o.team && scope && !scope.collaboration
+        ? summaryText
+        : fullText;
+    const message = [
+      '「' + o.title + '」 · ' + person(d),
+      p
+        ? '같은 이름의 내 프로젝트에 참여합니다. 공유 대상 일정 ' +
+          p.rows.length +
+          '건과 해당 리포트의 공개 범위를 확인하세요.'
+        : '새 프로젝트를 만들고 참여합니다. 기존 프로젝트의 업무는 가져오지 않습니다.',
+      detail,
+      o.team ? teamText : '',
+      '이 프로젝트에 참여할까요?',
+    ];
+    if (!confirm(message.filter(Boolean).join('\n\n'))) return;
+    const { id } = await api(target + 'accept-invite', {
+      id: p?.id,
+      rev: p?.rev,
+      device: d.id,
+      source: o.source,
+      reply: o.invite,
+      title: o.title,
+      alias,
+    });
+    select(id);
+    await state.reload();
+  });
+  return (network) => {
+    if (!panel.isConnected) return;
+    const list = network.devices.flatMap((d) =>
       d.offers
-        .filter((o) => o.invite)
-        .map(
+        .filter(
           (o) =>
-            `<div class="pair member-invite"><span style="overflow-wrap:anywhere">${o.team ? '팀 초대' : '미배정 요청'} · ${esc(person(d))} / ${esc(o.title)} → ${esc(p.name)}</span><button data-incoming="${d.id}" data-uid="${o.source}">이 프로젝트에 연결하기</button></div>`
+            o.invite ||
+            !network.projects.some((x) => x.members.some((m) => m.device === d.id && m.uid === o.source))
         )
+        .map((o) => ({ d, o, p: network.projects.find((x) => x.name === o.title) }))
     );
-    $('#member-invitations').innerHTML =
-      incoming.join('') +
-      (!devices.length
-        ? '<p><a href="#devices">연결 관리에서 팀원 기기를 먼저 연결하세요.</a></p>'
-        : '');
+    const key = JSON.stringify(list.map(({ d, o, p }) => [d.id, o, p?.id, p?.rev]));
+    if (previous === key) return;
+    previous = key;
+    incoming = list;
+    panel.innerHTML = list
+      .map(({ d, o, p }, i) => {
+        const conflict = p?.frozenAt || (o.team && p?.team);
+        return `<form data-index="${i}" class="tools member-invite">
+    <div><b>${o.team ? '팀 초대' : o.invite ? '서로 공유 요청' : '받을 수 있는 프로젝트'} · ${esc(o.title)}</b><br><small>${esc(person(d))} · ${p ? '기존 프로젝트' : '새 프로젝트 생성'}</small></div>
+    ${
+      conflict
+        ? '<span class="warn">같은 이름의 동결 프로젝트 또는 다른 팀이 있습니다. 기존 프로젝트를 확인하세요.</span>'
+        : (p
+            ? ''
+            : `<label>내 표시 이름<input name="alias" required maxlength="50" value="${esc(network.projects[0]?.alias || '')}"></label>`) +
+          `<button class="main" type="submit" ${o.invite ? 'data-incoming="' + d.id + '"' : 'data-receive'}>${o.invite ? '수락하고 ' + esc(o.title) + ' 참여' : esc(o.title) + ' 현황 받기'}</button>`
+    }
+    </form>`;
+      })
+      .join('');
   };
 }

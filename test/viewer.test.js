@@ -1,0 +1,102 @@
+const { test, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'),
+  path = require('node:path'),
+  os = require('node:os');
+const { once } = require('node:events');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aletheia-viewer-'));
+Object.assign(process.env, {
+  ALETHEIA_TEST_MEMORY: '1',
+  ALETHEIA_HOME: root,
+  ALETHEIA_TEST_UPLOADS: root,
+  TEAM_SETTINGS_JSON: path.join(root, 'settings.json'),
+});
+delete process.env.ALETHEIA_LEGACY_TEAM;
+fs.writeFileSync(process.env.TEAM_SETTINGS_JSON, '{}');
+const db = require('../src/db'),
+  model = require('../src/projects/model'),
+  app = require('../src/server'),
+  access = require('../src/work/access');
+after(() => {
+  db.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+test('project schedules are shared by default, but private tasks, other projects and write APIs stay local', async (t) => {
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const id = model.save({ title: 'abc', alias: '담당자', ids: [] }).id;
+  const other = model.save({ title: 'private', alias: 'private', ids: [] }).id;
+  db.exec("INSERT INTO categories(name) VALUES ('범주'),('private')");
+  let cookie = '';
+  function call(url, body, method = body ? 'POST' : 'GET') {
+    return fetch(base + url, {
+      method,
+      headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-Aletheia-Project': String(id) },
+      body: JSON.stringify(body),
+    });
+  }
+  for (const [title, isPrivate] of [
+    ['공개', undefined],
+    ['private', true],
+    ['공개2', false],
+  ]) {
+    const r = await call('/api/schedules', {
+      category_id: isPrivate ? 2 : 1,
+      title,
+      private_project: isPrivate,
+      planned_start: '2026-01-03',
+      planned_end: '2026-01-04',
+    });
+    assert.equal(r.status, 201);
+  }
+  assert.deepEqual(
+    model.own(id).rows.map((r) => r.title),
+    ['공개', '공개2']
+  );
+  assert.equal(model.own(id, true).rows.length, 1);
+  db.exec(`INSERT INTO dependencies(pred_type,pred_id,succ_type,succ_id,link_type) VALUES('schedule',1,'schedule',3,'strong'),('schedule',1,'schedule',2,'weak');
+ INSERT INTO reports(report_date,body,exclude_from_team) VALUES ('2026-01-03','공개 리포트',0),('2026-01-03','private',0),('2026-01-03','private',1);
+ INSERT INTO report_schedules VALUES(1,1),(2,2),(3,1);
+ INSERT INTO attachments(report_id,kind,path,display_name) VALUES(1,'upload','example','다운로드.txt'),(2,'upload','example','private');`);
+  fs.writeFileSync(path.join(root, 'example'), 'contents');
+  t.mock.method(require('../src/team/peerWatcher'), 'getLocalIPs', () => new Set());
+  assert.equal((await call('/view')).status, 401);
+  const login = async (role) => {
+    const account = { name: 'reader', password: 'requires-a-long-password' };
+    await access.upsert(account.name, account.password, role, [id]);
+    const r = await call('/session/login', account);
+    assert.equal(r.status, 204);
+    cookie = r.headers.get('set-cookie').split(';')[0];
+  };
+  await login('comment');
+  assert.deepEqual((await (await call('/view')).json()).projects, [{ id, name: 'abc' }]);
+  const url = '/view/' + id;
+  const data = await (await call(url)).json();
+  assert.equal(data.categories.length, 1);
+  assert.equal(data.dependencies.length, 1);
+  assert.equal(data.reports.length, 1);
+  assert.doesNotMatch(JSON.stringify(data), /private/);
+  assert.equal(await (await call(url + '/1/files/1')).text(), 'contents');
+  assert.equal((await call(url + '/2/files/2')).status, 404);
+  assert.equal((await call('/view/' + other)).status, 403);
+  assert.equal((await call(url + '/2/comments', { text: 'hidden' })).status, 404);
+  assert.equal((await call(url + '/1/comments', { text: '확인했습니다', author: 'fake' })).status, 201);
+  assert.equal((await (await call(url)).json()).reports[0].comments[0].author, 'reader');
+  for (const route of [
+    '/api/schedules',
+    '/api/work/projects/save',
+    '/api/desktop/quit',
+    '/api/reports',
+    '/api/work/admin/account',
+  ]) {
+    assert.equal((await call(route, {})).status, 403);
+  }
+  assert.equal((await call('/uploads/example')).status, 403);
+  await login('read');
+  assert.equal((await call(url + '/1/comments', { text: 'no' })).status, 403);
+  assert.equal((await call(url + '/1/files/1')).status, 200);
+  access.invalidate('reader');
+  assert.equal((await call(url)).status, 401);
+});

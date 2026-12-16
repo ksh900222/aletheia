@@ -11,7 +11,7 @@ function prune() {
   for (const map of [attempts, sessions])
     for (const [key, v] of map) if (v.until <= now) map.delete(key);
 }
-async function upsert(name, password, role) {
+async function upsert(name, password, role, projects = []) {
   if (
     typeof name !== 'string' ||
     !/^[\p{L}\p{N}._@-]{1,64}$/u.test(name) ||
@@ -21,15 +21,22 @@ async function upsert(name, password, role) {
     password.length > 200
   )
     throw Error('계정명과 12~200자 비밀번호를 확인하세요.');
+  if (!Array.isArray(projects) || !projects.every(Number.isSafeInteger))
+    throw Error('프로젝트를 선택하세요.');
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = (await scrypt(password, salt, 64)).toString('hex');
-  db.prepare('INSERT OR REPLACE INTO work_users(name,role,salt,hash) VALUES(?,?,?,?)').run(
-    name,
-    role,
-    salt,
-    hash
-  );
-  db.prepare("INSERT OR IGNORE INTO schema_migrations(name) VALUES ('require_remote_login')").run();
+  db.transaction(() => {
+    db.prepare('INSERT OR REPLACE INTO work_users(name,role,salt,hash) VALUES(?,?,?,?)').run(
+      name,
+      role,
+      salt,
+      hash
+    );
+    db.prepare("INSERT OR IGNORE INTO schema_migrations(name) VALUES ('require_remote_login')").run();
+    db.prepare('DELETE FROM viewer_projects WHERE account=?').run(name);
+    for (const id of new Set(projects))
+      db.prepare('INSERT INTO viewer_projects VALUES(?,?)').run(name, id);
+  })();
   invalidate(name);
 }
 function invalidate(name) {
@@ -103,7 +110,7 @@ function mount(app) {
     }
     if (req.account) {
       req.canWrite = false;
-      req.canComment = ['edit','comment'].includes(req.account.role);
+      req.canComment = ['edit', 'comment'].includes(req.account.role);
       req.commentAuthor = req.account.name;
       if (/^\/api\/(admin|archive|tasks|collab-links)(\/|$)/i.test(req.path))
         return res.status(403).json({ error: 'owner_only' });

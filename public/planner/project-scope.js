@@ -45,7 +45,7 @@ async function initHomeProject() {
   els.allReportsBtn.textContent = '프로젝트 리포트';
   els.deleteCategoryBtn.classList.add('hidden');
   els.editCategoryBtn.classList.add('hidden');
-  $('#home-note').textContent = '새 업무는 기본 비공개 · 공유 설정은 프로젝트에서 변경';
+  $('#home-note').textContent = '새 일정은 기본 공유 · 일정 추가 시 비공개 선택 가능';
   const views = new Map();
   function sharingNote(p) {
     const names = p.grants.filter((g) => g.collaboration).map((g) => g.label);
@@ -82,10 +82,14 @@ async function initHomeProject() {
       if (withdrawn) continue;
       const owner = (view?.alias || m.alias) + ' #' + m.id;
       const category = { id: m.id, owner, name: '공유 업무', color: '#34a59b' };
-      merged.categories.push(category);
+      const categories = view?.categories?.length
+        ? view.categories.map((c) => ({ ...c, owner }))
+        : [category];
+      merged.categories.push(...categories);
+      for (const edge of view?.dependencies || []) merged.dependencies.push({ ...edge, owner });
       const schedules = new Map();
       for (const row of view?.rows || m.rows) {
-        const item = { ...row, category_id: m.id, owner };
+        const item = { ...row, category_id: row.category_id ?? m.id, owner };
         schedules.set(row.id, item);
         merged.schedules.push(item);
       }
@@ -97,7 +101,11 @@ async function initHomeProject() {
           ...r,
           owner,
           sourceId: m.id,
-          categories: [category],
+          categories: categories.filter(
+            (c) =>
+              r.category_ids?.includes(c.id) ||
+              r.schedule_ids.some((id) => schedules.get(id)?.category_id === c.id)
+          ),
           schedules: r.schedule_ids.map((id) => schedules.get(id)),
           attachments: r.attachments.map((a) => ({
             ...a,
@@ -132,7 +140,7 @@ async function initHomeProject() {
     if (key === previousKey) return;
     previousKey = key;
     state.team.merged = merged;
-    state.team.peers = merged.categories.map((c) => ({ name: c.owner }));
+    state.team.peers = [...new Set(merged.categories.map((c) => c.owner))].map((name) => ({ name }));
     renderCategories();
     if (state.scope === 'sprint-review') {
       await loadSprintGroups();

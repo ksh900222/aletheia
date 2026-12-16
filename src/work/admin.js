@@ -16,7 +16,13 @@ const run = (work) => async (req, res) => {
 router.get('/', (req, res) =>
   res.json({
     autoUpdate: req.desktop ? !fs.existsSync(disabled) : undefined,
-    accounts: db.prepare('SELECT name,role FROM work_users').all(),
+    accounts: db
+      .prepare('SELECT name,role FROM work_users')
+      .all()
+      .map((a) => ({
+        ...a,
+        projects: db.prepare('SELECT project FROM viewer_projects WHERE account=?').pluck().all(a.name),
+      })),
     trash: db.prepare('SELECT id,label,kind,created FROM work_trash ORDER BY id DESC').all(),
     backups: db.memory ? { items: [] } : vault.list(),
     peers: cache
@@ -33,7 +39,7 @@ router.post('/updates', (req, res) => {
 });
 router.post(
   '/account',
-  run(({ name, password, role }) => access.upsert(name, password, role))
+  run(({ name, password, role, projects }) => access.upsert(name, password, role, projects))
 );
 router.post(
   '/revoke',

@@ -72,6 +72,39 @@ function shareAll({ id, rev }) {
     }
   })();
 }
+// Resolve the invitation independently of the selected project. A same-name
+// project may be reused only after its ID and revision were explicitly reviewed.
+async function acceptInvite({ id, rev, device, source, reply, title, alias }) {
+  const devices = require('./devices');
+  const offer = devices
+    .info()
+    .devices.find((d) => d.id === device)
+    ?.offers.find((o) => o.source === source && o.invite === reply);
+  check(
+    (reply === undefined || validId(reply)) && offer && offer.title === title,
+    '초대가 변경됐습니다. 다시 동기화하세요.'
+  );
+  if (id != null) {
+    current(id, rev);
+    check(model.project(id).name === title, '초대받은 프로젝트와 이름이 다릅니다.');
+  }
+  const team = !!offer.team;
+  const data = await devices.read(device, source, reply, undefined, team, title);
+  return db.transaction(() => {
+    if (id == null) {
+      check(
+        !db.prepare('SELECT 1 FROM projects WHERE name=?').get(title),
+        '같은 이름의 프로젝트가 생겼습니다. 다시 확인하세요.'
+      );
+      id = model.save({ title, alias, ids: [] }).id;
+      rev = model.project(id).rev;
+    }
+    current(id, rev);
+    const scope = reply ? (grantFor.get(id, device) ? 'keep' : 'full') : 'none';
+    apply({ id, rev, device, scope, reply, team, data });
+    return { id };
+  })();
+}
 async function configure({ id, rev, device, scope, source, invite, reply, team }) {
   current(id, rev);
   const automatic = scope === undefined && !source && invite === undefined && team === undefined;
@@ -87,8 +120,12 @@ async function configure({ id, rev, device, scope, source, invite, reply, team }
   let data;
   if (source) {
     check(validId(source));
-    data = await devices.read(device, source, reply, undefined, team);
+    const expectedTitle = reply ? model.project(id).name : undefined;
+    data = await devices.read(device, source, reply, undefined, team, expectedTitle);
   }
+  return apply({ id, rev, device, scope, invite, reply, team, data });
+}
+function apply({ id, rev, device, scope, invite, reply, team, data }) {
   return db.transaction(() => {
     // The member or grant might have been removed while the remote read ran.
     current(id, rev);
@@ -162,4 +199,13 @@ async function collectReplies(device, offers) {
     }
   }
 }
-module.exports = { shareAll, configure, remove, cancelRequest, collectReplies, confirms, received };
+module.exports = {
+  acceptInvite,
+  shareAll,
+  configure,
+  remove,
+  cancelRequest,
+  collectReplies,
+  confirms,
+  received,
+};

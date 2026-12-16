@@ -99,3 +99,29 @@ test('a mutual response is tied to its inviter and cannot revive cancelled or re
   assert.equal(view(id).roster.length, 0);
   assert.equal(view(id).grants.length, 0);
 });
+test('accepting an invitation creates the named project once and cannot merge another project by accident', async (t) => {
+  const deviceId = device(),
+    remote = feed(),
+    title = 'abc',
+    reply = net.hex(16);
+  const existing = create('xyz');
+  const input = { device: deviceId, title, reply, source: remote.source, alias: '담당자' };
+  t.mock.method(devices, 'info', () => ({
+    devices: [{ id: deviceId, offers: [{ source: remote.source, invite: reply, team: true, title }] }],
+  }));
+  t.mock.method(devices, 'read', async () => remote);
+  await assert.rejects(roster.acceptInvite({ ...input, ...args(existing, deviceId) }), /이름/);
+  await assert.rejects(roster.acceptInvite({ ...input, title: 'xyz' }), /초대/);
+  await assert.rejects(roster.acceptInvite({ ...input, alias: '' }));
+  assert.equal(
+    model.list().some((p) => p.name === title),
+    false
+  );
+  const { id } = await roster.acceptInvite(input);
+  assert.equal(view(id).name, title);
+  assert.equal(view(id).members[0].uid, remote.source);
+  assert.equal(view(id).grants[0].collaboration, 1);
+  assert.equal(view(existing).grants.length, 0);
+  await assert.rejects(roster.acceptInvite(input));
+  assert.equal(model.list().filter((p) => p.name === title).length, 1);
+});

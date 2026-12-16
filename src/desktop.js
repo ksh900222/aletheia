@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
-const host = '127.0.0.1';
+const host = '127.0.0.1'; // browser URL and existing instance probes stay local
+const { localHost, localClient } = require('./webAddress');
 
 function openBrowser(url) {
   if (process.env.ALETHEIA_NO_BROWSER === '1') return Promise.resolve();
@@ -51,7 +52,7 @@ function probe(port, key, root) {
   });
 }
 
-function bind(server, port) {
+function bind(server, port, address = host) {
   return new Promise((resolve, reject) => {
     const failed = (err) => {
       server.off('listening', ready);
@@ -62,10 +63,21 @@ function bind(server, port) {
       server.off('error', failed);
       resolve(true);
     };
-    server.once('error', failed).once('listening', ready).listen(port, host);
+    server.once('error', failed).once('listening', ready).listen(port, address);
   });
 }
 
+// On macOS a wildcard socket can coexist with a process already bound to
+// loopback. Check that the address used by our own browser is free as well.
+async function reserve(server, port) {
+  const address = process.env.HOST || '0.0.0.0';
+  if (address === '0.0.0.0' && port) {
+    const guard = require('node:net').createServer((socket) => socket.destroy());
+    if (!(await bind(guard, port))) return false;
+    await new Promise((resolve) => guard.close(resolve));
+  }
+  return bind(server, port, address);
+}
 async function ready(root, url) {
   await openBrowser(url);
   const ack = process.env.ALETHEIA_ACK;
@@ -127,7 +139,8 @@ async function launch({ ephemeral = false } = {}) {
   if (ephemeral ? previous > 0 : ports.includes(previous)) ports.unshift(previous);
   let app, port;
   const server = http.createServer((req, res) => {
-    if (req.headers.host !== host + ':' + port) return res.writeHead(403).end();
+    if (!localHost(req)) return res.writeHead(403).end();
+    if (req.url.startsWith('/api/desktop/') && !localClient(req)) return res.writeHead(403).end();
     if (req.url === '/api/desktop/status' && req.method === 'GET') {
       return res
         .writeHead(200, { 'X-Aletheia-Instance': key, 'Cache-Control': 'no-store' })
@@ -136,7 +149,7 @@ async function launch({ ephemeral = false } = {}) {
     if (req.url === '/api/desktop/quit') {
       if (
         req.method !== 'POST' ||
-        req.headers.origin !== 'http://' + host + ':' + port ||
+        req.headers.origin !== 'http://' + req.headers.host ||
         req.headers['x-aletheia'] !== 'quit'
       )
         return res.writeHead(403).end();
@@ -151,7 +164,7 @@ async function launch({ ephemeral = false } = {}) {
   });
   for (port of new Set(ports)) {
     // Only the process that acquired the port may restore a backup or open the DB.
-    if (!(await bind(server, port))) {
+    if (!(await reserve(server, port))) {
       if (!(await probe(port, key, root))) continue;
       const url = 'http://' + host + ':' + port;
       console.log('REOPEN ' + url);
@@ -161,7 +174,7 @@ async function launch({ ephemeral = false } = {}) {
     port = server.address().port;
     const url = 'http://' + host + ':' + port;
     fs.writeFileSync(file, String(port));
-    process.env.HOST = host;
+    process.env.HOST ||= '0.0.0.0';
     process.env.PORT = String(port);
     if (
       !process.env.TEAM_PEERS_DB &&

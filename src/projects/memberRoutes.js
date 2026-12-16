@@ -16,17 +16,47 @@ const string = (s) => {
 function clean(data, uid) {
   const view = net.validate(data);
   check(view.source === uid);
+  const categories = new Set();
+  view.categories = (data.categories || []).map((c) => {
+    check(id(c.id) && !categories.has(c.id));
+    categories.add(c.id);
+    return {
+      id: c.id,
+      name: string(c.name),
+      color: typeof c.color === 'string' && /^#[a-f0-9]{6}$/i.test(c.color) ? c.color : null,
+    };
+  });
   const schedules = new Set();
   for (const [i, row] of view.rows.entries()) {
     schedules.add(row.id);
     const { description, performed_start, performed_end } = data.rows[i];
     row.description = string(description ?? '');
+    if (categories.size) {
+      check(categories.has(data.rows[i].category_id));
+      row.category_id = data.rows[i].category_id;
+    }
+    row.priority = [1, 2, 3].includes(data.rows[i].priority) ? data.rows[i].priority : null;
     check(
       (performed_start == null || date(performed_start)) &&
         (performed_end == null || date(performed_end))
     );
     Object.assign(row, { performed_start, performed_end });
   }
+  const valid = (type, key) =>
+    type === 'schedule' ? schedules.has(key) : type === 'category' && categories.has(key);
+  view.dependencies = (data.dependencies || []).map(
+    ({ id: key, pred_type, pred_id, succ_type, succ_id, link_type, relation, lag_days }) => {
+      check(
+        id(key) &&
+          valid(pred_type, pred_id) &&
+          valid(succ_type, succ_id) &&
+          ['strong', 'weak', 'copy'].includes(link_type) &&
+          ['SS', 'FS', 'FF'].includes(relation) &&
+          Number.isSafeInteger(lag_days)
+      );
+      return { id: key, pred_type, pred_id, succ_type, succ_id, link_type, relation, lag_days };
+    }
+  );
   const reports = new Set();
   view.reports = data.reports.map((r) => {
     check(
@@ -41,6 +71,7 @@ function clean(data, uid) {
       report_date: r.report_date,
       body: string(r.body),
       schedule_ids: r.schedule_ids,
+      category_ids: (r.category_ids || []).filter((key) => categories.has(key)),
       attachments: r.attachments.map((a) => {
         check(id(a.id));
         return { id: a.id, kind: 'upload', display_name: string(a.display_name) };
@@ -92,11 +123,9 @@ function member(fn) {
     } catch (e) {
       const summary = e.message === 'summary',
         withdrawn = e.message === 'withdrawn';
-      res
-        .status(summary ? 409 : withdrawn ? 410 : 403)
-        .json({
-          error: summary ? '일정 요약만 공유 중입니다.' : '연결과 프로젝트 공유 범위를 확인하세요.',
-        });
+      res.status(summary ? 409 : withdrawn ? 410 : 403).json({
+        error: summary ? '일정 요약만 공유 중입니다.' : '연결과 프로젝트 공유 범위를 확인하세요.',
+      });
     }
   };
 }

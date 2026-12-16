@@ -137,7 +137,7 @@ if (process.argv[2] === 'member') {
     await a.p.waitForSelector('[data-cancel-request]');
     await p.click('#update-links');
     await p.click('[data-incoming]');
-    await p.getByText('수락하고 팀 전체 공유', { exact: true }).click();
+
     await p.waitForSelector('[data-disconnect]');
     assert.equal(await p.locator('[data-incoming]').count(), 0);
     await a.p.click('#update-links');
@@ -211,7 +211,13 @@ if (process.argv[2] === 'member') {
     const cat = await create('categories', { name: '프로젝트 비공개' }, true);
     await create(
       'schedules',
-      { title: '홈에서 생성', category_id: cat.id, planned_start: old, planned_end: old },
+      {
+        title: '홈에서 생성',
+        private_project: true,
+        category_id: cat.id,
+        planned_start: old,
+        planned_end: old,
+      },
       true
     );
     await home.goto(a.base);
@@ -268,6 +274,7 @@ if (process.argv[2] === 'member') {
       data: {
         category_id: 1,
         title: '개발 중 비공개 업무',
+        private_project: true,
         planned_start: '2026-12-01',
         planned_end: '2026-12-02',
       },
@@ -496,6 +503,25 @@ if (process.argv[2] === 'member') {
     await p.selectOption('#project-choice', String(independent.id));
     await p.waitForSelector('[data-stop]');
     assert.equal(await p.locator('[data-person]').count(), 1);
+    // While a different project is open, a team invitation creates and selects
+    // the offered project without publishing any of the recipient's old tasks.
+    await a.p.selectOption('#project-choice', '');
+    await a.p.fill('#project-editor [name=title]', 'abc');
+    await a.p.fill('#project-editor [name=alias]', '설계');
+    await a.p.click('#project-editor button');
+    await a.p.click('#add-member');
+    await a.p.selectOption('#member-form [name=device]', { index: 1 });
+    await a.p.click('#member-form [type=submit]');
+    await a.p.waitForSelector('[data-cancel-request]');
+    await p.click('#update-links');
+    await p.getByRole('button', { name: '수락하고 abc 참여' }).click();
+    await p.waitForFunction(() => document.querySelector('#project-choice option:checked')?.textContent === 'abc');
+    const joined = await inspect(b);
+    assert.deepEqual(joined[1], independent);
+    assert.equal(joined[2].rows.length, 0);
+    assert.equal(joined[2].members.length, 1);
+    assert.equal(joined[2].team, 'member');
+    assert.equal(await p.evaluate(() => localStorage.getItem('home-project')), String(joined[2].id));
     await a.p.click('[data-key=devices]');
     await a.p.click('[data-forget]');
     await a.p.waitForFunction(() =>

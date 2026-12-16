@@ -1,4 +1,4 @@
-import { api, box, esc, view, table, msg } from './base.js';
+import { api, box, esc, view, table, msg, state } from './base.js';
 export async function admin() {
   const { accounts, backups, trash, peers, autoUpdate } = await api('work/admin');
   const roles = { read: '열람', comment: '댓글', edit: '댓글 (기존 편집 계정)' };
@@ -47,16 +47,28 @@ export async function admin() {
     ) +
     box(
       '원격 사용자 계정',
-      `<p class="note">기존 LAN 모드를 켰을 때만 사용합니다. 원격 계정은 열람 또는 댓글만 가능합니다. 같은 계정명을 저장하면 비밀번호와 역할이 변경됩니다. 신뢰하는 네트워크에서만 사용하세요.</p>
+      `<p>접속 주소 · ${state.network.addresses.map((ip) => 'http://' + esc(ip) + ':' + (location.port || 80)).join(' · ') || '사설망 연결 확인'}</p>
+ <p class="note">다른 기기에서 내 IP로 접속할 때 사용합니다. 선택한 프로젝트의 공개 자료만 열람·다운로드할 수 있습니다. 같은 계정명을 저장하면 비밀번호, 권한과 프로젝트 목록을 교체합니다. HTTP 연결이므로 신뢰하는 사설망에서만 사용하세요.</p>
  <form class="tools"><input name="name" placeholder="계정명" autocomplete="off" required>
  <input type="password" name="password" autocomplete="new-password" minlength="12" placeholder="비밀번호 12자 이상" required>
- <select name="role"><option value="read">열람</option><option value="comment">댓글</option></select>
+ <select name="role"><option value="comment">열람·다운로드·댓글</option><option value="read">열람·다운로드</option></select>
+ <fieldset><legend>공개할 프로젝트</legend>${
+   state.network.projects
+     .filter((p) => !p.frozenAt)
+     .map((p) => `<label><input type="checkbox" name="projects" value="${p.id}">${esc(p.name)}</label>`)
+     .join('') || '먼저 프로젝트를 만드세요.'
+ }</fieldset>
  <button class="main">계정 저장</button></form>
  ${table(
-   ['계정', '권한', ''],
+   ['계정', '권한', '공개 프로젝트', ''],
    accounts.map(
      (r) =>
-       `<tr><td>${esc(r.name)}</td><td>${roles[r.role]}</td><td>${action('revoke', r.name, '계정 삭제')}</td></tr>`
+       `<tr><td>${esc(r.name)}</td><td>${roles[r.role]}</td><td>${esc(
+         state.network.projects
+           .filter((p) => !p.frozenAt && r.projects.includes(p.id))
+           .map((p) => p.name)
+           .join(', ') || '없음'
+       )}</td><td>${action('revoke', r.name, '계정 삭제')}</td></tr>`
    )
  )}`
     );
@@ -72,7 +84,8 @@ export async function admin() {
   }
   view.querySelector('form').onsubmit = (e) => {
     e.preventDefault();
-    send('account', Object.fromEntries(new FormData(e.target)));
+    const data = new FormData(e.target);
+    send('account', { ...Object.fromEntries(data), projects: data.getAll('projects').map(Number) });
   };
   view.querySelectorAll('[data-op]').forEach(
     (b) =>

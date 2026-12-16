@@ -48,6 +48,7 @@ function save({ id, title, alias, ids, rev, privateIds = [] }) {
     if (id) {
       check(editable(id).rev === rev, '다른 화면에서 공유 범위가 바뀌었습니다. 새로고침하세요.');
       db.prepare('UPDATE projects SET name=?,alias=?,rev=rev+1 WHERE id=?').run(label, owner, id);
+      db.prepare('UPDATE device_shares SET title=? WHERE project=?').run(label,id);
     } else
       id = db
         .prepare('INSERT INTO projects(uid,name,alias) VALUES(?,?,?)')
@@ -106,7 +107,7 @@ function setCollaboration({ grant, enabled, rev }) {
 function offers(device) {
   const offers = db
     .prepare(
-      `SELECT g.project,p.uid source,g.title,g.id,i.token invite
+      `SELECT g.project,p.uid source,p.name title,g.id,i.token invite
     FROM device_shares g JOIN projects p ON g.project=p.id
     LEFT JOIN project_invitations i ON i.grant_id=g.id
     WHERE g.device=?`

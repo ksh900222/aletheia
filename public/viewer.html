@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>공유 프로젝트 · Aletheia</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/work/style.css" />
+  </head>
+  <body>
+    <header class="pair">
+      <strong>Aletheia · 공유 프로젝트</strong>
+      <div class="tools"><span id="account"></span><button id="logout">로그아웃</button></div>
+    </header>
+    <main id="screen">
+      <div class="tools">
+        <label
+          >프로젝트
+          <select id="projects"></select
+        ></label>
+        <label
+          >보기
+          <select id="filter">
+            <option value="">전체</option>
+            <option value="schedule">일정</option>
+            <option value="report">리포트</option>
+          </select></label
+        >
+        <button id="reload">새로고침</button>
+      </div>
+      <p role="status" id="notice"></p>
+      <div id="content"></div>
+    </main>
+    <script src="/viewer.js"></script>
+  </body>
+</html>

@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-if not defined HOST set "HOST=127.0.0.1"
+if not defined HOST set "HOST=0.0.0.0"
 echo Open http://localhost:3000/ after the server starts.
 call npm start
 if errorlevel 1 goto failed

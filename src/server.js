@@ -27,9 +27,13 @@ const backup = require('./backup');
 const app = express();
 // PORT — defaults to 3000. Override with PORT=4000 node src/server.js.
 const PORT = Number(process.env.PORT) || 3000;
-// Only the dedicated read-only project feed needs LAN access by default.
+const {localHost,localClient}=require('./webAddress');
 // Override with HOST=127.0.0.1 to keep localhost-only access.
-const HOST = process.env.HOST || '127.0.0.1';
+const HOST = process.env.HOST || '0.0.0.0';
+app.use((req,res,next)=>{
+ if(!localHost(req))return res.sendStatus(403);
+ next();
+});
 
 app.use(express.json({ limit: '1mb' }));
 
@@ -97,7 +101,7 @@ function commentAuthor(req) {
 // canWrite/canComment 를 자기들 모듈에서 다시 계산할 필요 없이 req 만 보면 됨.
 app.use((req, res, next) => {
   req.clientIp = clientIp(req);
-  req.isOwner = peerWatcher.getLocalIPs().has(req.clientIp);
+  req.isOwner = localClient(req) && peerWatcher.getLocalIPs().has(req.clientIp);
   req.canWrite = canWrite(req);
   req.canComment = canComment(req);
   req.commentAuthor = commentAuthor(req);
@@ -105,6 +109,11 @@ app.use((req, res, next) => {
 });
 
 require('./work/access').mount(app);
+// Isolate the viewer from all personal, legacy and administrative routes.
+app.use((req,res,next)=>{
+ if (req.isOwner || (!req.desktop && process.env.ALETHEIA_LEGACY_TEAM==='1'))return next();
+ return require('./projects/viewer')(req,res,()=>res.sendStatus(403));
+});
 
 // The user controls their local planner even when the optional legacy LAN
 // server is in use. Legacy participants may read or comment, never edit.
@@ -331,13 +340,13 @@ function startServer(listener) {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT',  () => shutdown('SIGINT'));
 
-  // The desktop launcher has already reserved a loopback port before opening SQLite.
+  // The desktop launcher has already reserved its port before opening SQLite.
   if (listener) return listener;
   return app.listen(PORT, HOST, () => {
-    if (process.env.ALETHEIA_OPEN_BROWSER === '1' && HOST === '127.0.0.1')
+    if (process.env.ALETHEIA_OPEN_BROWSER === '1' && ['127.0.0.1','0.0.0.0'].includes(HOST))
       require('./desktop').openBrowser('http://127.0.0.1:' + PORT).catch(err => console.warn(err.message));
     console.log(`project_planner listening on http://${HOST}:${PORT}`);
-    if (HOST === '0.0.0.0' && process.env.ALETHEIA_LEGACY_TEAM === '1') {
+    if (HOST === '0.0.0.0') {
       console.log(`  (also reachable from other devices on this network)`);
     }
     const autoIps = Array.from(peerWatcher.getLocalIPs()).filter((s) => s !== 'localhost');

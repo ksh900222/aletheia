@@ -150,6 +150,8 @@ function handle(id, public_key, ip, body) {
   check(body.op === 'read' && net.validId(body.uid));
   if (body.reply) check(require('./roster').confirms(id, body.uid, body.reply), 'expired');
   const team = require('./team');
+  if (body.expectedTitle !== undefined)
+    check(model.offers(id).some((o) => o.source === body.uid && o.title === body.expectedTitle));
   if (body.joinTeam)
     check(
       body.reply &&
@@ -220,10 +222,17 @@ async function pollOnce(d) {
     status.delete(d.id);
   }
 }
-async function read(device, uid, reply, membership, joinTeam = false) {
+async function read(device, uid, reply, membership, joinTeam = false, expectedTitle) {
   const d = get(device);
   check(d?.state === 'approved' && net.validId(uid), '승인한 기기를 확인하세요.');
-  const data = await net.request(keys(), d, { op: 'read', uid, reply, membership, joinTeam });
+  const data = await net.request(keys(), d, {
+    op: 'read',
+    uid,
+    reply,
+    membership,
+    joinTeam,
+    expectedTitle,
+  });
   if (joinTeam) check(data.team === true, '팀 초대를 다시 확인하세요.');
   check(get(device)?.state === 'approved' && get(device).public_key === d.public_key);
   if (data.project === null && membership && data.matched === true) return null;

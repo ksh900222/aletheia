@@ -190,7 +190,7 @@ router.post('/', (req, res) => {
       prio
     );
     const newId = info.lastInsertRowid;
-    req.home?.attach('schedules',newId);
+    req.home?.addSchedule(newId, req.body.private_project !== undefined && req.body.private_project !== false);
     if (performed.dates) setDates.run(...performed.dates, newId);
     return { newId, cascade: scheduler.recomputeFromScheduleChange(newId) };
   })();
