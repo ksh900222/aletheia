@@ -116,6 +116,34 @@ const wait = require('node:timers/promises').setTimeout;
     await page.waitForSelector('.topbar #work-link:visible');
     const navigation = page.locator('.topbar .project-nav a:visible');
     assert.deepEqual(await navigation.allTextContents(), ['연결 관리', '프로젝트', '프로젝트 분석']);
+    async function brand() {
+      const mark = page.locator('header .app-brand');
+      assert.equal(await mark.locator('img').count(), 0);
+      const icon = page.locator('link[rel=icon]');
+      assert.equal(await icon.getAttribute('href'), '/favicon.jpeg');
+      await icon.evaluate(async (link) => {
+        const image = new Image();
+        image.src = link.href;
+        await image.decode();
+      });
+      return mark.evaluate((el) => {
+        const css = getComputedStyle(el);
+        return [el.innerText, css.fontFamily, css.fontSize, css.fontWeight,
+          css.letterSpacing, css.textTransform, css.color, el.getBoundingClientRect().left];
+      });
+    }
+    const homeBrand = await brand();
+    for (const link of ['#devices-link', '#projects-link', '#work-link']) {
+      await page.click(link);
+      await page.waitForSelector('#nav button');
+      assert.deepEqual(await page.locator('#nav button').allTextContents(), [
+        '연결 관리', '프로젝트', '프로젝트 분석', '외부 연동', '관리·복원',
+      ]);
+      assert.deepEqual(await brand(), homeBrand);
+      await page.click('header a.app-brand');
+      await page.waitForSelector('.topbar #work-link:visible');
+    }
+    console.log('Matching wordmark, tab favicon and home navigation passed');
     for (const width of [380, 1280]) {
       await page.setViewportSize({ width, height: 760 });
       assert.ok(await page.evaluate(() => {

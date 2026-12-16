@@ -83,7 +83,10 @@ const server = app.listen(0, '127.0.0.1');
     await p.screenshot({ path: require('path').join(temp, 'work-dash.png'), fullPage: true });
     const pdf = await p.pdf({ format: 'A4', printBackground: true });
     assert.equal(pdf.slice(0, 4).toString(), '%PDF');
-    await click('[data-key=planning]');
+    const optional = ['planning', 'knowledge', 'assistant'];
+    for (const key of optional) assert.equal(await p.locator('[data-key=' + key + ']').count(), 0);
+    const bookmark = (key) => p.goto(base + '/work.html#' + key);
+    await bookmark('planning');
     await p.fill('#info-form input[name=hours]', '16');
     await click('#info-form button');
     await p.waitForSelector('#msg:not(:empty)');
@@ -99,7 +102,7 @@ const server = app.listen(0, '127.0.0.1');
     assert.equal((await applied).status(), 200);
     p.on('dialog', dismiss);
     await p.waitForFunction(() => document.querySelector('#msg').textContent.includes('반영'));
-    await click('[data-key=knowledge]');
+    await bookmark('knowledge');
     await p.fill('#record textarea', '고객 요청으로 검증 추가');
     await click('#record button');
     await p.waitForSelector('#notes p');
@@ -114,7 +117,7 @@ const server = app.listen(0, '127.0.0.1');
     await click('#clone button');
     await p.waitForFunction(() => document.querySelector('#msg').textContent.includes('생성'));
     assert.equal((await rows()).length, 6);
-    await click('[data-key=assistant]');
+    await bookmark('assistant');
     await click('#weekly');
     assert.match(await p.inputValue('#brief'), /주간/);
     await p.selectOption('#mode', 'meeting');
@@ -135,8 +138,9 @@ const server = app.listen(0, '127.0.0.1');
     await click('[data-op=check]');
     await p.waitForFunction(() => document.querySelector('#msg').textContent.includes('통과'));
     await p.setViewportSize({ width: 390, height: 780 });
-    for (const key of ['dashboard', 'planning', 'knowledge', 'assistant', 'connectors', 'admin']) {
-      await click('[data-key=' + key + ']');
+    for (const key of ['dashboard', ...optional, 'connectors', 'admin']) {
+      if (optional.includes(key)) await bookmark(key);
+      else await click('[data-key=' + key + ']');
       await p.waitForSelector('#screen .box');
       assert.ok(
         await p.evaluate(() => document.body.scrollWidth <= window.innerWidth + 1),

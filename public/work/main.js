@@ -65,7 +65,9 @@ export async function reload() {
     if (id === epoch) view.textContent = err.message;
   }
 }
-for (const [key, [name]] of Object.entries(pages)) {
+// Keep older bookmarks usable without listing optional tools in the main navigation.
+for (const key of ['devices', 'projects', 'dashboard', 'connectors', 'admin']) {
+  const [name] = pages[key];
   const btn = document.createElement('button');
   btn.textContent = name;
   btn.dataset.key = key;

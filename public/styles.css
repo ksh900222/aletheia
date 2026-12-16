@@ -102,7 +102,10 @@ body:has(> .topbar) {
   background: #0a0b0e;
   border-bottom: 1px solid var(--border);
 }
-.topbar h1 {
+header .app-brand {
+  white-space: nowrap;
+  line-height: 1.2;
+  text-decoration: none;
   font-size: 17px;
   margin: 0;
   font-weight: 600;
