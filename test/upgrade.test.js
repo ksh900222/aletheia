@@ -9,10 +9,19 @@ const { version } = require('../package.json');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), '플래너 upgrade '));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const handles = [];
+  t.after(() => {
+    // Windows cannot remove a database while a fixture still holds it open.
+    for (const db of handles) if (db.open) db.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  });
   const file = (...parts) => path.join(root, ...parts);
   fs.mkdirSync(file('data'));
-  const open = () => new Database(file('data/planner.db'));
+  const open = () => {
+    const db = new Database(file('data/planner.db'));
+    handles.push(db);
+    return db;
+  };
   function boot(expected = 0) {
     const r = spawnSync(process.execPath, [require.resolve('../src/db')], {
       env: { ...process.env, ALETHEIA_HOME: root, ALETHEIA_TEST_MEMORY: '0' },
@@ -27,9 +36,6 @@ function fixture(t) {
 test('upgrade preserves legacy WAL reports, creates a verified restorable backup and assigns old tasks to an unconnected inbox once', (t) => {
   const { root, file, open, boot } = fixture(t);
   const legacy = open();
-  t.after(() => {
-    if (legacy.open) legacy.close();
-  });
   legacy.exec(`PRAGMA journal_mode=WAL;
     CREATE TABLE reports(id INTEGER PRIMARY KEY,report_date TEXT,body TEXT,created_at TEXT,updated_at TEXT);
     INSERT INTO reports VALUES(1,'2026-01-01','중요',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
@@ -369,7 +375,6 @@ test('0.2.16 splits shared categories and schedules, retaining reports, uploads,
   boot();
   boot();
   const next = open();
-  t.after(() => next.close());
   assert.equal(vault(root).list().items.length, 1);
   const rows = (q) => next.prepare(q).raw().all();
   assert.deepEqual(
