@@ -1,5 +1,6 @@
 const express = require('express');
 const db = require('../db');
+const home = require('../projects/home');
 
 const router = express.Router();
 
@@ -93,8 +94,16 @@ function normalizeIdArray(arr, existsStmt, arrayErr, itemErr) {
   return { ok: out };
 }
 
-router.param('id',(req,res,next,value)=>{
-  if(req.home && !req.home.report({id:Number(value)})) return res.sendStatus(404);
+function frozenTarget(categories, schedules) {
+  return categories?.some(id => !home.writable({}, 'category', id)) ||
+    schedules?.some(id => !home.writable({}, 'schedule', id));
+}
+
+router.param('id', (req, res, next, value) => {
+  const id = Number(value);
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    if (req.home && !req.home.report({ id })) return res.sendStatus(404);
+  } else if (!home.allowReportWrite(req, res, id)) return;
   next();
 });
 
@@ -135,6 +144,8 @@ router.get('/', (req, res) => {
 
   const rows = db.prepare(sql).all(...params);
   const result=(req.home ? rows.filter(req.home.report) : rows).map(decorate);
+  const locked = home.frozenReportIds();
+  for (const r of result) if (locked.has(r.id)) r.frozen = true;
   if(req.home) for(const r of result) {
     r.schedules=r.schedules.filter(req.home.schedule);
     r.outsideCategories=r.categories.filter(c=>!req.home.category(c)).map(c=>c.id);
@@ -146,6 +157,7 @@ router.get('/', (req, res) => {
 router.get('/:id', (req, res) => {
   const r = getReport.get(Number(req.params.id));
   if (!r || (!req.isOwner && r.exclude_from_team)) return res.status(404).json({ error: 'not_found' });
+  if (home.reportFrozen(r.id)) r.frozen = true;
   res.json(decorate(r));
 });
 
@@ -178,6 +190,8 @@ router.post('/', (req, res) => {
 
   if (req.home && (cv.ok.some(id=>!req.home.category({id})) || sv.ok.some(id=>!req.home.schedule({id}))))
     return res.status(409).json({error:'현재 프로젝트의 카테고리와 일정을 선택하세요.'});
+  if (frozenTarget(cv.ok, sv.ok))
+    return res.status(423).json({ error: '동결한 프로젝트는 읽기 전용입니다.' });
   const excludeFlag = exclude_from_team ? 1 : 0;
 
   const id = db.transaction(() => {
@@ -252,13 +266,33 @@ router.put('/:id', (req, res) => {
     scheduleIds = sv.ok;
   }
 
-  // Old reports may contain outside tags. Preserve them on edit, never add new ones.
+  // A scoped client only sees local schedules. Never let a partial list from
+  // an older client silently detach the other projects' records.
+  const oldSchedules = getReportSchedules.all(id).map(s => s.id);
+  const oldCategories = getReportCategories.all(id).map(c => c.id);
+  if (frozenTarget(categoryIds?.filter(cid => !oldCategories.includes(cid)),
+      scheduleIds?.filter(sid => !oldSchedules.includes(sid))))
+    return res.status(423).json({ error: '동결한 프로젝트는 읽기 전용입니다.' });
   if (req.home) {
-    const previous=decorate(existing);
-    if (categoryIds?.some(cid=>!req.home.category({id:cid}) && !previous.categories.some(c=>c.id===cid)) ||
-        scheduleIds?.some(sid=>!req.home.schedule({id:sid}) && !previous.schedules.some(s=>s.id===sid)))
-      return res.status(409).json({error:'현재 프로젝트의 카테고리와 일정을 선택하세요.'});
+    if (categoryIds?.some(cid => !req.home.category({ id: cid }) && !oldCategories.includes(cid)) ||
+        scheduleIds?.some(sid => !req.home.schedule({ id: sid }) && !oldSchedules.includes(sid)))
+      return res.status(409).json({ error: '현재 프로젝트의 카테고리와 일정을 선택하세요.' });
+    if (categoryIds) {
+      for (const cid of oldCategories)
+        if (!req.home.category({ id: cid }) && !categoryIds.includes(cid)) categoryIds.push(cid);
+    }
+    if (scheduleIds) {
+      for (const sid of oldSchedules)
+        if (!req.home.schedule({ id: sid }) && !scheduleIds.includes(sid)) scheduleIds.push(sid);
+    }
   }
+  const type = oldSchedules.length ? 'schedule' : 'category';
+  const links = oldSchedules.length ? oldSchedules : oldCategories;
+  const next = oldSchedules.length ? scheduleIds : categoryIds;
+  const retargeted = (next && links.some(item => !next.includes(item))) ||
+    (!oldSchedules.length && scheduleIds?.length);
+  if (retargeted && !newExclude && new Set(links.map(item => home.projectOf(type, item))).size > 1)
+    return res.status(409).json({ error: '여러 프로젝트에 걸친 리포트입니다. 팀원 공유 제외 후 연결을 변경하세요.' });
   db.transaction(() => {
     updateReport.run(newDate, newBody, newExclude, id);
     if (categoryIds !== null) {
@@ -339,8 +373,8 @@ router.delete('/:id', (req, res) => {
 
 // Acknowledge a comment received on this report. Local-only action — marks
 // the comment as read so the "받은 코멘트 N" indicator can drop the count.
-router.post('/:reportId/comments/:commentId/ack', (req, res) => {
-  const reportId = Number(req.params.reportId);
+router.post('/:id/comments/:commentId/ack', (req, res) => {
+  const reportId = Number(req.params.id);
   const commentId = Number(req.params.commentId);
   if (!Number.isInteger(reportId) || !Number.isInteger(commentId)) {
     return res.status(400).json({ error: 'invalid_id' });

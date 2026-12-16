@@ -194,6 +194,21 @@ if (!isMainThread) {
       assert.equal(await b('details', 'A'), 'withdrawn');
       await a('poll');
       assert.equal((await b('read', 'A')).alias, 'A');
+      const rejoin = async () => {
+        await host('invite', 'A');
+        await a('poll');
+        await a('accept', 'H');
+        for (let i = 0; i < 3; i++) for (const x of all) await x('poll');
+      };
+      await host('remove', 'A');
+      for (const x of all) await x('poll');
+      assert.equal(await a('read', 'B'), 'withdrawn');
+      assert.equal(await b('read', 'A'), 'withdrawn');
+      await rejoin();
+      for (const [from, to] of [[a, 'B'], [b, 'A']]) {
+        const view = await from('details', to);
+        assert.deepEqual(view.reports.map(r => r.body), ['공유']);
+      }
       await a('stop', 'B');
       await a('poll');
       assert.equal(await b('read', 'A'), 'withdrawn');
@@ -204,6 +219,8 @@ if (!isMainThread) {
       assert.equal((await a('view'))[0].team, '');
       assert.equal((await a('view'))[0].grants.length, 0);
       assert.equal((await b('view'))[0].grants.length, 1);
+      await rejoin();
+      assert.equal(await b('read', 'A'), 'withdrawn', 'an explicit stop survives rejoining');
     }
   );
 }

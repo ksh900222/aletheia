@@ -246,7 +246,7 @@ app.use('/api/collab-links', (req, res, next) => {
 }, collabLinksRouter);
 
 app.post('/api/recompute', (req, res) => {
-  res.json(scheduler.recomputeAll());
+  res.json(scheduler.recomputeAll(req.home?.project));
 });
 
 app.get('/api/holidays', (req, res) => {

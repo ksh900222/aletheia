@@ -75,6 +75,21 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
  item INTEGER NOT NULL REFERENCES ${table}(id) ON DELETE CASCADE,
  project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  PRIMARY KEY(item,project))`);
+  // Removing the last outside tag must not automatically publish a mixed
+  // category-only report. A deliberate edit can opt it back in later.
+  db.exec(`CREATE TRIGGER IF NOT EXISTS retain_category_report_privacy
+    BEFORE DELETE ON categories BEGIN
+      UPDATE reports SET exclude_from_team=1, updated_at=datetime('now')
+      WHERE exclude_from_team=0 AND id IN (
+        SELECT a.report_id FROM report_categories a
+        JOIN report_categories b ON b.report_id=a.report_id AND b.category_id<>a.category_id
+        LEFT JOIN local_categories x ON x.item=a.category_id
+        LEFT JOIN local_categories y ON y.item=b.category_id
+        WHERE a.category_id=OLD.id AND x.project IS NOT y.project
+          AND NOT EXISTS(SELECT 1 FROM local_reports WHERE item=a.report_id)
+          AND NOT EXISTS(SELECT 1 FROM report_schedules WHERE report_id=a.report_id)
+      );
+    END;`);
   // Home membership alone never publishes a link. Removing the assignment
   // or hiding the link revokes the opt-in, even if it is made visible later.
   db.exec(`CREATE TABLE IF NOT EXISTS shared_collab_links(
@@ -156,6 +171,17 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
     source INTEGER REFERENCES project_sources(id) ON DELETE SET NULL,
     subscribed INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(project,pub));
+  -- Remember only active automatic grants lost through directory removal.
+  -- An explicit stop clears team_links.grant_id before the link disappears.
+  CREATE TABLE IF NOT EXISTS team_resume(
+    person INTEGER PRIMARY KEY REFERENCES project_roster ON DELETE CASCADE,
+    uid TEXT NOT NULL, collaboration INTEGER NOT NULL);
+  CREATE TRIGGER IF NOT EXISTS remember_team_grant BEFORE DELETE ON team_links
+    WHEN OLD.person IS NOT NULL AND OLD.grant_id IS NOT NULL BEGIN
+      INSERT OR REPLACE INTO team_resume(person,uid,collaboration)
+        SELECT OLD.person,OLD.uid,EXISTS(SELECT 1 FROM project_collaboration WHERE grant_id=OLD.grant_id)
+        FROM device_shares WHERE id=OLD.grant_id;
+  END;
   CREATE TRIGGER IF NOT EXISTS team_link_removed AFTER DELETE ON team_links BEGIN
     DELETE FROM device_shares WHERE id=OLD.grant_id;
     UPDATE projects SET rev=rev+1 WHERE id=OLD.project;

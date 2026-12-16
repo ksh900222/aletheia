@@ -90,6 +90,8 @@ function share({ id, device, rev, collaboration }) {
   db.transaction(() => {
     const grant = hex(16);
     db.prepare('INSERT INTO device_shares VALUES(?,?,?,?)').run(grant, id, device, p.name);
+    db.prepare(`DELETE FROM team_resume WHERE person IN
+      (SELECT id FROM project_roster WHERE project=? AND device=?)`).run(id, device);
     if (collaboration === true) db.prepare('INSERT INTO project_collaboration VALUES(?)').run(grant);
   })();
 }
@@ -207,6 +209,9 @@ function status(p) {
   const state = live.get(p.id) || 'offline';
   return state === 'online' && Date.now() - p.updated > 75000 ? 'offline' : state;
 }
+function ownsFollowUp(project, schedule) {
+  return require('./home').projectOf('schedule', schedule) === project;
+}
 function link({ peer, remote, local, relation, lag }) {
   check(
     [peer, remote, local, lag].every(Number.isSafeInteger) &&
@@ -220,8 +225,7 @@ function link({ peer, remote, local, relation, lag }) {
     p && status(p) === 'online' && JSON.parse(p.cache).some((r) => r.id === remote),
     '연결된 팀원의 현재 일정을 선택하세요.'
   );
-  check(db.prepare('SELECT 1 FROM schedules WHERE id=?').get(local));
-  // Local follow-up work does not have to be shared back.
+  check(ownsFollowUp(p.project, local), '같은 프로젝트의 내 후속 업무를 선택하세요.');
   db.prepare('INSERT INTO project_edges(peer,remote,local,relation,lag_days) VALUES(?,?,?,?,?)').run(
     peer,
     remote,
@@ -233,6 +237,10 @@ function link({ peer, remote, local, relation, lag }) {
 const edges = () => db.prepare('SELECT * FROM project_edges').all();
 const edge = (id) => db.prepare('SELECT * FROM project_edges WHERE id=?').get(id);
 function proposal(e, p, remote) {
+  // Keep legacy cross-project edges removable, but never propose or apply them.
+  if (!ownsFollowUp(p.project, e.local))
+    return { id: e.id, relation: e.relation, lag_days: e.lag_days, remoteTitle: remote?.title,
+      localTitle: '다른 프로젝트의 업무', state: 'outside' };
   const t = db
     .prepare(
       `SELECT s.*,t.performed_end,
@@ -273,6 +281,7 @@ function decide({ id, key, action, version }) {
   check(e, '연결이 해제되었습니다.');
   const p = source(e.peer);
   editable(p.project);
+  check(ownsFollowUp(p.project, e.local), '다른 프로젝트의 후속 업무는 변경할 수 없습니다.');
   const r = proposal(
     e,
     p,
@@ -284,7 +293,9 @@ function decide({ id, key, action, version }) {
     return { ok: true };
   }
   check(r.state === 'review' && ['preview', 'apply'].includes(action));
-  const result = impact.run({ moves: [r.move], version }, action === 'preview', true);
+  const result = impact.run(
+    { moves: [r.move], version }, action === 'preview', true, require('./home').scope(p.project)
+  );
   check(!result.error, '일정이 변경되었습니다. 다시 검토하세요.');
   return result;
 }

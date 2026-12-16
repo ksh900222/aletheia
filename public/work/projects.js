@@ -80,6 +80,7 @@ function decisions(p) {
         const button = (op, text) => `<button data-edge="${e.id}" data-op="${op}">${text}</button>`;
         const note = {
           unavailable: '원본 확인 필요',
+          outside: '프로젝트가 달라 연결을 해제해야 합니다.',
           complete: '내 일정 완료',
           clear: '변경 필요 없음',
           invalid: '날짜 범위 확인',
@@ -210,7 +211,6 @@ export function projects() {
         });
       return;
     }
-    const taskOptions = opts(state.rows.map((t) => [t.id, t.title]));
     view.insertAdjacentHTML(
       'beforeend',
       rosterBox(p) +
@@ -224,7 +224,7 @@ export function projects() {
  <form class="tools" id="add-edge"><label>팀원 선행 업무<select name="remote" required></select></label>
  <label>관계<select name="relation"><option value="FS">종료 → 시작</option><option value="SS">시작 → 시작</option><option value="FF">종료 → 종료</option></select></label>
  <label>대기일<input type="number" name="lag" min="0" max="3650" required value="0"></label>
- <label>내 후속 업무<select name="local" required>${taskOptions}</select></label><button>연결</button></form>
+ <label>내 후속 업무<select name="local" required></select></label><button>연결</button></form>
  <div id="edge-list"></div>`
         ) +
         box('프로젝트 이름과 표시 이름', editor(p))
@@ -254,6 +254,8 @@ export function projects() {
         ],
         filter.value
       );
+      const local = $('#add-edge [name=local]');
+      local.innerHTML = opts([...active.rows, ...active.privateRows].map(t => [t.id, t.title]), local.value);
       const old = remote.value;
       remote.innerHTML = opts(
         [

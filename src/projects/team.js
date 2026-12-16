@@ -104,8 +104,12 @@ function introduce(team, m, keys, now) {
     db.prepare('INSERT INTO project_roster(project,device,label) VALUES(?,?,?)').run(id, device, m.alias)
       .lastInsertRowid;
   let grant = null;
-  if (!priorPerson) {
-    model.share({ id, device, rev: model.project(id).rev, collaboration: true });
+  const resume = db.prepare('SELECT collaboration FROM team_resume WHERE person=? AND uid=?')
+    .get(person, m.uid);
+  if (!priorPerson || resume) {
+    model.share({
+      id, device, rev: model.project(id).rev, collaboration: !resume || !!resume.collaboration,
+    });
     grant = db
       .prepare('SELECT id FROM device_shares WHERE project=? AND device=?')
       .pluck()

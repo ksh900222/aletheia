@@ -455,7 +455,7 @@ async function refreshAfterCommentEvent(reportId) {
 async function refreshOwnReportComments(reportId) {
   try {
     const r = await api('GET', `/api/reports/${reportId}`);
-    if (r && Array.isArray(r.comments)) {
+    if (r && Array.isArray(r.comments) && state.editingReportId === Number(reportId)) {
       renderOwnReportComments(r.comments, reportId);
     }
   } catch { /* ignore — toast already informed user */ }
@@ -530,7 +530,7 @@ if (reportCommentsListEl) {
     if (!li) return;
     const commentId = Number(li.dataset.commentId);
     const reportId = Number(li.dataset.reportId);
-    if (!commentId || !reportId) return;
+    if (!commentId || !reportId || state.reportFrozen || reportId !== state.editingReportId) return;
     try {
       const res = await fetch(`/api/reports/${reportId}/comments/${commentId}/ack`, {
         method: 'POST',
@@ -545,7 +545,7 @@ if (reportCommentsListEl) {
       if (r && Array.isArray(r.comments)) {
         const idx = r.comments.findIndex((c) => Number(c.id) === commentId);
         if (idx >= 0) r.comments[idx] = { ...r.comments[idx], acknowledged: 1 };
-        renderOwnReportComments(r.comments, reportId);
+        if (state.editingReportId === reportId) renderOwnReportComments(r.comments, reportId);
         if (state.scope === 'all-reports') renderAllReportsView();
       }
     } catch (e) {

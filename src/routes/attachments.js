@@ -3,6 +3,7 @@ const fs = require('fs');
 const express = require('express');
 const multer = require('multer');
 const db = require('../db');
+const { allowReportWrite } = require('../projects/home');
 
 const UPLOAD_DIR = db.memory && process.env.ALETHEIA_TEST_UPLOADS
   ? process.env.ALETHEIA_TEST_UPLOADS : path.join(require('../storageRoot'), 'uploads');
@@ -18,10 +19,7 @@ const storage = multer.diskStorage({
     cb(null, safe + ext);
   },
 });
-const upload = multer({
-  storage,
-  limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB
-});
+const upload = multer({ storage, limits: { fileSize: 50 * 1024 * 1024 } }).single('file');
 
 const reportExists = db.prepare(`SELECT 1 FROM reports WHERE id = ?`);
 const insertAttachment = db.prepare(
@@ -48,11 +46,13 @@ const hiddenUpload = db.prepare(`SELECT 1 FROM attachments a JOIN reports r ON r
   WHERE a.kind='upload' AND a.path=? AND r.exclude_from_team=1`);
 router.use('/reports/:id/attachments', (req, res, next) => {
   if (!req.isOwner && hiddenReport.get(Number(req.params.id))) return res.status(404).end();
+  if (req.method === 'POST' && !allowReportWrite(req, res, Number(req.params.id))) return;
   next();
 });
 router.use('/attachments/:id', (req, res, next) => {
   const row = db.prepare('SELECT report_id FROM attachments WHERE id=?').get(Number(req.params.id));
   if (row && !req.isOwner && hiddenReport.get(row.report_id)) return res.status(404).end();
+  if (row && req.method === 'DELETE' && !allowReportWrite(req, res, row.report_id)) return;
   next();
 });
 
@@ -60,7 +60,11 @@ router.use('/attachments/:id', (req, res, next) => {
 //   POST /api/reports/:reportId/attachments  (multipart/form-data, field "file")
 router.post(
   '/reports/:reportId/attachments/upload',
-  upload.single('file'),
+  (req, res, next) => upload(req, res, (err) => {
+    if (err?.code === 'LIMIT_FILE_SIZE')
+      return res.status(413).json({ error: '파일 한 개당 50MB까지 첨부할 수 있습니다.' });
+    next(err);
+  }),
   (req, res) => {
     const reportId = Number(req.params.reportId);
     if (!reportExists.get(reportId) || (!req.isOwner && hiddenReport.get(reportId))) {
@@ -70,6 +74,11 @@ router.post(
     }
     if (!req.file) {
       return res.status(400).json({ error: 'no_file' });
+    }
+    // A project may have been frozen while the upload was in progress.
+    if (!allowReportWrite(req, res, reportId)) {
+      unlinkSilent(req.file.filename);
+      return;
     }
     // multer/busboy 가 Content-Disposition 헤더의 filename 을 기본 latin1 로
     // 디코드해 UTF-8 한글 등이 깨진다. 원본 UTF-8 바이트로 되돌린다.

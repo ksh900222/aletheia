@@ -103,7 +103,7 @@ function validateDependencyPayload(req,payload, edgeIdForCycleExclude = null) {
       return { error: 'container_cycle' };
     }
   }
-  if (wouldCreateCycle(pred_type, pid, succ_type, sid, edgeIdForCycleExclude)) {
+  if (link_type === 'strong' && wouldCreateCycle(pred_type, pid, succ_type, sid, edgeIdForCycleExclude)) {
     return { error: 'cycle_detected' };
   }
   return { ok: true, pid, sid };

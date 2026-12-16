@@ -358,9 +358,7 @@ router.delete('/:id', (req, res) => {
     require('../work/trash').capture('schedules',id);
     deleteDepsBySchedule.run(id, id);
     deleteStmt.run(id);
-    for (const nid of neighborIds) {
-      if (getStmt.get(nid)) scheduler.recomputeFromScheduleChange(nid);
-    }
+    scheduler.recomputeFromScheduleChanges([...neighborIds], { forwardOnly: true });
   })();
 
   res.status(204).end();

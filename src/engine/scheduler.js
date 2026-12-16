@@ -229,7 +229,8 @@ function settle(ids, result) {
   const scope = new Set(ids);
   const edges = orderedEdges(db.prepare(`SELECT * FROM dependencies
     WHERE link_type='strong' ORDER BY id`).all().filter(e =>
-      expandToScheduleIds(e.pred_type, e.pred_id).some(id => scope.has(id))));
+      expandToScheduleIds(e.pred_type, e.pred_id).some(id => scope.has(id)) &&
+      expandToScheduleIds(e.succ_type, e.succ_id).every(id => scope.has(id))));
   // Overlapping category and schedule edges can imply impossible constraints.
   // Abort the transaction instead of committing a partially shifted result.
   for (let pass = 0; ; pass++) {
@@ -362,43 +363,19 @@ function slackDaysFor(scheduleId) {
   return diffDays(me.actual_end, row.v);
 }
 
-// Full recompute (계획 갱신): snap all schedules' actual_* to planned_*, then
-// re-apply every dependency. To honor user-planned dates as much as possible,
-// we run BACKWARD across every schedule first (pull preds back so their
-// successors can stay at planned), then FORWARD (push succs forward to fix any
-// remaining unresolved conflicts, e.g. warn_only edges or chains we couldn't
-// fully pull). This avoids the order-dependency where a forward push would
-// pre-empt a later backward pull.
-function recomputeAll() {
-  const result = { shifted: [], conflicts: [] };
-
+// Rebuilding a forecast does not edit any anchor. Start from plans and
+// settle forward, leaving frozen projects and out-of-scope rows untouched.
+function recomputeAll(project = null) {
   return db.scheduleTransaction('recompute', () => {
-    db.prepare(
-      `UPDATE schedules
-          SET actual_start = planned_start,
-              actual_end   = planned_end,
-              updated_at   = datetime('now')`
-    ).run();
-
-    const ids = db
-      .prepare(`SELECT id FROM schedules ORDER BY planned_start ASC, id ASC`)
-      .all()
-      .map((r) => r.id);
-
-    // Pass 1: all backward (pull binding preds for each schedule's planned position).
-    for (const id of ids) {
-      const sched = getSchedule(id);
-      if (!sched) continue;
-      backwardPass(
-        [
-          { type: 'schedule', id },
-          { type: 'category', id: sched.category_id },
-        ],
-        result
-      );
-    }
-
-    return settle(ids, result);
+    const selected = `SELECT s.id FROM schedules s
+      LEFT JOIN local_categories c ON c.item=s.category_id
+      WHERE (@project IS NULL OR c.project=@project)
+      AND NOT EXISTS(SELECT 1 FROM project_freezes f WHERE f.project=c.project)`;
+    const ids = db.prepare(selected).pluck().all({ project });
+    db.prepare(`UPDATE schedules SET actual_start=planned_start,
+      actual_end=planned_end, updated_at=datetime('now')
+      WHERE id IN (${selected})`).run({ project });
+    return settle(ids, { shifted: [], conflicts: [] });
   })();
 }
 

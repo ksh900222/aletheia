@@ -65,6 +65,8 @@ router.get('/:id/impact', (req, res) => {
 router.get('/', (req, res) => {
   const rows = listStmt.all();
   if (!req.isOwner) return res.json(rows.map(({ projectId, projectName, ...c }) => c));
+  const frozen = new Set(db.prepare('SELECT project FROM project_freezes').pluck().all());
+  for (const row of rows) if (frozen.has(row.projectId)) row.frozen = true;
   res.json(req.home ? rows.filter(req.home.category) : rows);
 });
 
@@ -156,11 +158,7 @@ router.delete('/:id', (req, res) => {
     deleteDepsByCategory.run(id, id, id, id);
     const info = deleteStmt.run(id);
     if (info.changes === 0) return false;
-    for (const nid of externalNeighbors) {
-      if (db.prepare('SELECT 1 FROM schedules WHERE id = ?').get(nid)) {
-        scheduler.recomputeFromScheduleChange(nid);
-      }
-    }
+    scheduler.recomputeFromScheduleChanges(externalNeighbors, { forwardOnly: true });
     return true;
   })();
   if (found === 'changed')

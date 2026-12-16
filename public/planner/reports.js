@@ -42,7 +42,7 @@ function renderReports() {
       <td>${tags || '<span class="muted">—</span>'}</td>
       <td>${r.attachments.length > 0 ? `${r.attachments.length}개` : '<span class="muted">—</span>'}</td>
       <td class="actions">
-        <button class="btn btn-danger" data-action="delete-report" data-id="${r.id}">삭제</button>
+        ${r.frozen ? '동결' : `<button class="btn btn-danger" data-action="delete-report" data-id="${r.id}">삭제</button>`}
       </td>
     `;
     els.reportRows.appendChild(tr);
@@ -70,7 +70,7 @@ function renderReportCategoryChecks(checked) {
     // able to flip category tags. `disabled` blocks label/keyboard/click
     // paths uniformly — `pointer-events: none` on the input alone misses
     // the label-click path since the input is nested inside its <label>.
-    if (!state.canWrite) cb.disabled = true;
+    if (!state.canWrite || state.reportFrozen || c.frozen) cb.disabled = true;
     lbl.append(cb, document.createTextNode(' ' + categoryLabel(c)));
     els.reportCategoryChecks.appendChild(lbl);
   }
@@ -203,9 +203,9 @@ document.addEventListener('click', (e) => {
 })();
 
 function renderAttachmentList(savedAttachments) {
+  state.savedAttachments = savedAttachments;
   els.attachmentList.innerHTML = '';
-  // Show saved attachments (from server) followed by pending ones (in-memory,
-  // only present in create mode before first save).
+  // Keep successful uploads visible while failed ones await a retry.
   const items = [
     ...savedAttachments.map((a) => ({ saved: true, ...a })),
     ...state.pendingAttachments.map((p, idx) => ({ pending: true, pendingIdx: idx, ...p })),
@@ -246,7 +246,7 @@ function renderAttachmentList(savedAttachments) {
     li.innerHTML = `
       <span class="att-kind ${a.kind}${a.pending ? ' pending' : ''}">${kindLabel}${a.pending ? ' · 대기' : ''}</span>
       ${body}
-      <button type="button" class="btn btn-danger" data-action="delete-attachment" data-id="${deleteId}">삭제</button>
+      ${state.reportFrozen ? '' : `<button type="button" class="btn btn-danger" data-action="delete-attachment" data-id="${deleteId}">삭제</button>`}
     `;
     els.attachmentList.appendChild(li);
   }
@@ -270,54 +270,40 @@ function toFileHref(p) {
   return p;
 }
 
-function openReportModal(report) {
-  state.editingReportId = report ? report.id : null;
-  state.pendingAttachments = []; // always reset; only used in create mode
-  els.reportModalTitle.textContent = report ? '리포트 편집' : '리포트 작성';
+let reportLookup = 0;
+function openReportModal(report, context) {
+  reportLookup++;
+  state.reportLinkedSchedule = context || null;
+  state.editingReportId = report?.id ?? null;
+  state.reportFrozen = !!report?.frozen;
+  state.pendingAttachments = [];
+  const canEdit = state.canWrite && !state.reportFrozen;
+  els.reportModalTitle.textContent = state.reportFrozen ? '동결 리포트 · 읽기 전용'
+    : report ? '리포트 편집' : '리포트 작성';
   els.reportForm.reset();
-
-  if (report) {
-    els.reportForm.report_date.value = report.report_date;
-    els.reportForm.body.value = report.body || '';
-    renderReportCategoryChecks(report.categories.map((c) => c.id).concat(report.outsideCategories||[]));
-    renderAttachmentList(report.attachments);
-    if (els.reportExcludeFromTeam) {
-      els.reportExcludeFromTeam.checked = !!report.exclude_from_team;
-    }
-    applyReportDateBounds(report.schedules);
-    // If editing a report linked to schedules, show meta for the first one.
-    // Multi-schedule UI is a future iteration.
-    if (report.schedules && report.schedules.length) {
-      renderReportMetaBox(report.schedules[0], report.report_date);
-    } else {
-      hideReportMetaBox();
-    }
-  } else {
-    const today = todayIso();
-    els.reportForm.report_date.value = today;
-    const initial = state.selectedCategoryId ? [state.selectedCategoryId] : [];
-    renderReportCategoryChecks(initial);
-    renderAttachmentList([]); // pending list (initially empty)
-    if (els.reportExcludeFromTeam) els.reportExcludeFromTeam.checked = false;
-    applyReportDateBounds(
-      state.reportLinkedSchedule ? [state.reportLinkedSchedule.schedule] : null
-    );
-    hideReportMetaBox();
+  const save = els.reportForm.querySelector('[type=submit]');
+  save.textContent = '저장';
+  save.classList.toggle('hidden', !canEdit);
+  els.reportForm.querySelector('.attach-actions').classList.toggle('hidden', !canEdit);
+  for (const input of [els.reportForm.report_date, els.reportForm.body,
+    els.attachmentFileInput, els.reportExcludeFromTeam]) {
+    if (input) input.disabled = !canEdit;
   }
-  // 편집 모드에서만 우상단 삭제 버튼 노출 (작성 모드는 아직 id 가 없으므로
-  // 닫기 버튼만으로 충분). 권한 없는 사용자는 끝까지 숨김.
-  if (els.reportDeleteBtn) {
-    const canDelete = !!report && !!state.canWrite;
-    els.reportDeleteBtn.classList.toggle('hidden', !canDelete);
-  }
-  // Comments panel (own reports — read-only). Re-rendered automatically
-  // when a comment_received event arrives while modal is open.
-  renderOwnReportComments(
-    report ? (report.comments || []) : [],
-    report ? report.id : null
-  );
-  // Attachments section is always visible — file uploads / local paths are
-  // buffered client-side until the report is saved (POST flushes them).
+  els.reportDeleteBtn?.classList.toggle('hidden', !report || !canEdit);
+  const date = report?.report_date || context?.date || todayIso();
+  const category = context?.schedule.category_id ?? state.selectedCategoryId;
+  els.reportForm.report_date.value = date;
+  els.reportForm.body.value = report?.body || '';
+  renderReportCategoryChecks(report
+    ? report.categories.map(c => c.id).concat(report.outsideCategories || [])
+    : category ? [category] : []);
+  renderAttachmentList(report?.attachments || []);
+  if (els.reportExcludeFromTeam) els.reportExcludeFromTeam.checked = !!report?.exclude_from_team;
+  const schedule = context?.schedule || report?.schedules?.[0];
+  applyReportDateBounds(report?.schedules || (schedule ? [schedule] : []));
+  if (schedule) renderReportMetaBox(schedule, date);
+  else hideReportMetaBox();
+  renderOwnReportComments(report?.comments || [], state.editingReportId);
   els.attachmentsSection.classList.remove('hidden');
   state.reportModalSnapshot = snapshotReportForm();
   els.reportModal.classList.remove('hidden');
@@ -363,39 +349,19 @@ function applyReportDateBounds(schedules) {
 // (date, schedule) pair; opens it in edit mode if found, otherwise creates
 // a new one with date + category + schedule auto-prefilled.
 async function openReportModalForDateAndSchedule(date, schedule) {
-  state.reportLinkedSchedule = { schedule, date };
-  let existing = null;
+  const lookup = ++reportLookup;
   try {
-    const rows = await api(
-      'GET',
-      `/api/reports?schedule_id=${schedule.id}&date=${date}`
-    );
-    if (Array.isArray(rows) && rows.length > 0) existing = rows[0];
-  } catch (e) {
-    // ignore — fall through to create flow
-  }
-  if (existing) {
-    openReportModal(existing);
-    // Override meta box with the click-context schedule (in case editing
-    // surfaces a different schedule first in the array).
-    renderReportMetaBox(schedule, date);
-  } else {
-    // Open in create mode but with date + category + schedule prefilled.
-    state.editingReportId = null;
-    state.pendingAttachments = [];
-    els.reportModalTitle.textContent = '리포트 작성';
-    els.reportForm.reset();
-    els.reportForm.report_date.value = date;
-    els.reportForm.body.value = '';
-    renderReportCategoryChecks([schedule.category_id]);
-    renderAttachmentList([]);
-    renderReportMetaBox(schedule, date);
-    applyReportDateBounds([schedule]);
-    if (els.reportExcludeFromTeam) els.reportExcludeFromTeam.checked = false;
-    if (els.reportDeleteBtn) els.reportDeleteBtn.classList.add('hidden');
-    els.attachmentsSection.classList.remove('hidden');
-    state.reportModalSnapshot = snapshotReportForm();
-    els.reportModal.classList.remove('hidden');
+    const rows = await api('GET', `/api/reports?schedule_id=${schedule.id}&date=${date}`);
+    if (lookup !== reportLookup) return;
+    if (!Array.isArray(rows)) throw new Error('리포트 응답을 확인할 수 없습니다.');
+    if (!rows.length && state.categories.some(c => c.id === schedule.category_id && c.frozen)) {
+      showToast('동결한 프로젝트에는 리포트를 추가할 수 없습니다.', 'info');
+      return;
+    }
+    openReportModal(rows[0], { schedule, date });
+  } catch (err) {
+    if (lookup === reportLookup)
+      showToast('리포트를 불러오지 못했습니다. 일정을 다시 눌러 주세요. ' + mapServerError(err), 'error');
   }
 }
 
@@ -408,7 +374,9 @@ function renderReportMetaBox(schedule, date) {
   // Category pill mirrors the status pill — clickable to cycle to the next
   // category in state.categories order (server returns id ASC). Cycle only
   // engages when there are 2+ categories AND the user has write permission.
-  const cycleable = state.canWrite && state.categories.length > 1;
+  const editable = state.canWrite && !state.reportFrozen && !cat?.frozen;
+  const cycleable = editable && state.categories.some(c =>
+    c.id !== cat?.id && c.projectId === cat?.projectId && !c.frozen);
   const catAttrs = cycleable
     ? ` data-action="cycle-category" data-id="${schedule.id}" role="button" title="클릭하여 다음 카테고리로 변경"`
     : '';
@@ -419,7 +387,7 @@ function renderReportMetaBox(schedule, date) {
     <div class="meta-row"><div class="meta-label">카테고리</div><div class="meta-value">${catPill}</div></div>
     <div class="meta-row"><div class="meta-label">스케줄</div><div class="meta-value"><b>${escapeHtml(schedule.title)}</b></div></div>
     <div class="meta-row"><div class="meta-label">기간</div><div class="meta-value">${schedule.planned_start} ~ ${schedule.planned_end} (${days}일)</div></div>
-    <div class="meta-row"><div class="meta-label">상태</div><div class="meta-value"><span class="status-pill ${escapeHtml(status)}" data-action="cycle-status" data-id="${schedule.id}" role="button" title="클릭하여 다음 상태로 변경">${escapeHtml(status)}</span></div></div>
+    <div class="meta-row"><div class="meta-label">상태</div><div class="meta-value"><span class="status-pill ${escapeHtml(status)}" ${editable ? `data-action="cycle-status" data-id="${schedule.id}" role="button" title="클릭하여 다음 상태로 변경"` : ''}>${escapeHtml(status)}</span></div></div>
     ${desc ? `<div class="meta-row"><div class="meta-label">설명</div><div class="meta-value">${escapeHtml(desc)}</div></div>` : ''}
     <div class="meta-row"><div class="meta-label">리포트 날짜</div><div class="meta-value"><b>${date}</b></div></div>
   `;
@@ -434,10 +402,7 @@ function hideReportMetaBox() {
   state.reportLinkedSchedule = null;
 }
 
-// Snapshot the form fields whose changes count as "unsaved edits". Attachment
-// changes in edit mode persist immediately (POST on upload, DELETE on remove)
-// so they're not tracked here; for create mode the pendingAttachments count
-// captures buffered uploads.
+// Pending uploads remain unsaved even after the body has been committed.
 function snapshotReportForm() {
   return {
     body: els.reportForm.body.value,
@@ -448,7 +413,7 @@ function snapshotReportForm() {
   };
 }
 
-function isReportModalDirty() {
+function isReportModalDirty(ignoreAttachments = false) {
   const snap = state.reportModalSnapshot;
   if (!snap) return false;
   const now = snapshotReportForm();
@@ -456,12 +421,14 @@ function isReportModalDirty() {
     now.body !== snap.body ||
     now.report_date !== snap.report_date ||
     now.categoryIds !== snap.categoryIds ||
-    now.pendingCount !== snap.pendingCount ||
+    (!ignoreAttachments && now.pendingCount !== snap.pendingCount) ||
     now.excludeFromTeam !== snap.excludeFromTeam
   );
 }
 
 function closeReportModal(opts) {
+  if (els.reportForm._submitting && !opts?.skipDirtyCheck) return;
+  reportLookup++;
   // skipDirtyCheck: callers that already persisted the edits (save submit) bypass
   // the confirm dialog. Backdrop / 닫기 button paths leave it false → confirm fires.
   const skip = !!(opts && opts.skipDirtyCheck);
@@ -470,6 +437,8 @@ function closeReportModal(opts) {
   }
   els.reportModal.classList.add('hidden');
   state.editingReportId = null;
+  state.reportFrozen = false;
+  state.pendingAttachments = [];
   state.reportModalSnapshot = null;
   // hideReportMetaBox already nulls state.reportLinkedSchedule, but state it
   // explicitly here too — close paths (cancel button / backdrop / save) all
@@ -546,7 +515,8 @@ els.reportMetaBox.addEventListener('click', async (e) => {
   const id = Number(pill.dataset.id);
   const sched = state.allSchedules.find((s) => s.id === id);
   if (!sched) return;
-  const cats = state.categories;
+  const owner = state.categories.find(c => c.id === sched.category_id)?.projectId;
+  const cats = state.categories.filter(c => !c.frozen && c.projectId === owner);
   if (cats.length < 2) return; // nothing to cycle to
   const curIdx = cats.findIndex((c) => c.id === sched.category_id);
   const next = cats[(curIdx + 1) % cats.length];
@@ -607,46 +577,45 @@ els.reportRows.addEventListener('click', async (e) => {
 
 els.reportForm.addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (!state.canWrite || state.reportFrozen) return;
   await withSubmitGuard(els.reportForm, async () => {
-    const fd = new FormData(els.reportForm);
+    const snapshot = snapshotReportForm();
     const payload = {
-      report_date: fd.get('report_date'),
-      body: fd.get('body') || '',
+      report_date: snapshot.report_date,
+      body: snapshot.body,
       category_ids: selectedCategoryIdsFromForm(),
-      exclude_from_team:
-        els.reportExcludeFromTeam && els.reportExcludeFromTeam.checked ? 1 : 0,
+      exclude_from_team: snapshot.excludeFromTeam ? 1 : 0,
     };
-    // When the modal was opened from a Gantt bar click, persist the
-    // (report ↔ schedule) link so the same (date, schedule) opens this
-    // report next time.
-    if (state.reportLinkedSchedule) {
-      payload.schedule_ids = [state.reportLinkedSchedule.schedule.id];
-    }
+    els.reportModal.inert = true;
     try {
-      if (state.editingReportId) {
-        await api('PUT', `/api/reports/${state.editingReportId}`, payload);
-      } else {
+      if (!state.editingReportId) {
+        // A clicked bar identifies the new report's schedule. On edit it
+        // only selects the report, which may have other links outside this view.
+        if (state.reportLinkedSchedule)
+          payload.schedule_ids = [state.reportLinkedSchedule.schedule.id];
         const created = await api('POST', '/api/reports', payload);
-        // Flush pending uploads now that we have a report id.
-        for (const pa of state.pendingAttachments) {
-          try {
-            const f = new FormData();
-            f.append('file', pa.file);
-            const res = await fetch(
-              `/api/reports/${created.id}/attachments/upload`,
-              { method: 'POST', body: f }
-            );
-            if (!res.ok) console.error('Pending upload failed:', pa.display_name);
-          } catch (err) {
-            console.error('Pending attachment error:', err);
-          }
-        }
+        state.editingReportId = created.id;
+      } else if (isReportModalDirty(true)) {
+        const before = state.reportModalSnapshot;
+        if (snapshot.categoryIds === before.categoryIds) delete payload.category_ids;
+        if (snapshot.excludeFromTeam === before.excludeFromTeam) delete payload.exclude_from_team;
+        await api('PUT', `/api/reports/${state.editingReportId}`, payload);
       }
-      closeReportModal({ skipDirtyCheck: true });
-      await refreshReportsForScope();
+      state.reportModalSnapshot = { ...snapshot, pendingCount: 0 };
+      if (state.pendingAttachments.length && !(await uploadPendingAttachments())) {
+        els.reportModalTitle.textContent = '리포트 저장됨 · 첨부 재시도 필요';
+        els.reportForm.querySelector('[type=submit]').textContent = '저장 및 첨부 재시도';
+        els.reportDeleteBtn?.classList.remove('hidden');
+      } else {
+        closeReportModal({ skipDirtyCheck: true });
+      }
     } catch (err) {
       alert(`저장 실패: ${mapServerError(err)}`);
+      return;
+    } finally {
+      els.reportModal.inert = false;
     }
+    await refreshReportsForScope().catch(() => showToast('저장됐지만 목록 갱신에 실패했습니다.', 'error'));
   });
 });
 
@@ -664,58 +633,71 @@ async function refreshReportsForScope() {
 // ---------- Attachments ----------
 async function reloadEditingReport() {
   if (!state.editingReportId) return;
-  const r = await api('GET', `/api/reports/${state.editingReportId}`);
+  const id = state.editingReportId;
+  const r = await api('GET', `/api/reports/${id}`);
+  if (state.editingReportId !== id) return;
   renderAttachmentList(r.attachments);
   await refreshReportsForScope();
 }
 
-els.attachmentFileInput.addEventListener('change', async (e) => {
-  // Multi-select: <input multiple> 으로 한 번에 여러 파일 선택 가능. 서버는
-  // upload.single('file') 이라 파일마다 별개 POST 로 순차 전송 — 한 번에
-  // 모두 보내는 multipart 보다 진행도 가시성이 좋고, 부분 실패 시 어느 파일이
-  // 실패했는지 정확히 보고할 수 있다.
-  const files = Array.from(e.target.files || []);
-  if (files.length === 0) return;
-  e.target.value = '';
-  if (state.editingReportId) {
-    const failures = [];
-    for (const file of files) {
-      const fd = new FormData();
-      fd.append('file', file);
-      try {
-        const res = await fetch(
-          `/api/reports/${state.editingReportId}/attachments/upload`,
-          { method: 'POST', body: fd }
-        );
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || `HTTP ${res.status}`);
-        }
-      } catch (err) {
-        failures.push({ name: file.name, err });
-      }
-    }
-    await reloadEditingReport();
-    if (failures.length > 0) {
-      const successCount = files.length - failures.length;
-      const detail = failures
-        .map((f) => `  • ${f.name}: ${mapServerError(f.err)}`)
-        .join('\n');
-      alert(`${successCount}/${files.length} 업로드 완료, ${failures.length}개 실패:\n${detail}`);
-    }
-  } else {
-    // New report (no id yet): buffer until report is saved.
-    for (const file of files) {
-      state.pendingAttachments.push({
-        kind: 'upload',
-        file,
-        display_name: file.name,
+async function uploadPendingAttachments() {
+  const report = state.editingReportId;
+  const saved = [...state.savedAttachments];
+  const failures = [];
+  const retry = [];
+  for (const item of state.pendingAttachments) {
+    const body = new FormData();
+    body.append('file', item.file);
+    try {
+      const headers = state.projectId ? { 'X-Aletheia-Project': String(state.projectId) } : {};
+      const res = await fetch(`/api/reports/${report}/attachments/upload`, {
+        method: 'POST', headers, body,
       });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `HTTP ${res.status}`);
+      }
+      saved.push(await res.json());
+    } catch (err) {
+      retry.push(item);
+      failures.push(`${item.display_name} · ${mapServerError(err)}`);
     }
-    renderAttachmentList([]);
   }
-});
+  state.pendingAttachments = retry;
+  renderAttachmentList(saved);
+  if (failures.length)
+    alert('다음 파일을 첨부하지 못했습니다. 저장을 누르면 실패한 파일만 다시 시도합니다.\n' +
+      failures.join('\n'));
+  return !failures.length;
+}
 
+els.attachmentFileInput.addEventListener('change', async (e) => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = '';
+  if (!state.canWrite || state.reportFrozen || !files.length) return;
+  const tooLarge = files.filter(file => file.size > 50 * 1024 * 1024);
+  if (tooLarge.length)
+    alert('파일 한 개당 50MB까지 첨부할 수 있습니다. 제외된 파일\n' +
+      tooLarge.map(file => file.name).join('\n'));
+  for (const file of files) {
+    if (!tooLarge.includes(file))
+      state.pendingAttachments.push({ kind: 'upload', file, display_name: file.name });
+  }
+  if (!state.editingReportId) {
+    renderAttachmentList([]);
+    return;
+  }
+  if (!state.pendingAttachments.length) return;
+  await withSubmitGuard(els.reportForm, async () => {
+    els.reportModal.inert = true;
+    try {
+      await uploadPendingAttachments();
+    } finally {
+      els.reportModal.inert = false;
+    }
+    await refreshReportsForScope();
+  });
+});
 
 els.attachmentList.addEventListener('click', async (e) => {
   const btn = e.target.closest('button[data-action]');
@@ -726,7 +708,11 @@ els.attachmentList.addEventListener('click', async (e) => {
       // Pending attachment — just drop from in-memory buffer.
       const idx = Number(rawId.slice('pending-'.length));
       state.pendingAttachments.splice(idx, 1);
-      renderAttachmentList([]);
+      renderAttachmentList(state.savedAttachments);
+      if (!state.pendingAttachments.length) {
+        els.reportModalTitle.textContent = state.editingReportId ? '리포트 편집' : '리포트 작성';
+        els.reportForm.querySelector('[type=submit]').textContent = '저장';
+      }
       return;
     }
     if (!confirm('이 첨부를 삭제하시겠습니까?')) return;

@@ -1,18 +1,26 @@
 // Live projects use project_tasks. Retain old local membership for archived records.
 const db = require('../db');
 const tables = ['categories', 'reports', 'collab_links'];
-const tasks = `SELECT schedule id FROM project_tasks WHERE project=@project
- UNION SELECT item FROM local_schedules WHERE project=@project`;
-const categories = `SELECT category_id id FROM schedules WHERE id IN (${tasks})
- UNION SELECT item FROM local_categories WHERE project=@project`;
-// Legacy items without an explicit project follow their schedules first,
-// falling back to categories only when there is no schedule association.
-const reports = `SELECT r.id FROM reports r WHERE
- EXISTS(SELECT 1 FROM local_reports WHERE item=r.id AND project=@project)
- OR (NOT EXISTS(SELECT 1 FROM local_reports WHERE item=r.id) AND (
- EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id AND schedule_id IN (${tasks}))
- OR (NOT EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id) AND
- EXISTS(SELECT 1 FROM report_categories WHERE report_id=r.id AND category_id IN (${categories})))))`;
+// A report follows its explicit assignment first, then schedules, then tags.
+// Use the same membership rules for a single project and all frozen projects.
+function membershipQueries(projects) {
+  const tasks = `SELECT schedule id FROM project_tasks WHERE project IN (${projects})
+    UNION SELECT item FROM local_schedules WHERE project IN (${projects})`;
+  const categories = `SELECT category_id id FROM schedules WHERE id IN (${tasks})
+    UNION SELECT item FROM local_categories WHERE project IN (${projects})`;
+  const reports = `SELECT r.id FROM reports r WHERE
+    EXISTS(SELECT 1 FROM local_reports WHERE item=r.id AND project IN (${projects}))
+    OR (NOT EXISTS(SELECT 1 FROM local_reports WHERE item=r.id) AND (
+      EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id AND schedule_id IN (${tasks}))
+      OR (NOT EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id) AND
+        EXISTS(SELECT 1 FROM report_categories WHERE report_id=r.id AND category_id IN (${categories})))))`;
+  return { tasks, categories, reports };
+}
+const { tasks, categories, reports } = membershipQueries('@project');
+const frozenReports = membershipQueries('SELECT project FROM project_freezes').reports;
+const hasFreeze = db.prepare('SELECT 1 FROM project_freezes LIMIT 1');
+const allFrozenReports = db.prepare(frozenReports).pluck();
+const frozenReport = db.prepare(`SELECT 1 FROM (${frozenReports}) WHERE id=?`);
 const links = 'SELECT item FROM collab_membership WHERE project=@project';
 function scope(project) {
   const cache = new Map();
@@ -94,6 +102,23 @@ function writable(req, type, id) {
     (!req.home || project === req.home.project) && (!project || !require('./model').frozen(project))
   );
 }
+function frozenReportIds() {
+  return new Set(hasFreeze.get() ? allFrozenReports.all() : []);
+}
+function reportFrozen(id) {
+  return !!(hasFreeze.get() && frozenReport.get(id));
+}
+function allowReportWrite(req, res, id) {
+  if (req.home && !req.home.report({ id })) {
+    res.sendStatus(404);
+    return false;
+  }
+  if (reportFrozen(id)) {
+    res.status(423).json({ error: '동결한 프로젝트는 읽기 전용입니다.' });
+    return false;
+  }
+  return true;
+}
 function nameTaken(name, project, except = 0) {
   return !!db
     .prepare(
@@ -102,4 +127,4 @@ function nameTaken(name, project, except = 0) {
     )
     .get(name, project ?? null, except);
 }
-module.exports = { mount, scope, categoryScope, projectOf, writable, nameTaken };
+module.exports = { mount, scope, categoryScope, projectOf, writable, nameTaken, frozenReportIds, reportFrozen, allowReportWrite };

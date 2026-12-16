@@ -152,7 +152,7 @@ async function api(method, url, body, projectId = state.projectId) {
     throw err;
   }
   const opts = { method, headers: {} };
-  if(projectId && /^\/api\/(categories|schedules|dependencies|reports|collab-links|sprint-groups|attachments)(?:\/|\?|$)/.test(url))
+  if(projectId && /^\/api\/(categories|schedules|dependencies|reports|collab-links|sprint-groups|attachments|recompute)(?:\/|\?|$)/.test(url))
     opts.headers['X-Aletheia-Project']=String(projectId);
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';

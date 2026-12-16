@@ -632,16 +632,23 @@ async function refreshAfterHistoryAction() {
   }
 }
 
-// Apply a record's "reverse" (undo). Returns true if successfully applied;
-// failures (e.g. record points at something that no longer exists) cause the
-// record to be silently dropped from the stack.
+// A restored edge gets a fresh SQLite ID. Update both sides of history
+// before the next undo/redo can refer to the original ID.
+async function restoreDependency(record) {
+  const created = await api('POST', '/api/dependencies', record.payload);
+  const old = record.id;
+  for (const entry of [...state.undoStack, ...state.redoStack, record]) {
+    if ((entry.kind === 'dep-create' || entry.kind === 'dep-delete') && entry.id === old)
+      entry.id = created.id;
+  }
+}
+
 async function applyUndoRecord(record) {
   try {
     if (record.kind === 'dep-create') {
       await api('DELETE', `/api/dependencies/${record.id}`);
     } else if (record.kind === 'dep-delete') {
-      const created = await api('POST', '/api/dependencies', record.payload);
-      if (created && created.id) record.id = created.id;
+      await restoreDependency(record);
     } else if (record.kind === 'schedule-update') {
       await api('PUT', `/api/schedules/${record.id}`, record.before);
     } else if (record.kind === 'schedule-update-batch') {
@@ -662,8 +669,7 @@ async function applyUndoRecord(record) {
 async function applyRedoRecord(record) {
   try {
     if (record.kind === 'dep-create') {
-      const created = await api('POST', '/api/dependencies', record.payload);
-      if (created && created.id) record.id = created.id;
+      await restoreDependency(record);
     } else if (record.kind === 'dep-delete') {
       await api('DELETE', `/api/dependencies/${record.id}`);
     } else if (record.kind === 'schedule-update') {
@@ -693,20 +699,25 @@ async function applyRedoRecord(record) {
   }
 }
 
-async function performUndo() {
-  if (state.undoStack.length === 0) return;
-  const record = state.undoStack.pop();
-  const ok = await applyUndoRecord(record);
-  if (ok) state.redoStack.push(record);
-  await refreshAfterHistoryAction();
+// Serialize rapid keyboard repeats, including the refresh between actions.
+let historyQueue = Promise.resolve();
+function replayHistory(undo) {
+  historyQueue = historyQueue.then(async () => {
+    const from = undo ? state.undoStack : state.redoStack;
+    const record = from.pop();
+    if (!record) return;
+    const ok = await (undo ? applyUndoRecord(record) : applyRedoRecord(record));
+    if (ok) (undo ? state.redoStack : state.undoStack).push(record);
+    else {
+      from.push(record);
+      showToast(undo ? '실행 취소에 실패했습니다.' : '다시 실행에 실패했습니다.', 'error');
+    }
+    await refreshAfterHistoryAction();
+  }).catch(err => showToast(mapServerError(err), 'error'));
+  return historyQueue;
 }
-async function performRedo() {
-  if (state.redoStack.length === 0) return;
-  const record = state.redoStack.pop();
-  const ok = await applyRedoRecord(record);
-  if (ok) state.undoStack.push(record);
-  await refreshAfterHistoryAction();
-}
+function performUndo() { return replayHistory(true); }
+function performRedo() { return replayHistory(false); }
 
 // Ctrl/Cmd+Shift held over the gantt means the next bar drag copies.
 function syncGanttCopyCursor(e) {

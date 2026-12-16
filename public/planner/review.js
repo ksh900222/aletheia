@@ -476,8 +476,8 @@ function renderTeamCommentsList(comments, owner) {
 function renderOwnReportComments(comments, reportId) {
   renderCommentsInto('report-comments-list', 'report-comments-count', comments, {
     editable: false,
-    ackable: true,
-    reportId: reportId || state.editingReportId || '',
+    ackable: !state.reportFrozen && !!reportId,
+    reportId: reportId || '',
   });
 }
 
