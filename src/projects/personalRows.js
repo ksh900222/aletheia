@@ -242,4 +242,5 @@ function apply(incoming, ids, p) {
     WHERE seq<(SELECT max(item) FROM personal_ids WHERE kind=sqlite_sequence.name)`);
   check(!db.pragma('foreign_key_check').length, '연결된 자료가 누락되어 동기화를 보류했습니다.');
 }
-module.exports = { hash, digest, scan, save, validate, mapping, apply };
+const read = (kind) => tables.get(kind).read.all();
+module.exports = { hash, digest, scan, save, validate, mapping, apply, read };

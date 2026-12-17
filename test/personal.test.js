@@ -46,6 +46,83 @@ if (!isMainThread) {
     forget: (id) => devices.forget(id),
     detach: (id) => devices.forget(id, false),
     profile: () => db.prepare('SELECT gid,slot FROM personal_profile').get(),
+    legacyForget: () => {
+      // 0.2.21 discarded these mappings after the last device disconnected.
+      assert.equal(personal.rows().length, 0);
+      db.exec(
+        'DELETE FROM personal_profile; DELETE FROM personal_ids; DELETE FROM personal_versions; DELETE FROM personal_notes; DELETE FROM personal_members'
+      );
+    },
+    skipIds: (tables) => {
+      for (const table of tables)
+        if (!db.prepare('UPDATE sqlite_sequence SET seq=10 WHERE name=?').run(table).changes)
+          db.prepare('INSERT INTO sqlite_sequence VALUES(?,10)').run(table);
+    },
+    sameTitles: () => {
+      db.exec(`UPDATE categories SET name='공통',created_at='2026-12-10 10:00:00',updated_at='2026-12-10 10:00:00';
+        UPDATE schedules SET title='같은 제목',created_at='2026-12-10 10:00:00',updated_at='2026-12-10 10:00:00';`);
+    },
+    projectLinks: () =>
+      db
+        .prepare(
+          `SELECT p.name AS project, r.body AS body, a.path AS path
+      FROM projects p JOIN project_tasks pt ON p.id=pt.project JOIN report_schedules rs ON rs.schedule_id=pt.schedule
+      JOIN reports r ON r.id=rs.report_id JOIN attachments a ON a.report_id=r.id ORDER BY p.name`
+        )
+        .all(),
+    addTwins: () => {
+      for (let i = 0; i < 2; i++) {
+        const sid = db
+          .prepare(
+            `INSERT INTO schedules(category_id,title,planned_start,planned_end,created_at,updated_at)
+          SELECT category_id,'반복','2026-12-17','2026-12-18','2026-12-01 00:00:00','2026-12-01 00:00:00' FROM schedules LIMIT 1`
+          )
+          .run().lastInsertRowid;
+        db.prepare('INSERT INTO project_tasks SELECT id,? FROM projects LIMIT 1').run(sid);
+      }
+    },
+    extraLinks: () => {
+      db.exec(`INSERT INTO report_comments(report_id,author,body) SELECT id,'K','확인' FROM reports;
+        INSERT INTO report_categories SELECT r.id,c.id FROM reports r CROSS JOIN categories c;
+        INSERT INTO schedule_history(schedule_id,source,changes) SELECT id,'edit','{}' FROM schedules;`);
+    },
+    inventory: () => {
+      const tables = [
+        'projects',
+        'categories',
+        'schedules',
+        'project_tasks',
+        'schedule_tracking',
+        'schedule_history',
+        'dependencies',
+        'reports',
+        'report_schedules',
+        'report_categories',
+        'attachments',
+        'report_comments',
+      ];
+      const counts = Object.fromEntries(
+        tables.map((t) => [
+          t,
+          db
+            .prepare('SELECT COUNT(*) FROM ' + t)
+            .pluck()
+            .get(),
+        ])
+      );
+      return {
+        counts,
+        links: db
+          .prepare(
+            `SELECT c.name,s.title,s2.title other,r.body,r.report_date,att.display_name,comment.body comment FROM schedules s
+        JOIN categories c ON c.id=s.category_id JOIN report_schedules rs ON rs.schedule_id=s.id JOIN reports r ON r.id=rs.report_id
+        JOIN dependencies d ON d.pred_id=s.id JOIN schedules s2 ON s2.id=d.succ_id
+        LEFT JOIN attachments att ON att.report_id=r.id LEFT JOIN report_comments comment ON comment.report_id=r.id ORDER BY s.title,r.body`
+          )
+          .all(),
+        check: db.pragma('foreign_key_check'),
+      };
+    },
     legacyGroup: () => {
       db.exec('DROP TABLE personal_members; DROP TABLE personal_pairings;');
     },
@@ -542,6 +619,135 @@ if (!isMainThread) {
       ['C', 'D']
     );
     assert.deepEqual(await c('read'), await d('read'));
+  });
+  async function legacyDisconnect(a, b, id) {
+    await a('detach', id);
+    for (const peer of [a, b]) {
+      await peer('legacyForget');
+      await peer.stop();
+      await peer.restart();
+    }
+  }
+  for (const reverse of [false, true])
+    test(
+      'pre-0.2.22 disconnect recovers daily report references and all linked rows ' +
+        (reverse ? 'in reverse' : 'with schedule ID gaps'),
+      async (t) => {
+        const [a, b] = await setup(t);
+        await a(
+          'skipIds',
+          reverse
+            ? [
+                'projects',
+                'categories',
+                'schedules',
+                'reports',
+                'attachments',
+                'report_comments',
+                'dependencies',
+                'schedule_history',
+              ]
+            : ['schedules']
+        );
+        await a('seed', { title: 'A', project: 'VnV' });
+        await a('extraLinks');
+        await a('report', ['A', '추가 기록', '2026-12-16 14:30:00']);
+        const id = await approve(a, b);
+        await settled(b, a);
+        const original = await a('inventory');
+        assert.deepEqual(await b('inventory'), original);
+        await legacyDisconnect(a, b, id);
+        const [issuer, recipient] = reverse ? [b, a] : [a, b];
+        await approve(issuer, recipient);
+        await settled(recipient, issuer, recipient);
+        for (const peer of [a, b]) {
+          assert.deepEqual(await peer('inventory'), original);
+          assert.equal((await peer('read')).length, 1);
+        }
+        await b('move', '2026-12-12');
+        await b('edit', ['A', '수정']);
+        await settled(a, b);
+        assert.deepEqual(await a('inventory'), await b('inventory'));
+        assert.equal((await a('read'))[0].body, '수정');
+        assert.equal((await a('dates'))[0].planned_start, '2026-12-12');
+      }
+    );
+  test('legacy recovery separates identical titles by project and linked records despite opposite local IDs', async (t) => {
+    const [a, b] = await setup(t);
+    await a('seed', { title: 'A', project: 'one' });
+    await b('seed', { title: 'B', project: 'two' });
+    const id = await approve(a, b);
+    await settled(b, a);
+    await legacyDisconnect(a, b, id);
+    for (const peer of [a, b]) await peer('sameTitles');
+    const original = await a('inventory');
+    const links = [
+      { project: 'one', body: 'A', path: 'A.txt' },
+      { project: 'two', body: 'B', path: 'B.txt' },
+    ];
+    for (const peer of [a, b]) assert.deepEqual(await peer('projectLinks'), links);
+    await approve(a, b);
+    await settled(b, a, b);
+    for (const peer of [a, b]) {
+      assert.deepEqual(await peer('inventory'), original);
+      assert.deepEqual(await peer('projectLinks'), links);
+    }
+  });
+  test('new projects created independently during an old disconnect do not inherit matching numeric IDs', async (t) => {
+    const [a, b] = await setup(t);
+    await a('seed', { title: 'S', project: 'shared' });
+    const id = await approve(a, b);
+    await settled(b, a);
+    await legacyDisconnect(a, b, id);
+    await a('seed', { title: 'A', project: 'one' });
+    await b('seed', { title: 'B', project: 'two' });
+    await approve(a, b);
+    await settled(b, a, b);
+    for (const peer of [a, b]) {
+      assert.equal((await peer('inventory')).counts.schedules, 6);
+      assert.deepEqual(
+        (await peer('projectLinks')).map((x) => [x.project, x.body]),
+        [
+          ['one', 'A'],
+          ['shared', 'S'],
+          ['two', 'B'],
+        ]
+      );
+    }
+  });
+  test('two identical unlinked schedules stay two after a legacy rejoin', async (t) => {
+    const [a, b] = await setup(t);
+    await a('skipIds', ['schedules']);
+    await a('seed', { title: 'A', project: 'VnV' });
+    await a('addTwins');
+    const id = await approve(a, b);
+    await settled(b, a);
+    await legacyDisconnect(a, b, id);
+    await approve(a, b);
+    await settled(b, a, b);
+    for (const peer of [a, b])
+      assert.equal((await peer('dates')).filter((x) => x.title === '반복').length, 2);
+  });
+  test('recovered legacy schedules with real differences require one choice and keep the linked report', async (t) => {
+    const [a, b] = await setup(t);
+    await a('skipIds', ['schedules']);
+    await a('seed', { title: 'A', project: 'VnV' });
+    const id = await approve(a, b);
+    await settled(b, a);
+    await legacyDisconnect(a, b, id);
+    await b('move', '2026-12-10');
+    const next = await approve(a, b);
+    const [d] = (await poll(b)).devices;
+    assert.deepEqual(
+      d.conflicts?.map((c) => c.title),
+      ['일정']
+    );
+    assert.equal((await b('inventory')).counts.schedules, 2);
+    await b('resolve', { id: next, answers: { [d.conflicts[0].token]: 'local' } });
+    await settled(a, b);
+    assert.equal((await a('dates'))[0].planned_start, '2026-12-10');
+    assert.deepEqual(await b('inventory'), await a('inventory'));
+    assert.equal((await a('inventory')).counts.reports, 1);
   });
   test('identical schedule saves and daily entries converge to the original across reconnect and a third PC', async (t) => {
     const [a, b, c] = await setup(t);

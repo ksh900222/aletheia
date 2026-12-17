@@ -170,10 +170,11 @@ function choose(
 function bootstrap(remote, ids, p, conflicts, answers) {
   const projects = db.prepare('SELECT * FROM projects').all();
   const copies = remote.filter((x) => x.row && JSON.parse(x.entity)[0] === 'projects');
-  const cloned = copies.some((x) => projects.some((l) => l.uid === x.row.uid));
+  const sharedProjects = new Map();
   for (const x of copies) {
     const r = x.row;
     let match = projects.find((l) => l.uid === r.uid);
+    if (match) sharedProjects.set(match.id, r.id);
     if (!match) {
       const namesake = projects.find((l) => l.name === r.name);
       if (!namesake) continue;
@@ -209,34 +210,8 @@ function bootstrap(remote, ids, p, conflicts, answers) {
     }
     if (match) ids.bind('projects', match.id, r.id);
   }
-  if (!cloned) return;
-  for (const x of remote) {
-    const [t] = JSON.parse(x.entity);
-    if (
-      ![
-        'categories',
-        'schedules',
-        'reports',
-        'attachments',
-        'collab_links',
-        'report_comments',
-        'dependencies',
-        'task_requests',
-        'task_request_attachments',
-        'task_request_comments',
-        'schedule_history',
-        'work_docs',
-      ].includes(t) ||
-      !x.row
-    )
-      continue;
-    const [origin, n] = x.row.id.split(':');
-    if (origin !== '0') continue;
-    const local = db.prepare('SELECT * FROM ' + t + ' WHERE id=?').get(Number(n));
-    const date =
-      t === 'schedule_history' ? 'recorded_at' : t === 'work_docs' ? 'created' : 'created_at';
-    if (local && local[date] === x.row[date]) ids.bind(t, local.id, x.row.id);
-  }
+  if (sharedProjects.size && !conflicts.length)
+    require('./personalRecovery')(remote, ids, sharedProjects);
 }
 function dominates(a, b) {
   return Object.keys(b).every((k) => (a[k] || 0) >= b[k]);
@@ -255,7 +230,7 @@ function reconcile(kind, a, b, firstPair) {
     if (!firstPair || a.body === b.body) return require('./personalReports').merge(a, b);
     return;
   }
-  if (kind !== 'schedules') return;
+  if (!['schedules', 'categories', 'collab_links'].includes(kind)) return;
   if (
     Object.keys(a).some((key) => key !== 'updated_at' && key !== 'created_at' && a[key] !== b[key])
   )
