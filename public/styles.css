@@ -643,6 +643,22 @@ body.readonly #html-attachment-choice-open {
   display: inline-block !important;
 }
 
+#report-form .modal-actions { flex-wrap: wrap; align-items: center; }
+#report-draft-status { margin-right: auto; }
+.report-draft {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px;
+  margin-bottom: 12px;
+  background: var(--panel-2);
+  border-left: 3px solid var(--primary);
+  font-size: 12px;
+}
+.report-draft span { margin-right: auto; }
+.report-draft button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.report-draft textarea { width: 100%; }
 #report-modal.is-file-drop .report-modal-card {
   outline: 3px dashed var(--primary);
   outline-offset: -5px;

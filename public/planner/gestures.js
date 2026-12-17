@@ -323,7 +323,8 @@ async function saveScheduleFromGantt(id, planned_start, planned_end) {
 }
 
 async function replayMoves(items, direction) {
-  const moves = items.map(it => ({id:it.id, ...it[direction]}));
+  const start = direction === 'before' ? 'after' : 'before';
+  const moves = items.map(it => ({id:it.id, ...it[direction], base:it[start]}));
   const {version} = await api('POST','/api/schedules/preview',{moves});
   await api('POST','/api/schedules/apply',{moves,version});
 }

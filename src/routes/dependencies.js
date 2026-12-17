@@ -46,6 +46,13 @@ router.param('id',(req,res,next,value)=>{
   const row=getStmt.get(Number(value));
   if (!row || (req.home && !req.home.dependency(row))) return res.sendStatus(404);
   if (req.method!=='GET' && !home.writable(req,row.pred_type,row.pred_id)) return res.sendStatus(423);
+  // Compare the actual link, not labels (titles may change independently).
+  const base = req.body?.base;
+  if (['DELETE', 'PUT'].includes(req.method) && base !== undefined &&
+      ['pred_type', 'pred_id', 'succ_type', 'succ_id', 'link_type', 'on_delay', 'relation', 'lag_days']
+        .some(key => row[key] !== base?.[key])) {
+    return res.status(409).json({ error: 'dependency_changed' });
+  }
   next();
 });
 function validateDependencyPayload(req,payload, edgeIdForCycleExclude = null) {

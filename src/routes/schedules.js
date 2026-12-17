@@ -99,13 +99,13 @@ const updateStmt = db.prepare(
 // 우선순위 1~3 은 각각 프로젝트 안에서 한 스케줄만 가질 수 있다. 새로 지정하면
 // 기존 보유 스케줄에서 회수(자동 이전). updated_at 도 갱신해 팀 스냅샷
 // 버전 지문이 바뀌도록 한다.
-const clearPriorityStmt = db.prepare(
-  `UPDATE schedules
-     SET priority = NULL, updated_at = datetime('now')
-   WHERE priority = ? AND id != ?
+const priorityHolder = `WHERE priority = ? AND id != ?
      AND (SELECT project FROM local_categories WHERE item=category_id) IS
-         (SELECT project FROM local_categories WHERE item=?)`
+         (SELECT project FROM local_categories WHERE item=?)`;
+const clearPriorityStmt = db.prepare(
+  `UPDATE schedules SET priority = NULL, updated_at = datetime('now') ${priorityHolder}`
 );
+const heldPriority = db.prepare(`SELECT 1 FROM schedules ${priorityHolder}`);
 const deleteStmt = db.prepare(`DELETE FROM schedules WHERE id = ?`);
 const deleteDepsBySchedule = db.prepare(
   `DELETE FROM dependencies
@@ -228,6 +228,11 @@ router.put('/:id', (req, res) => {
   if (req.isOwner && body.history_version !== undefined && body.history_version !== tracked.history_version) {
     return res.status(409).json({ error: 'schedule_changed' });
   }
+  if (body.base !== undefined && (!body.base ||
+      Object.keys(body.base).some(key => !['category_id', 'status', 'priority'].includes(key) ||
+        existing[key] !== body.base[key]))) {
+    return res.status(409).json({ error: 'schedule_changed' });
+  }
   const performed = tracking.validate(body, tracked, req.isOwner);
   if (performed.error) return res.status(performed.status || 400).json({ error: performed.error });
   const newPlannedStart = body.planned_start ?? existing.planned_start;
@@ -269,6 +274,10 @@ router.put('/:id', (req, res) => {
     return res.status(400).json({ error: 'invalid_priority' });
   }
   if (newStatus === 'done') newPriority = null; // done 이 되면 우선순위 해제
+
+  // Undoing completion must not silently take a reassigned priority.
+  if (body.base?.priority !== undefined && newPriority !== null && heldPriority.get(newPriority, id, cid))
+    return res.status(409).json({ error: 'priority_taken' });
 
   const cascade = db.scheduleTransaction('edit', () => {
     if (newPriority !== null) clearPriorityStmt.run(newPriority, id,cid);
@@ -345,6 +354,18 @@ function strongNeighborScheduleIds(schedule) {
   return [...out];
 }
 
+const trash = require('../work/trash');
+router.get('/:id/impact', (req, res) => {
+  if (!req.isOwner) return res.sendStatus(403);
+  const id = Number(req.params.id);
+  const row = getStmt.get(id);
+  if (!row) return res.status(404).json({ error: 'not_found' });
+  res.json({
+    ...trash.impact('schedules', id), title: row.title,
+    history_version: getTracking.get(id).history_version,
+  });
+});
+
 router.delete('/:id', (req, res) => {
   const id = Number(req.params.id);
   const existing = getStmt.get(id);
@@ -354,13 +375,18 @@ router.delete('/:id', (req, res) => {
   // Atomic: edge cleanup, row delete, and neighbor recompute live in one
   // transaction. Otherwise a process kill between delete and recompute would
   // leave neighbors with stale actual_* tied to the deleted schedule.
-  db.scheduleTransaction('edit', () => {
-    require('../work/trash').capture('schedules',id);
+  const deleted = db.scheduleTransaction('edit', () => {
+    if (req.body?.token !== undefined && req.body.token !== trash.impact('schedules', id).token)
+      return false;
+    if (req.body?.undoCopy !== undefined && !trash.unchangedCopy(id, req.body.undoCopy, req.body.base))
+      return false;
+    trash.capture('schedules', id);
     deleteDepsBySchedule.run(id, id);
     deleteStmt.run(id);
     scheduler.recomputeFromScheduleChanges([...neighborIds], { forwardOnly: true });
+    return true;
   })();
-
+  if (!deleted) return res.status(409).json({ error: 'schedule_changed' });
   res.status(204).end();
 });
 

@@ -84,7 +84,13 @@ if (els.catHideToggle) {
     }
   });
 }
-function confirmCategoryDeletion({ category, project, total }) {
+function removalNote({ links, reports }) {
+  const effects = [];
+  if (links) effects.push('일정 간 연결 ' + links + '건');
+  if (reports) effects.push('리포트 ' + reports + '건과의 연결');
+  return effects.length ? effects.join(', ') + '이 해제됩니다. ' : '';
+}
+function confirmCategoryDeletion({ category, project, total, links, reports }) {
   const dialog = $('#category-delete');
   const list = $('#category-delete-list');
   list.replaceChildren();
@@ -100,7 +106,8 @@ function confirmCategoryDeletion({ category, project, total }) {
   add(project?.name || '프로젝트 미지정',total);
   $('#category-delete-summary').textContent =
     '「' + category.name + '」 카테고리와 내 일정 총 ' + total + '건을 삭제할까요?';
-  $('#category-delete-note').textContent = '프로젝트와 리포트 본문은 유지됩니다.';
+  $('#category-delete-note').textContent =
+    removalNote({ links, reports }) + '프로젝트와 리포트 본문은 유지됩니다.';
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise((resolve) => {
@@ -211,7 +218,7 @@ function openScheduleModal(schedule, options = {}) {
     const canDelete = !readOnly && !!schedule && !schedule.owner;
     els.scheduleDeleteBtn.classList.toggle('hidden', !canDelete);
     els.scheduleDeleteBtn.dataset.id = canDelete ? String(schedule.id) : '';
-    els.scheduleDeleteBtn.dataset.title = canDelete ? (schedule.title || '') : '';
+    els.scheduleDeleteBtn.dataset.version = canDelete ? schedule.history_version : '';
   }
 
   scheduleTracking.open(schedule, readOnly);
@@ -247,19 +254,33 @@ els.scheduleForm.planned_days.addEventListener('input', () => {
 });
 function closeScheduleModal() { els.scheduleModal.classList.add('hidden'); }
 
+async function confirmScheduleDeletion(button, id, historyVersion) {
+  if (!id || button.disabled) return;
+  button.disabled = true;
+  const project = state.projectId;
+  const modal = button === els.scheduleDeleteBtn;
+  const path = '/api/schedules/' + id;
+  try {
+    const impact = await api('GET', path + '/impact', undefined, project);
+    if (project !== state.projectId || !button.isConnected ||
+        (modal && (els.scheduleModal.classList.contains('hidden') || Number(button.dataset.id) !== id))) return;
+    if (impact.history_version !== historyVersion) throw new Error('schedule_changed');
+    const note = removalNote(impact) + (impact.reports ? '리포트 본문은 유지됩니다.' : '');
+    if (!confirm('「' + impact.title + '」 일정을 삭제할까요?' + (note ? '\n' + note.trim() : ''))) return;
+    await api('DELETE', path, { token: impact.token }, project);
+    if (modal && Number(button.dataset.id) === id) closeScheduleModal();
+    await refreshAll();
+  } catch (err) {
+    alert('삭제 실패: ' + mapServerError(err));
+  } finally {
+    button.disabled = false;
+  }
+}
+
 if (els.scheduleDeleteBtn) {
-  els.scheduleDeleteBtn.addEventListener('click', async () => {
-    const id = Number(els.scheduleDeleteBtn.dataset.id);
-    if (!id) return;
-    const title = els.scheduleDeleteBtn.dataset.title || '';
-    if (!confirm(`"${title}" 스케줄을 삭제하시겠습니까?`)) return;
-    try {
-      await api('DELETE', `/api/schedules/${id}`);
-      closeScheduleModal();
-      await refreshAll();
-    } catch (err) {
-      alert(`삭제 실패: ${mapServerError(err)}`);
-    }
+  els.scheduleDeleteBtn.addEventListener('click', () => {
+    const button = els.scheduleDeleteBtn;
+    return confirmScheduleDeletion(button, Number(button.dataset.id), Number(button.dataset.version));
   });
 }
 
@@ -350,6 +371,18 @@ function findScheduleById(id) {
   );
 }
 
+// List and report actions share a history record. Completing an item also
+// releases its priority, so undo needs to restore both fields together.
+async function quickScheduleChange(schedule, changes) {
+  const { id, history_version } = schedule;
+  const after = { ...changes };
+  if (changes.status === 'done') after.priority = null;
+  const before = Object.fromEntries(Object.keys(after).map(key => [key, schedule[key]]));
+  await api('PUT', `/api/schedules/${id}`, { ...after, history_version, base: before });
+  state.undoStack.push({ kind: 'schedule-update', id, before, after });
+  state.redoStack = [];
+}
+
 els.scheduleRows.addEventListener('click', async (e) => {
   // Status pill click → cycle to next status (no edit modal needed for this).
   const pill = e.target.closest('.status-pill[data-action="cycle-status"]');
@@ -357,17 +390,8 @@ els.scheduleRows.addEventListener('click', async (e) => {
     const id = Number(pill.dataset.id);
     const sched = findScheduleById(id);
     if (!sched) return;
-    const oldStatus = sched.status;
-    const next = nextStatusOf(oldStatus);
     try {
-      await api('PUT', `/api/schedules/${id}`, { status: next });
-      state.undoStack.push({
-        kind: 'schedule-update',
-        id,
-        before: { status: oldStatus },
-        after: { status: next },
-      });
-      state.redoStack = [];
+      await quickScheduleChange(sched, { status: nextStatusOf(sched.status) });
       await Promise.all([
         loadAllSchedules(),
         state.selectedCategoryId
@@ -390,8 +414,6 @@ els.scheduleRows.addEventListener('click', async (e) => {
   if (btn.dataset.action === 'edit-schedule') {
     openScheduleModal(sched);
   } else if (btn.dataset.action === 'delete-schedule') {
-    if (!confirm(`"${sched.title}" 스케줄을 삭제하시겠습니까?`)) return;
-    await api('DELETE', `/api/schedules/${id}`);
-    await refreshAll();
+    await confirmScheduleDeletion(btn, id, sched.history_version);
   }
 });

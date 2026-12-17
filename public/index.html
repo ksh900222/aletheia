@@ -548,6 +548,7 @@
                but hidden when editing a legacy report that has no schedule
                link (none should exist after the 2026-05-05 reports migration). -->
           <div id="report-meta-box" class="report-meta-box hidden"></div>
+          <div id="report-drafts"></div>
           <form id="report-form">
             <div class="row">
               <label>날짜<input name="report_date" type="date" required /></label>
@@ -583,6 +584,8 @@
             </div>
 
             <div class="modal-actions">
+              <small class="muted" id="report-draft-status" role="status"></small>
+              <button id="report-draft-keep" type="button" class="btn hidden">임시 저장 후 닫기</button>
               <button type="button" class="btn" data-close>닫기</button>
               <button type="submit" class="btn btn-primary">저장</button>
             </div>
@@ -1058,6 +1061,7 @@
   <script defer src="/planner/collaboration.js"></script>
   <script defer src="/planner/editing.js"></script>
   <script defer src="/planner/dependencies.js"></script>
+  <script defer src="/planner/report-drafts.js"></script>
   <script defer src="/planner/reports.js"></script>
   <script defer src="/planner/views.js"></script>
   <script defer src="/planner/review.js"></script>

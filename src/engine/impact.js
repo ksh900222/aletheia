@@ -140,6 +140,12 @@ function run(body, preview, owner, home) {
         if (owner && m.history_version !== undefined && revision.get(m.id).version !== m.history_version) {
           return {error:'schedule_changed',status:409};
         }
+        // Undo/redo must start from the dates left by the original operation.
+        const current = byId.get(m.id);
+        if (m.base !== undefined && (current.planned_start !== m.base?.planned_start ||
+            current.planned_end !== m.base?.planned_end)) {
+          return {error:'schedule_changed',status:409};
+        }
         roots.add(m.id);
       }
       report = db.scheduleTransaction('edit', () => {

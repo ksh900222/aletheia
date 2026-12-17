@@ -314,3 +314,100 @@ test('a stale delete cannot discard new report comments, attachments or outside 
   assert.equal((await call(url)).attachments.length,1);
   await call(url,await opened(),a.id,'DELETE',204);
 });
+
+test('an older dependency editor or undo cannot overwrite a new delay or remove its link', async () => {
+  const p = await project('dependency revision');
+  const a = await schedule(p.category, 'design'), b = await schedule(p.category, 'build');
+  const base = await edge(a, b);
+  const path = 'dependencies/' + base.id;
+  const changed = await call(path, { lag_days: 4, base }, p.id, 'PUT');
+  await call(path, { link_type: 'weak', base }, p.id, 'PUT', 409);
+  await call(path, { base }, p.id, 'DELETE', 409);
+  assert.deepEqual(await call(path, null, p.id), changed);
+  await call(path, { base: changed }, p.id, 'DELETE', 204);
+});
+
+test('stale undo cannot revert status or any part of a moved group', async () => {
+  const p = await project('group revision');
+  const a = await schedule(p.category, 'first'), b = await schedule(p.category, 'second');
+  const original = { planned_start: '2026-12-01', planned_end: '2026-12-01' };
+  const moves = [a, b].map(id => ({ id, planned_start: '2026-12-03', planned_end: '2026-12-03', base: original }));
+  const result = await call('schedules/preview', { moves }, p.id);
+  await call('schedules/' + b, { status: 'done', planned_end: '2026-12-02' }, p.id, 'PUT');
+  await call('schedules/' + b, { status: 'pending', base: { status: 'blocked' } }, p.id, 'PUT', 409);
+  await call('schedules/preview', { moves }, p.id, 'POST', 409);
+  await call('schedules/apply', { moves, version: result.version }, p.id, 'POST', 409);
+  assert.equal((await call('schedules/' + b, null, p.id)).status, 'done');
+  assert.equal(dates(a)[0], '2026-12-01');
+});
+
+test('schedule and category confirmation expires on new links even if schedule dates did not change', async () => {
+  const p = await project('delete revision');
+  const a = await schedule(p.category, 'first'), b = await schedule(p.category, 'second');
+  const path = 'schedules/' + a;
+  const category = 'categories/' + p.category;
+  const before = await call(path + '/impact', null, p.id);
+  const initial = await call(category + '/impact', null, p.id);
+  await edge(a, b, 'weak');
+  await call(path, { token: before.token }, p.id, 'DELETE', 409);
+  await call(category, { token: initial.token }, p.id, 'DELETE', 409);
+  const withEdge = await call(path + '/impact', null, p.id);
+  assert.equal(withEdge.links, 1);
+  const r = await report({ schedule_ids: [a], category_ids: [p.category] }, p.id);
+  await call(path, { token: withEdge.token }, p.id, 'DELETE', 409);
+  const current = await call(path + '/impact', null, p.id);
+  assert.equal(current.reports, 1);
+  await call(path, { token: current.token }, p.id, 'DELETE', 204);
+  assert.equal((await call('reports/' + r.id, null, p.id)).body, 'original');
+});
+
+test('undoing completion restores only an unclaimed project priority', async () => {
+  const p = await project('priority undo'), other = await project('other priority');
+  const a = await schedule(p.category, 'first'), b = await schedule(p.category, 'second');
+  const c = await schedule(other.category, 'other');
+  const update = (id, data, code = 200) => call('schedules/' + id, data, null, 'PUT', code);
+  const before = { status: 'blocked', priority: 1 };
+  const after = { status: 'done', priority: null };
+  await update(a, before);
+  await update(c, before);
+  await update(a, { ...after, base: before });
+  await update(a, { ...before, base: after });
+  assert.equal((await call('schedules/' + a)).priority, 1);
+  assert.equal((await call('schedules/' + c)).priority, 1);
+  await update(a, { ...after, base: before });
+  await update(b, before);
+  await update(a, { ...before, base: after }, 409);
+  assert.equal((await call('schedules/' + a)).status, 'done');
+  assert.equal((await call('schedules/' + b)).priority, 1);
+});
+
+test('report uploads verify SHA-256 and deduplicate retries only within one report and filename', async () => {
+  const p = await project('attachment retry');
+  const create = () => report({ category_ids: [p.category] }, p.id);
+  const first = await create(), second = await create();
+  const digest = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
+  async function send(id, name, data, expected = digest(data)) {
+    const form = new FormData();
+    form.append('file', new Blob([data]), name);
+    const res = await fetch('http://127.0.0.1:' + server.address().port +
+      '/api/reports/' + id + '/attachments/upload', {
+        method: 'POST', body: form,
+        headers: { 'X-Aletheia-Project': String(p.id), 'X-Aletheia-SHA256': expected },
+      });
+    return { status: res.status, row: await res.json() };
+  }
+  assert.equal((await send(first.id, '검토.txt', 'abc', digest('xyz'))).status, 422);
+  const upload = () => send(first.id, '검토.txt', 'abc');
+  const batch = await Promise.all([upload(), upload(), upload()]);
+  assert.deepEqual(batch.map(x => x.status).sort(), [200, 200, 201]);
+  assert.equal(new Set(batch.map(x => x.row.id)).size, 1);
+  const { row } = batch[0];
+  assert.equal(row.sha256, digest('abc'));
+  assert.equal(db.prepare('SELECT digest FROM personal_file_hashes WHERE name=?').pluck().get(row.path), row.sha256);
+  assert.equal((await send(first.id, '검토.txt', 'xyz')).status, 201);
+  assert.equal((await send(first.id, '사본.txt', 'abc')).status, 201);
+  assert.equal((await send(second.id, '검토.txt', 'abc')).status, 201);
+  assert.equal((await call('reports/' + first.id)).attachments.length, 3);
+  assert.equal((await call('reports/' + second.id)).attachments.length, 1);
+  assert.equal(fs.readFileSync(home + '/' + row.path, 'utf8'), 'abc');
+});

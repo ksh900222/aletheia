@@ -22,7 +22,7 @@ const tables = [
   'dependencies',
   'sprint_group_members',
 ];
-function capture(type, id) {
+function snapshot(type, id) {
   const data = {};
   const collect = (t, where, ...args) =>
     (data[t] = db.prepare('SELECT * FROM ' + t + ' WHERE ' + where).all(...args));
@@ -46,11 +46,11 @@ function capture(type, id) {
       collect('schedules', 'category_id=?', id);
       collect('report_categories', 'category_id=?', id);
     }
-    const ids = data.schedules.map((r) => r.id);
-    const slots = ids.map(() => '?').join(',') || 'NULL';
-    collect('local_schedules', 'item IN (' + slots + ')', ...ids);
-    collect('project_tasks', 'schedule IN (' + slots + ')', ...ids);
-    collect('project_edges', 'local IN (' + slots + ')', ...ids);
+    // Keep the number of SQL parameters constant even for large categories.
+    const slots = cat === -1 ? '?' : 'SELECT id FROM schedules WHERE category_id=?';
+    collect('local_schedules', 'item IN (' + slots + ')', id);
+    collect('project_tasks', 'schedule IN (' + slots + ')', id);
+    collect('project_edges', 'local IN (' + slots + ')', id);
     for (const t of [
       'schedule_tracking',
       'schedule_history',
@@ -58,19 +58,56 @@ function capture(type, id) {
       'work_links',
       'report_schedules',
     ]) {
-      collect(t, 'schedule_id IN (' + slots + ')', ...ids);
+      collect(t, 'schedule_id IN (' + slots + ')', id);
     }
     collect(
       'dependencies',
       `(pred_type='schedule' AND pred_id IN (${slots})) OR
       (succ_type='schedule' AND succ_id IN (${slots})) OR
       (pred_type='category' AND pred_id=?) OR (succ_type='category' AND succ_id=?)`,
-      ...ids,
-      ...ids,
+      id,
+      id,
       cat,
       cat
     );
   }
+  return data;
+}
+
+// Confirm exactly the records that deletion will move into the trash.
+// Include relationship changes even when no schedule date has changed.
+function impact(type, id) {
+  const data = snapshot(type, id);
+  if (!data) return null;
+  return {
+    token: require('node:crypto').createHash('sha256').update(JSON.stringify(data)).digest('hex'),
+    total: data.schedules.length,
+    links: data.dependencies.length + data.project_edges.length,
+    reports: new Set([...data.report_schedules, ...(data.report_categories || [])]
+      .map(row => row.report_id)).size,
+  };
+}
+
+// A copied bar may have become real work since it was created. Only a
+// pristine copy and its optional original-to-copy arrow can be undone.
+function unchangedCopy(id, original, base) {
+  const data = snapshot('schedules', id);
+  if (!data || !base) return false;
+  const row = data.schedules[0];
+  const fields = ['category_id', 'title', 'description', 'status', 'planned_start', 'planned_end'];
+  if (fields.some(key => row[key] !== base[key]) || row.priority != null) return false;
+  const tracking = data.schedule_tracking[0];
+  if (tracking?.performed_start || tracking?.performed_end || data.report_schedules.length ||
+      data.project_edges.length || data.work_info.length || data.work_links.length) return false;
+  if (db.prepare('SELECT 1 FROM task_requests WHERE schedule_id=?').get(id)) return false;
+  return data.dependencies.every(d => d.link_type === 'copy' && d.pred_type === 'schedule' &&
+    d.pred_id === original && d.succ_type === 'schedule' && d.succ_id === id);
+}
+
+function capture(type, id) {
+  const data = snapshot(type, id);
+  if (!data) return;
+  const row = data[type][0];
   const entry = db
     .prepare('INSERT INTO work_trash(kind,label,payload) VALUES(?,?,?)')
     .run(type, row.title || row.name || row.report_date, JSON.stringify(data));
@@ -168,4 +205,4 @@ function restore(id) {
     db.prepare('DELETE FROM work_trash WHERE id=?').run(id);
   })();
 }
-module.exports = { capture, restore };
+module.exports = { capture, restore, impact, unchangedCopy };

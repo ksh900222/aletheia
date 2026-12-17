@@ -160,8 +160,22 @@ function chunk({ rev, part, offset, file }) {
 async function download(request, rev, size, file) {
   check(Number.isSafeInteger(size) && size >= 0 && size <= (file ? maxFile : 512 * block));
   const blocks = [];
+  let retried = false;
   for (let offset = 0; offset < size; offset += block) {
-    const { data } = await request({ rev, part: file ? 'file' : 'rows', offset, file });
+    const part = { rev, part: file ? 'file' : 'rows', offset, file };
+    // One transient interruption per transfer. Re-read only the failed
+    // block from the same revision, never replay a pairing or a decision.
+    let response;
+    try {
+      response = await request(part);
+    } catch (error) {
+      const code = error.cause?.code || error.code;
+      if (retried || !(error.name === 'TimeoutError' ||
+          ['ECONNRESET', 'ETIMEDOUT', 'UND_ERR_SOCKET'].includes(code))) throw error;
+      retried = true;
+      response = await request(part);
+    }
+    const { data } = response;
     const bytes = Buffer.from(data, 'base64');
     check(bytes.length === Math.min(size - offset, block));
     blocks.push(bytes);

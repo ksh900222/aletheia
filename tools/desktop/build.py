@@ -200,6 +200,20 @@ def mac(binary):
     run('codesign', '--force', '--sign', '-', app)
     run('codesign', '--verify', '--strict', app)
 
+    # Publish the verified app and its archive together. Never reuse a ZIP
+    # left by the previous release if the packaging step fails.
+    archive = DIST / 'Aletheia-macOS-arm64.zip'
+    pending = BUILD / 'Aletheia-macOS-arm64.tmp.zip'
+    pending.unlink(missing_ok=True)
+    run('ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', app, pending)
+    with zipfile.ZipFile(pending) as z:
+        prefix = app.name + '/Contents/'
+        meta = plistlib.loads(z.read(prefix + 'Info.plist'))
+        if meta['CFBundleShortVersionString'] != VERSION or (
+                z.read(prefix + 'MacOS/Aletheia') != (contents / 'MacOS/Aletheia').read_bytes()):
+            raise ValueError('macOS archive does not match the signed application')
+    pending.replace(archive)
+
 
 def main(targets):
     for d in (DIST, CACHE, STAGE):

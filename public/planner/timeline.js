@@ -535,19 +535,9 @@ async function handleBarConnectionClick(schedule, linkType) {
   if (existing) {
     cancelDepDraft();
     try {
-      await api('DELETE', `/api/dependencies/${existing.id}`);
-      state.undoStack.push({
-        kind: 'dep-delete',
-        id: existing.id,
-        payload: {
-          pred_type: existing.pred_type,
-          pred_id: existing.pred_id,
-          succ_type: existing.succ_type,
-          succ_id: existing.succ_id,
-          link_type: existing.link_type,
-          on_delay: existing.on_delay, relation: existing.relation, lag_days: existing.lag_days,
-        },
-      });
+      const payload = dependencyValues(existing);
+      await api('DELETE', `/api/dependencies/${existing.id}`, { base: payload });
+      state.undoStack.push({ kind: 'dep-delete', id: existing.id, payload });
       state.redoStack = [];
       await refreshAfterHistoryAction();
     } catch (err) {
@@ -567,7 +557,7 @@ async function handleBarConnectionClick(schedule, linkType) {
   try {
     const created = await api('POST', '/api/dependencies', payload);
     if (created && created.id) {
-      state.undoStack.push({ kind: 'dep-create', id: created.id, payload });
+      state.undoStack.push({ kind: 'dep-create', id: created.id, payload: dependencyValues(created) });
       state.redoStack = [];
     }
     await refreshAfterHistoryAction();
@@ -643,60 +633,54 @@ async function restoreDependency(record) {
   }
 }
 
-async function applyUndoRecord(record) {
-  try {
-    if (record.kind === 'dep-create') {
-      await api('DELETE', `/api/dependencies/${record.id}`);
-    } else if (record.kind === 'dep-delete') {
-      await restoreDependency(record);
-    } else if (record.kind === 'schedule-update') {
-      await api('PUT', `/api/schedules/${record.id}`, record.before);
-    } else if (record.kind === 'schedule-update-batch') {
-      await replayMoves(record.items, 'before');
-    } else if (record.kind === 'schedule-create') {
-      await api('DELETE', `/api/schedules/${record.id}`);
+// Redo creates a new schedule ID. Later actions can refer to it as a
+// schedule, the original of a second copy, a moved bar or a link endpoint.
+function remapScheduleHistory(record, id) {
+  const old = record.id;
+  record.id = id;
+  for (const entry of [...state.undoStack, ...state.redoStack]) {
+    if (entry.kind === 'dep-create' || entry.kind === 'dep-delete') {
+      for (const side of ['pred', 'succ']) {
+        if (entry.payload[side + '_type'] === 'schedule' && entry.payload[side + '_id'] === old)
+          entry.payload[side + '_id'] = id;
+      }
+    } else if (entry.kind === 'schedule-update-batch') {
+      for (const item of entry.items) if (item.id === old) item.id = id;
     } else {
-      return false;
+      if (entry.id === old) entry.id = id;
+      if (entry.copyOf === old) entry.copyOf = id;
     }
-    return true;
-  } catch (e) {
-    return false;
   }
 }
 
-// Apply a record's "forward" (redo). For dep-create we re-POST the original
-// payload (and update the record's id since auto-increment yields a new one).
-async function applyRedoRecord(record) {
-  try {
-    if (record.kind === 'dep-create') {
-      await restoreDependency(record);
-    } else if (record.kind === 'dep-delete') {
-      await api('DELETE', `/api/dependencies/${record.id}`);
-    } else if (record.kind === 'schedule-update') {
-      await api('PUT', `/api/schedules/${record.id}`, record.after);
-    } else if (record.kind === 'schedule-update-batch') {
-      await replayMoves(record.items, 'after');
-    } else if (record.kind === 'schedule-create') {
-      const created = await api('POST', '/api/schedules', record.payload);
-      if (created && created.schedule && created.schedule.id) {
-        record.id = created.schedule.id;
-        // 사본을 되살릴 때 원본과의 관계선도 같이 복원한다. 원본이 그 사이
-        // 삭제됐으면 링크만 건너뛴다.
-        if (record.copyOf && findScheduleById(record.copyOf)) {
-          try {
-            await linkCopyToOriginal(record.copyOf, record.id);
-          } catch (linkErr) {
-            console.warn('원본↔사본 연결 복원 실패:', linkErr);
-          }
-        }
-      }
-    } else {
-      return false;
+async function replayRecord(record, undo) {
+  if (record.kind === 'dep-create' || record.kind === 'dep-delete') {
+    if ((record.kind === 'dep-create') === undo)
+      await api('DELETE', `/api/dependencies/${record.id}`, { base: record.payload });
+    else await restoreDependency(record);
+  } else if (record.kind === 'schedule-update') {
+    const target = undo ? record.before : record.after;
+    const base = undo ? record.after : record.before;
+    await api('PUT', `/api/schedules/${record.id}`, { ...target, base });
+  } else if (record.kind === 'schedule-update-batch') {
+    await replayMoves(record.items, undo ? 'before' : 'after');
+  } else if (record.kind === 'schedule-create') {
+    if (undo) {
+      await api('DELETE', `/api/schedules/${record.id}`, {
+        undoCopy: record.copyOf, base: record.payload,
+      });
+      return;
     }
-    return true;
-  } catch (e) {
-    return false;
-  }
+    const created = await api('POST', '/api/schedules', record.payload);
+    remapScheduleHistory(record, created.schedule.id);
+    if (record.copyOf && findScheduleById(record.copyOf)) {
+      try {
+        await linkCopyToOriginal(record.copyOf, record.id);
+      } catch {
+        showToast('사본을 복원했지만 원본과 연결하지 못했습니다.', 'error');
+      }
+    }
+  } else throw new Error('지원하지 않는 작업입니다.');
 }
 
 // Serialize rapid keyboard repeats, including the refresh between actions.
@@ -706,11 +690,16 @@ function replayHistory(undo) {
     const from = undo ? state.undoStack : state.redoStack;
     const record = from.pop();
     if (!record) return;
-    const ok = await (undo ? applyUndoRecord(record) : applyRedoRecord(record));
-    if (ok) (undo ? state.redoStack : state.undoStack).push(record);
-    else {
-      from.push(record);
-      showToast(undo ? '실행 취소에 실패했습니다.' : '다시 실행에 실패했습니다.', 'error');
+    try {
+      await replayRecord(record, undo);
+      (undo ? state.redoStack : state.undoStack).push(record);
+    } catch (err) {
+      // An obsolete operation must not block every older action. Temporary
+      // failures, on the other hand, should still be retryable.
+      const stale = ['schedule_changed', 'dependency_changed', 'priority_taken'].includes(err.message);
+      if (!stale) from.push(record);
+      const action = undo ? '실행 취소' : '다시 실행';
+      showToast(action + ' 실패 · ' + mapServerError(err), 'error');
     }
     await refreshAfterHistoryAction();
   }).catch(err => showToast(mapServerError(err), 'error'));

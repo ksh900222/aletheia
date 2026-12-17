@@ -27,6 +27,11 @@ function syncTiming(form) {
 for (const form of [els.dependencyForm, els.dependencyCreateForm]) {
   form.link_type.addEventListener('change', () => syncTiming(form));
 }
+function dependencyValues(dep) {
+  const { pred_type, pred_id, succ_type, succ_id, link_type, on_delay, relation, lag_days } = dep;
+  return { pred_type, pred_id, succ_type, succ_id, link_type, on_delay, relation, lag_days };
+}
+
 async function openDependencyModal(dep = null) {
   // Always refresh entity lists from the server so that just-created
   // categories / schedules show up in the dropdowns (and we don't silently
@@ -41,7 +46,9 @@ async function openDependencyModal(dep = null) {
     return;
   }
   // If editing, verify the dep still exists after the refresh.
-  if (dep && !state.dependencies.find((d) => d.id === dep.id)) {
+  const editId = dep?.id;
+  if (editId) dep = state.dependencies.find(d => d.id === editId);
+  if (editId && !dep) {
     alert('편집 중인 의존성이 더 이상 존재하지 않습니다. 새로고침되었습니다.');
     renderDependencies();
     return;
@@ -50,6 +57,7 @@ async function openDependencyModal(dep = null) {
   els.dependencyModalTitle.textContent = dep ? '의존성 편집' : '의존성 추가';
   els.dependencyForm.reset();
   els.dependencyForm.dataset.editId = dep ? String(dep.id) : '';
+  els.dependencyForm.dataset.base = dep ? JSON.stringify(dependencyValues(dep)) : '';
 
   const predType = dep?.pred_type || 'schedule';
   const succType = dep?.succ_type || 'schedule';
@@ -302,6 +310,7 @@ els.dependencyForm.addEventListener('submit', async (e) => {
   const editId = els.dependencyForm.dataset.editId;
   try {
     if (editId) {
+      payload.base = JSON.parse(els.dependencyForm.dataset.base);
       await api('PUT', `/api/dependencies/${editId}`, payload);
     } else {
       await api('POST', '/api/dependencies', payload);
@@ -324,7 +333,7 @@ els.dependencyRows.addEventListener('click', async (e) => {
     if (dep.link_type === 'copy') return; // 사본 관계는 토글 대상이 아님
     const next = dep.link_type === 'strong' ? 'weak' : 'strong';
     try {
-      await api('PUT', `/api/dependencies/${id}`, { link_type: next });
+      await api('PUT', `/api/dependencies/${id}`, { link_type: next, base: dependencyValues(dep) });
       await refreshAfterHistoryAction();
     } catch (err) {
       alert(`유형 변경 실패: ${mapServerError(err)}`);
@@ -338,7 +347,7 @@ els.dependencyRows.addEventListener('click', async (e) => {
     if (!dep || dep.link_type !== 'strong') return;
     const next = dep.on_delay === 'auto_shift' ? 'warn_only' : 'auto_shift';
     try {
-      await api('PUT', `/api/dependencies/${id}`, { on_delay: next });
+      await api('PUT', `/api/dependencies/${id}`, { on_delay: next, base: dependencyValues(dep) });
       await refreshAfterHistoryAction();
     } catch (err) {
       alert(`충돌 시 동작 변경 실패: ${mapServerError(err)}`);
@@ -356,8 +365,12 @@ els.dependencyRows.addEventListener('click', async (e) => {
     openDependencyModal(dep);
   } else if (btn.dataset.action === 'delete-dep') {
     if (!confirm('이 의존성을 삭제하시겠습니까?')) return;
-    await api('DELETE', `/api/dependencies/${id}`);
-    await refreshAll();
+    try {
+      await api('DELETE', `/api/dependencies/${id}`, { base: dependencyValues(dep) });
+      await refreshAll();
+    } catch (err) {
+      alert('삭제 실패: ' + mapServerError(err));
+    }
   }
 });
 

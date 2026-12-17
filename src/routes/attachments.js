@@ -3,7 +3,8 @@ const fs = require('fs');
 const express = require('express');
 const multer = require('multer');
 const db = require('../db');
-const { allowReportWrite } = require('../projects/home');
+const { createHash } = require('node:crypto');
+const { scope, allowReportWrite } = require('../projects/home');
 
 const UPLOAD_DIR = db.memory && process.env.ALETHEIA_TEST_UPLOADS
   ? process.env.ALETHEIA_TEST_UPLOADS : path.join(require('../storageRoot'), 'uploads');
@@ -19,7 +20,7 @@ const storage = multer.diskStorage({
     cb(null, safe + ext);
   },
 });
-const upload = multer({ storage, limits: { fileSize: 50 * 1024 * 1024 } }).single('file');
+const upload = multer({ storage, limits: { fileSize: 50 * 1024 * 1024 + 1 } }).single('file');
 
 const reportExists = db.prepare(`SELECT 1 FROM reports WHERE id = ?`);
 const insertAttachment = db.prepare(
@@ -56,8 +57,28 @@ router.use('/attachments/:id', (req, res, next) => {
   next();
 });
 
-// Upload a file as an attachment to a report.
-//   POST /api/reports/:reportId/attachments  (multipart/form-data, field "file")
+// If a response was lost the same file can arrive again, including from
+// a recovered draft. Reuse only an intact copy attached to this report.
+const candidates = db.prepare(`SELECT a.*, h.digest FROM attachments a
+  LEFT JOIN personal_file_hashes h ON h.name=a.path
+  WHERE report_id=? AND kind='upload' AND display_name=? AND size_bytes=?`);
+const saveHash = db.prepare('INSERT INTO personal_file_hashes(name,digest) VALUES(?,?)');
+const storeUpload = db.transaction((reportId, file, displayName, digest) => {
+  for (const row of candidates.all(reportId, displayName, file.size)) {
+    if (row.digest && row.digest !== digest) continue;
+    if (path.basename(row.path) !== row.path) continue;
+    const full = path.join(UPLOAD_DIR, row.path);
+    const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size !== file.size) continue;
+    if (createHash('sha256').update(fs.readFileSync(full)).digest('hex') !== digest) continue;
+    if (!row.digest) saveHash.run(row.path, digest);
+    return getAttachment.get(row.id);
+  }
+  const info = insertAttachment.run(reportId, 'upload', file.filename, displayName, file.size);
+  saveHash.run(file.filename, digest);
+  return getAttachment.get(info.lastInsertRowid);
+});
+
 router.post(
   '/reports/:reportId/attachments/upload',
   (req, res, next) => upload(req, res, (err) => {
@@ -65,32 +86,32 @@ router.post(
       return res.status(413).json({ error: '파일 한 개당 50MB까지 첨부할 수 있습니다.' });
     next(err);
   }),
-  (req, res) => {
-    const reportId = Number(req.params.reportId);
-    if (!reportExists.get(reportId) || (!req.isOwner && hiddenReport.get(reportId))) {
-      // Multer already saved the file; clean it up.
-      if (req.file) unlinkSilent(req.file.filename);
-      return res.status(404).json({ error: 'report_not_found' });
+  async (req, res, next) => {
+    const file = req.file;
+    if (!file) return res.status(400).json({ error: 'no_file' });
+    let retained = false;
+    try {
+      const hash = createHash('sha256');
+      for await (const bytes of fs.createReadStream(file.path)) hash.update(bytes);
+      const digest = hash.digest('hex');
+      const expected = req.get('X-Aletheia-SHA256');
+      if (expected !== undefined && expected !== digest)
+        return res.status(422).json({ error: '전송된 파일이 원본과 다릅니다. 다시 첨부하세요.' });
+      const reportId = Number(req.params.reportId);
+      if (!reportExists.get(reportId) || (!req.isOwner && hiddenReport.get(reportId)))
+        return res.status(404).json({ error: 'report_not_found' });
+      // Refresh the cached project membership after receiving the bytes.
+      if (req.home) req.home = scope(req.home.project);
+      if (!allowReportWrite(req, res, reportId)) return;
+      const displayName = Buffer.from(file.originalname, 'latin1').toString('utf8');
+      const attachment = storeUpload.immediate(reportId, file, displayName, digest);
+      retained = attachment.path === file.filename;
+      res.status(retained ? 201 : 200).json({ ...attachment, sha256: digest, duplicate: !retained });
+    } catch (err) {
+      next(err);
+    } finally {
+      if (!retained) unlinkSilent(file.filename);
     }
-    if (!req.file) {
-      return res.status(400).json({ error: 'no_file' });
-    }
-    // A project may have been frozen while the upload was in progress.
-    if (!allowReportWrite(req, res, reportId)) {
-      unlinkSilent(req.file.filename);
-      return;
-    }
-    // multer/busboy 가 Content-Disposition 헤더의 filename 을 기본 latin1 로
-    // 디코드해 UTF-8 한글 등이 깨진다. 원본 UTF-8 바이트로 되돌린다.
-    const displayName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
-    const info = insertAttachment.run(
-      reportId,
-      'upload',
-      req.file.filename,
-      displayName,
-      req.file.size
-    );
-    res.status(201).json(getAttachment.get(info.lastInsertRowid));
   }
 );
 

@@ -28,22 +28,19 @@ const deleteDepsByCategory = db.prepare(
         OR (succ_type = 'schedule' AND succ_id IN (SELECT id FROM schedules WHERE category_id = ?))`
 );
 
-const affectedSchedules = db.prepare(
-  'SELECT id, title, updated_at FROM schedules WHERE category_id=? ORDER BY id'
-);
 function categoryImpact(id) {
   const category = getStmt.get(id);
   if (!category) return null;
-  const schedules = affectedSchedules.all(id);
   const project = db
     .prepare(
       'SELECT p.id,p.name FROM projects p JOIN local_categories c ON c.project=p.id WHERE c.item=?'
     )
     .get(id);
+  const related = require('../work/trash').impact('categories', id);
   const token = createHash('sha256')
-    .update(JSON.stringify([category, schedules, project]))
+    .update(JSON.stringify([related.token, project]))
     .digest('hex');
-  return { category, project, total: schedules.length, token };
+  return { category, project, ...related, token };
 }
 
 router.param('id', (req, res, next, value) => {

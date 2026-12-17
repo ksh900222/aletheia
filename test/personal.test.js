@@ -29,7 +29,17 @@ if (!isMainThread) {
     request = net.request;
   let ports;
   net.addresses = () => ['10.90.80.70', ip, '192.168.3.77'];
-  net.request = (k, d, body) => request(k, d, body, ports[d.public_key]);
+  let interrupt = 0, offsets;
+  net.request = async (k, d, body) => {
+    if (offsets && body.op === 'personal' && body.part === 'file') {
+      offsets.push(body.offset);
+      if (body.offset && interrupt > 0) {
+        interrupt--;
+        throw Object.assign(Error('connection reset'), { code: 'ECONNRESET' });
+      }
+    }
+    return request(k, d, body, ports[d.public_key]);
+  };
   const server = net.serve(keys, devices.allowed, devices.handle);
   server.listen(0, ip, () =>
     parentPort.postMessage({ pub: keys.pub, port: server.address().port })
@@ -38,6 +48,8 @@ if (!isMainThread) {
     'SELECT r.* FROM reports r JOIN report_schedules rs ON r.id=rs.report_id JOIN schedules s ON s.id=rs.schedule_id WHERE s.title=?'
   );
   const actions = {
+    interrupt: count => { offsets = []; interrupt = count; },
+    offsets: () => offsets,
     ports: (data) => {
       ports = data;
     },
@@ -136,6 +148,15 @@ if (!isMainThread) {
     stage: (id) => require('../src/work/vault')(home).stage(id),
     backups: () => require('../src/work/vault')().list().items.length,
     clearHashes: () => db.prepare('DELETE FROM personal_file_hashes').run(),
+    attachDaily: title => {
+      const file = pc + '-offline.txt';
+      fs.writeFileSync(path.join(home, 'uploads', file), pc);
+      db.prepare("INSERT INTO attachments(report_id,kind,path,display_name,size_bytes) VALUES(?,'upload',?,'검토.txt',1)")
+        .run(reportFor.get(title).id, file);
+    },
+    dailyFiles: title => db.prepare('SELECT path,display_name FROM attachments WHERE report_id=? ORDER BY path')
+      .all(reportFor.get(title).id)
+      .map(row => [row.display_name, fs.readFileSync(path.join(home, 'uploads', row.path), 'utf8')]),
     deleteAttachment: () => db.prepare("DELETE FROM attachments WHERE path='A.txt'").run(),
     uploadExists: () => fs.existsSync(path.join(home, 'uploads', 'A.txt')),
     deleteUpload: () => fs.unlinkSync(path.join(home, 'uploads', 'A.txt')),
@@ -651,6 +672,51 @@ if (!isMainThread) {
     await b('clearStrong');
     await settled(a, b, a);
     assert.equal((await b('dates')).length, 1);
+  });
+  test('a broken transfer retries only the interrupted block and never publishes incomplete bytes', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await b('deleteUpload');
+    await b('interrupt', 2);
+    assert.equal((await b('poll')).devices[0].syncState, 'error');
+    assert.deepEqual(await b('offsets'), [0, 1048576, 1048576]);
+    assert.equal(await b('uploadExists'), false);
+    await b('interrupt', 1);
+    await settled(b, a);
+    assert.deepEqual(await b('offsets'), [0, 1048576, 1048576]);
+    assert.deepEqual(await b('read'), await a('read'));
+  });
+  test('three offline daily reports and same-named different files converge after staggered restarts', async (t) => {
+    const [a, b, c] = await setup(t);
+    await a('seed', { title: 'A', project: 'VnV' });
+    await approve(a, b);
+    await settled(b, a);
+    await approve(b, c);
+    await settled(c, b, a, c, b);
+    // No polling between local writes. All three independently create the
+    // first daily report for the same schedule and attach different bytes.
+    for (const [peer, text, stamp] of [
+      [a, '세 번째', '2026-12-17 05:00:00'],
+      [b, '첫 번째', '2026-12-16 14:00:00'],
+      [c, '두 번째', '2026-12-16 19:00:00'],
+    ]) {
+      await peer('report', ['A2', text, stamp]);
+      await peer('attachDaily', 'A2');
+    }
+    await c.stop();
+    await a('move', '2026-12-13');
+    await settled(b, a, b);
+    await c.restart();
+    await b.stop();
+    await settled(c, a, c);
+    await b.restart();
+    await settled(b, c, a, b, c, a);
+    for (const peer of [a, b, c]) {
+      assert.equal((await peer('savedDate')).planned_start, '2026-12-13');
+      assert.equal((await peer('bodies', 'A2')).length, 1);
+      assert.deepEqual((await peer('sources', 'A2')).map(item => item.text), ['첫 번째', '두 번째', '세 번째']);
+      assert.deepEqual(await peer('dailyFiles', 'A2'), ['a', 'b', 'c'].map(value => ['검토.txt', value]));
+      assert.ok((await peer('info')).personal.devices.every(d => d.syncState === 'matched'));
+    }
   });
   test('a receiver distinguishes an outstanding local change, agreement and offline state', async (t) => {
     const [a, b] = await linkedPair(t);

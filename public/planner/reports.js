@@ -355,6 +355,7 @@ function openReportModal(report, context) {
   els.attachmentsSection.classList.remove('hidden');
   state.reportModalSnapshot = snapshotReportForm();
   els.reportModal.classList.remove('hidden');
+  reportDrafts.begin(report, context);
   fitReportEntries();
 }
 
@@ -484,9 +485,10 @@ function closeReportModal(opts) {
   // skipDirtyCheck: callers that already persisted the edits (save submit) bypass
   // the confirm dialog. Backdrop / 닫기 button paths leave it false → confirm fires.
   const skip = !!(opts && opts.skipDirtyCheck);
-  if (!skip && isReportModalDirty()) {
-    if (!confirm('작성 중인 내용이 저장되지 않습니다. 정말 닫을까요?')) return;
+  if (!skip && !opts?.preserveDraft && isReportModalDirty()) {
+    if (!confirm('작성 중인 내용이 저장되지 않습니다. 임시 저장본도 삭제하고 닫을까요?')) return;
   }
+  reportDrafts.finish(opts?.preserveDraft);
   clearReportDropHint();
   els.reportModal.classList.add('hidden');
   state.editingReportId = null;
@@ -539,17 +541,8 @@ els.reportMetaBox.addEventListener('click', async (e) => {
   const id = Number(pill.dataset.id);
   const sched = state.allSchedules.find((s) => s.id === id);
   if (!sched) return;
-  const oldStatus = sched.status;
-  const next = nextStatusOf(oldStatus);
   try {
-    await api('PUT', `/api/schedules/${id}`, { status: next });
-    state.undoStack.push({
-      kind: 'schedule-update',
-      id,
-      before: { status: oldStatus },
-      after: { status: next },
-    });
-    state.redoStack = [];
+    await quickScheduleChange(sched, { status: nextStatusOf(sched.status) });
     await loadAllSchedules();
     if (state.selectedCategoryId) await loadSchedules(state.selectedCategoryId);
     const updated = state.allSchedules.find((s) => s.id === id);
@@ -581,14 +574,7 @@ els.reportMetaBox.addEventListener('click', async (e) => {
   const next = cats[(curIdx + 1) % cats.length];
   if (!next || next.id === sched.category_id) return;
   try {
-    await api('PUT', `/api/schedules/${id}`, { category_id: next.id });
-    state.undoStack.push({
-      kind: 'schedule-update',
-      id,
-      before: { category_id: sched.category_id },
-      after: { category_id: next.id },
-    });
-    state.redoStack = [];
+    await quickScheduleChange(sched, { category_id: next.id });
     await loadAllSchedules();
     if (state.selectedCategoryId) await loadSchedules(state.selectedCategoryId);
     const updated = state.allSchedules.find((s) => s.id === id);
@@ -604,6 +590,7 @@ els.reportMetaBox.addEventListener('click', async (e) => {
       const withoutOld = checked.filter((cid) => cid !== sched.category_id);
       if (!withoutOld.includes(next.id)) withoutOld.push(next.id);
       renderReportCategoryChecks(withoutOld);
+      reportDrafts.save();
     }
     renderSchedules();
   } catch (err) {
@@ -679,13 +666,14 @@ els.reportForm.addEventListener('submit', async (e) => {
         if (snapshot.excludeFromTeam === before.excludeFromTeam) delete payload.exclude_from_team;
         saved = await api('PUT', `/api/reports/${state.editingReportId}`, payload);
       }
-      if (state.pendingAttachments.length && !(await uploadPendingAttachments())) {
-        if (saved) {
-          state.reportDeleteVersion = saved.deleteVersion;
-          renderReportBody(saved, true);
-          fitReportEntries();
-        }
+      if (saved && state.pendingAttachments.length) {
+        state.reportDeleteVersion = saved.deleteVersion;
+        renderReportBody(saved, true);
+        fitReportEntries();
         state.reportModalSnapshot = { ...snapshotReportForm(), pendingCount: 0 };
+        reportDrafts.committed(saved);
+      }
+      if (state.pendingAttachments.length && !(await uploadPendingAttachments())) {
         els.reportModalTitle.textContent = '리포트 저장됨 · 첨부 재시도 필요';
         els.reportForm.querySelector('[type=submit]').textContent = '저장 및 첨부 재시도';
         els.reportDeleteBtn?.classList.remove('hidden');
@@ -723,24 +711,44 @@ async function reloadEditingReport() {
   await refreshReportsForScope();
 }
 
+async function sendReportFile(report, item) {
+  const headers = state.projectId ? { 'X-Aletheia-Project': String(state.projectId) } : {};
+  // SubtleCrypto is available on localhost and secure origins.
+  if (crypto.subtle) {
+    const bytes = await crypto.subtle.digest('SHA-256', await item.file.arrayBuffer());
+    headers['X-Aletheia-SHA256'] = Array.from(new Uint8Array(bytes),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+  const body = new FormData();
+  body.append('file', item.file, item.display_name);
+  const send = () => fetch(`/api/reports/${report}/attachments/upload`, {
+    method: 'POST', headers, body,
+  });
+  // Retry one broken connection. An explicit HTTP rejection needs user action.
+  let res;
+  try { res = await send(); }
+  catch {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    res = await send();
+  }
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
 async function uploadPendingAttachments() {
   const report = state.editingReportId;
   const saved = [...state.savedAttachments];
   const failures = [];
   const retry = [];
+  let duplicates = 0;
   for (const item of state.pendingAttachments) {
-    const body = new FormData();
-    body.append('file', item.file);
     try {
-      const headers = state.projectId ? { 'X-Aletheia-Project': String(state.projectId) } : {};
-      const res = await fetch(`/api/reports/${report}/attachments/upload`, {
-        method: 'POST', headers, body,
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || `HTTP ${res.status}`);
-      }
-      saved.push(await res.json());
+      const attachment = await sendReportFile(report, item);
+      if (attachment.duplicate) duplicates++;
+      if (!saved.some(row => row.id === attachment.id)) saved.push(attachment);
     } catch (err) {
       retry.push(item);
       failures.push(`${item.display_name} · ${mapServerError(err)}`);
@@ -748,6 +756,8 @@ async function uploadPendingAttachments() {
   }
   state.pendingAttachments = retry;
   renderAttachmentList(saved);
+  reportDrafts.save();
+  if (duplicates) showToast('이미 첨부된 동일 파일 ' + duplicates + '개를 확인했습니다.', 'info');
   if (failures.length)
     alert('다음 파일을 첨부하지 못했습니다. 저장을 누르면 실패한 파일만 다시 시도합니다.\n' +
       failures.join('\n'));
@@ -769,6 +779,7 @@ async function addReportFiles(files) {
     if (!tooLarge.includes(file))
       state.pendingAttachments.push({ kind: 'upload', file, display_name: file.name });
   }
+  reportDrafts.save();
   if (!state.editingReportId) {
     renderAttachmentList([]);
     return;
@@ -838,6 +849,7 @@ els.attachmentList.addEventListener('click', async (e) => {
       // Pending attachment — just drop from in-memory buffer.
       const idx = Number(rawId.slice('pending-'.length));
       state.pendingAttachments.splice(idx, 1);
+      reportDrafts.save();
       renderAttachmentList(state.savedAttachments);
       if (!state.pendingAttachments.length) {
         els.reportModalTitle.textContent = state.editingReportId ? '리포트 편집' : '리포트 작성';

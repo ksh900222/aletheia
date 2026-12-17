@@ -121,6 +121,8 @@ const server = app.listen(0, '127.0.0.1');
     console.log(
       'Chromium passed: FS create, ranking, preview, no event, cancel/apply, drag, group, mobile, undo'
     );
+    await require('./schedule-history.cjs')(p, base, day);
+    assert.deepEqual(errors, []);
     await require('./report-links.cjs')(browser, base, temp, today);
   } finally {
     await browser.close();

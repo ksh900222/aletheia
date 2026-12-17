@@ -142,12 +142,39 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   assert.equal(await page.inputValue('#report-body'), '첨부 확인');
   assert.equal(db.prepare('SELECT COUNT(*) FROM report_schedules WHERE schedule_id=?').pluck().get(n), 0);
   await page.click('#attachment-list [data-id="pending-0"]');
+  const savedDraft = () => page.locator('#report-draft-status').getByText(/임시 저장됨/).waitFor();
+  const resume = () => page.locator('#report-drafts').getByText('이어서 작성').click();
+  await savedDraft();
+  // The same schedule in All must not silently inherit a scoped draft.
+  await page.evaluate(() => localStorage.removeItem('home-project'));
+  await page.reload();
+  await page.click('#all-view-btn');
+  await page.click(date);
+  await open(n);
+  await page.fill('#report-body', '전체에서만 작성');
+  await savedDraft();
+  assert.equal(await page.locator('#report-drafts .report-draft').count(), 0);
+  await page.click('#report-form [data-close]');
+  assert.match(dialogs.shift(), /임시 저장본/);
+  await page.evaluate(id => localStorage.setItem('home-project', String(id)), vnv);
+  await page.reload();
+  await page.click('#all-view-btn');
+  await page.click(date);
+  await open(n);
+  await resume();
+  assert.equal(await page.inputValue('#report-body'), '첨부 확인');
+  assert.deepEqual(await page.locator('#attachment-list .att-name').allTextContents(), ['a.txt', 'b.txt']);
   let attempts = 0;
   await page.route('**/attachments/upload', route => ++attempts === 2
     ? route.fulfill({ status: 500, body: 'interrupted' }) : route.continue());
   await page.click(submit);
   await page.locator('#report-modal-title').getByText(/첨부 재시도/).waitFor();
   assert.match(dialogs.shift(), /b\.txt/);
+  assert.equal(await page.locator('#attachment-list .pending').count(), 1);
+  await page.click('#report-draft-keep');
+  await page.waitForSelector('#report-modal', { state: 'hidden' });
+  await open(n);
+  await resume();
   assert.equal(await page.locator('#attachment-list .pending').count(), 1);
   await save();
   assert.equal(attempts, 3);
@@ -168,6 +195,32 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   assert.match(dialogs.shift(), /저장되지 않습니다/);
   assert.equal(db.prepare('SELECT COUNT(*) FROM attachments WHERE report_id=?').pluck().get(ids[0]), 3);
 
+  // Lose the response after the server saved a file. Automatic retry must
+  // reuse the attachment, not create another file or another row.
+  await open(n);
+  await page.route('**/attachments/upload', async route => {
+    const response = await route.fetch();
+    assert.equal(response.status(), 201);
+    await route.abort('connectionreset');
+  }, { times: 1 });
+  assert.deepEqual(await drop('#report-body', ['재시도.txt']), accepted);
+  await page.locator('#attachment-list a.att-name').filter({ hasText: '재시도.txt' }).waitFor();
+  assert.equal(attempts, 5);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM attachments WHERE report_id=?').pluck().get(ids[0]), 4);
+  assert.equal(await page.locator('#report-drafts .report-draft').count(), 0);
+  await page.fill('#report-body', '내 브라우저 초안');
+  await page.click('#report-draft-keep');
+  await page.waitForSelector('#report-modal', { state: 'hidden' });
+  db.prepare('UPDATE reports SET body=? WHERE id=?').run('새 원본', ids[0]);
+  await open(n);
+  await page.locator('#report-drafts').getByText(/원본이 달라졌습니다/).waitFor();
+  assert.equal(await page.inputValue('#report-drafts textarea'), '내 브라우저 초안');
+  assert.equal(await page.inputValue('#report-body'), '새 원본');
+  assert.equal(await page.locator('#report-drafts').getByText('이어서 작성').count(), 0);
+  await page.locator('#report-drafts').getByText('삭제').click();
+  assert.match(dialogs.shift(), /임시 저장본/);
+  await page.click('#report-form [data-close]');
+
   const preview = await post('work/projects/check-record', { id: lab, mode: 'freeze' });
   assert.ok(preview.ready);
   const frozen = await page.request.post(base + '/api/admin/freeze', { data: preview });
@@ -180,7 +233,7 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   assert.ok(await page.isDisabled('#report-form textarea'));
   assert.deepEqual(await drop('#report-modal .report-modal-card', ['blocked.txt']), ignored);
   assert.equal(await page.locator('#attachment-list .pending').count(), 0);
-  assert.equal(attempts, 4);
+  assert.equal(attempts, 5);
   assert.ok(await page.isHidden(submit));
   assert.ok(await page.isHidden('#report-delete-btn'));
   await page.click('#report-form [data-close]');
@@ -190,5 +243,5 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   assert.deepEqual(errors, []);
   assert.deepEqual(dialogs, []);
   await page.close();
-  console.log('Report links passed: scope, undo/redo, mixed schedules, lookup failure, comments, file drops, upload retry, frozen All');
+  console.log('Report links passed: scope, undo/redo, mixed schedules, lookup failure, comments, file drops, draft recovery, stale original, lost upload response, frozen All');
 };

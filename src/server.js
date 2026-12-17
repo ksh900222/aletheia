@@ -146,6 +146,7 @@ app.get('/api/auth/me', (req, res) => {
   res.json({
     ip: clientIp(req),
     isOwner: req.isOwner,
+    draftScope: req.isOwner ? db.prepare('SELECT epoch FROM sync_revision').pluck().get() : undefined,
     desktop: !!req.desktop && req.isOwner,
     version: req.isOwner ? require('../package.json').version : undefined,
     recovered: !!req.desktop && req.isOwner && process.env.ALETHEIA_RECOVERY === '1',

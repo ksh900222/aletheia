@@ -240,6 +240,7 @@ const plannerAuth = (async () => {
       document.querySelector('.topbar').append(logout);
     }
     state.isOwner = !!me.isOwner;
+    state.draftScope = state.isOwner && me.draftScope;
     state.legacyTeam = !!me.legacyTeam;
     if (!me.isOwner) for (const id of ['archive-manage-btn','freeze-btn']) document.getElementById(id).classList.add('hidden');
     if (!me.legacyTeam) document.body.classList.add('personal-planner');

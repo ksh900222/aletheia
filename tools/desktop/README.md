@@ -6,7 +6,7 @@
 ## 빌드
 
 저장소 루트에서 `npm run desktop:build`를 실행하면 `dist/`에 Windows x64 실행 파일, Ubuntu amd64 설치 패키지,
-Apple Silicon Mac용 앱이 생깁니다. 전체 빌드는 macOS에서 Python 3.10 이상, Go 1.22 이상, npm, curl,
+Apple Silicon Mac용 앱과 배포용 ZIP이 생깁니다. ZIP 안의 앱 버전과 실행 파일을 빌드 결과와 대조합니다. 전체 빌드는 macOS에서 Python 3.10 이상, Go 1.22 이상, npm, curl,
 sips, iconutil, codesign을 사용합니다. 한 대상만 빌드할 때는 아래 명령 중 하나를 사용합니다.
 
 ```sh
