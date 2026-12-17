@@ -13,8 +13,10 @@ const tables = [
   'work_links',
   'reports',
   'local_reports',
+  'personal_notes',
   'attachments',
   'report_comments',
+  'project_comment_auth',
   'report_categories',
   'report_schedules',
   'dependencies',
@@ -28,6 +30,12 @@ function capture(type, id) {
   if (!row) return;
   if (type === 'reports') {
     collect('local_reports', 'item=?', id);
+    collect('personal_notes', 'report=?', id);
+    collect(
+      'project_comment_auth',
+      'comment IN (SELECT id FROM report_comments WHERE report_id=?)',
+      id
+    );
     for (const t of ['attachments', 'report_comments', 'report_categories', 'report_schedules'])
       collect(t, 'report_id=?', id);
     collect('sprint_group_members', "group_creator='' AND report_owner='' AND report_id=?", id);
@@ -63,11 +71,17 @@ function capture(type, id) {
       cat
     );
   }
-  db.prepare('INSERT INTO work_trash(kind,label,payload) VALUES(?,?,?)').run(
-    type,
-    row.title || row.name || row.report_date,
-    JSON.stringify(data)
-  );
+  const entry = db
+    .prepare('INSERT INTO work_trash(kind,label,payload) VALUES(?,?,?)')
+    .run(type, row.title || row.name || row.report_date, JSON.stringify(data));
+  // Keep binary originals out of the JSON payload, including large files
+  // supplied separately for project archiving.
+  if (type === 'reports')
+    db.prepare(
+      `INSERT INTO trash_originals
+      SELECT ?,attachment,content FROM project_originals
+      WHERE attachment IN (SELECT id FROM attachments WHERE report_id=?)`
+    ).run(entry.lastInsertRowid, id);
 }
 function restore(id) {
   return db.scheduleTransaction('restore', () => {
@@ -75,8 +89,17 @@ function restore(id) {
     if (!item) throw Error('복원할 항목이 없습니다.');
     const data = JSON.parse(item.payload);
     const home = require('../projects/home');
-    for (const link of [...(data.local_categories || []), ...(data.project_tasks || [])])
-      require('../projects/model').editable(link.project);
+    const model = require('../projects/model');
+    for (const table of ['local_categories', 'project_tasks', 'local_schedules', 'local_reports'])
+      for (const link of data[table] || []) model.editable(link.project);
+    for (const [table, type] of [
+      ['report_schedules', 'schedule'],
+      ['report_categories', 'category'],
+    ])
+      for (const link of data[table] || []) {
+        if (home.reportFrozen(link.report_id) || !home.writable({}, type, link[type + '_id']))
+          throw Error('동결한 프로젝트에는 리포트 연결을 복원할 수 없습니다.');
+      }
     for (const c of data.categories || []) {
       const project = data.local_categories?.find((l) => l.item === c.id)?.project;
       if (home.nameTaken(c.name, project))
@@ -138,6 +161,10 @@ function restore(id) {
       }
     }
     if (ids.length) scheduler.recomputeFromScheduleChanges(ids, { forwardOnly: true });
+    db.prepare(
+      `INSERT INTO project_originals
+      SELECT attachment,content FROM trash_originals WHERE item=?`
+    ).run(id);
     db.prepare('DELETE FROM work_trash WHERE id=?').run(id);
   })();
 }

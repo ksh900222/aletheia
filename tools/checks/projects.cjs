@@ -602,6 +602,74 @@ if (process.argv[2] === 'member') {
     await p.locator('#all-reports-content .report-item-body').first().click();
     await entries.nth(4).waitFor();
     assert.equal(await entries.nth(4).locator('textarea').inputValue(), '세 번째 작업 A');
+    const rename = async (client, title) => {
+      const result = await client.p.request.put(client.base + '/api/schedules/1', {
+        data: { title },
+      });
+      assert.ok(result.ok(), await result.text());
+    };
+    await rename(a, '작업 <b>데스크톱</b>');
+    await rename(b, '작업 노트북');
+    await b.p.click('#poll-personal');
+    const form = b.p.locator('.personal-conflicts');
+    await form.waitFor();
+    assert.equal(await b.p.innerText('.sync-state'), '선택 필요');
+    const text = await form.innerText();
+    assert.match(text, /VNV-LAPTOP[\s\S]*작업 노트북/);
+    assert.match(text, /VNV-DESK[\s\S]*작업 <b>데스크톱<\/b>/);
+    assert.doesNotMatch(text, /day:|updated_at|category_id/);
+    assert.equal(await form.locator('input:checked').count(), 0);
+    await form.locator('[data-resolve]').click();
+    assert.equal(await form.isVisible(), true);
+    await b.p.setViewportSize({ width: 390, height: 820 });
+    assert.ok(await form.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    await form.locator('[value=remote]').first().check();
+    await b.p.click('#poll-personal');
+    assert.ok(await form.locator('[value=remote]').first().isChecked());
+    for (const option of await form.locator('[value=remote]').all()) await option.check();
+    await form.locator('[data-resolve]').click();
+    await form.waitFor({ state: 'detached' });
+    await a.post('work/projects/poll', {});
+    await b.p.click('#poll-personal');
+    await b.p.waitForFunction(
+      () => document.querySelector('.sync-state')?.textContent === '자료 일치'
+    );
+    for (const client of [a, b]) {
+      const schedule = await (await client.p.request.get(client.base + '/api/schedules/1')).json();
+      assert.equal(schedule.title, '작업 <b>데스크톱</b>');
+    }
+    for (const [client, name] of [
+      [a, '데스크'],
+      [b, '노트북'],
+    ]) {
+      await update(client, {
+        personalEdit: {
+          changes: [{ key: edited.personalSources[0].key, text: name + ' 수정' }],
+          append: name + ' 독립 기록',
+        },
+      });
+    }
+    await b.p.click('#poll-personal');
+    await form.waitFor();
+    assert.match(await form.innerText(), /별도로 추가한 기록/);
+    assert.equal(await form.locator('fieldset').count(), 1);
+    assert.deepEqual(await form.locator('dd').allTextContents(), ['노트북 수정', '데스크 수정']);
+    await form.locator('[value=local]').check();
+    await form.locator('[data-resolve]').click();
+    await form.waitFor({ state: 'detached' });
+    await a.post('work/projects/poll', {});
+    for (const client of [a, b]) {
+      const parts = (await read(client))[0].personalSources;
+      assert.equal(parts.length, 7);
+      assert.equal(parts[0].text, '노트북 수정');
+      assert.deepEqual(
+        parts
+          .slice(-2)
+          .map((x) => x.text)
+          .sort(),
+        ['노트북 독립 기록', '데스크 독립 기록']
+      );
+    }
     for (const x of [a, b]) {
       await x.p.context().close();
       x.child.kill();

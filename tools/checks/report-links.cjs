@@ -77,6 +77,29 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
     .pluck().all(report.id), [a, b]);
   assert.equal(db.prepare('SELECT body FROM reports WHERE id=?').pluck().get(report.id), '수정');
 
+  // A second editor saved after this form opened. Keep the draft available.
+  await open(a);
+  await page.fill('#report-form textarea', '작성 중인 문장');
+  db.prepare('UPDATE reports SET body=? WHERE id=?').run('다른 창에서 수정', report.id);
+  const rejected=page.waitForResponse(r=>r.url().endsWith('/api/reports/'+report.id) &&
+    r.request().method()==='PUT');
+  await page.click(submit);
+  assert.equal((await rejected).status(),409);
+  await page.waitForSelector('#report-modal:not([inert])');
+  assert.match(dialogs.shift(), /리포트가 바뀌었습니다/);
+  assert.equal(await page.inputValue('#report-form textarea'),'작성 중인 문장');
+  assert.equal(db.prepare('SELECT body FROM reports WHERE id=?').pluck().get(report.id),'다른 창에서 수정');
+  const refusedDelete = page.waitForResponse(r=>r.url().endsWith('/api/reports/'+report.id) &&
+    r.request().method()==='DELETE');
+  await page.click('#report-delete-btn');
+  assert.equal((await refusedDelete).status(),409);
+  await page.locator('#toast-container').getByText(/삭제하지 않았습니다/).waitFor();
+  assert.match(dialogs.shift(),/삭제하시겠습니까/);
+  assert.equal(await page.inputValue('#report-form textarea'),'작성 중인 문장');
+  await page.click('#report-form [data-close]');
+  await page.waitForSelector('#report-modal', { state: 'hidden' });
+  assert.match(dialogs.shift(), /저장되지 않습니다/);
+
   await page.route('**/api/reports?schedule_id=*&date=*',
     r => r.fulfill({ status: 500, body: 'interrupted' }), { times: 1 });
   await page.click(bar(a));
@@ -85,14 +108,40 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   await open(n);
   assert.doesNotMatch(await page.innerText('#report-comments-list'), /A의 코멘트/);
   assert.equal(await page.locator('#report-comments-list [data-action=ack-comment]').count(), 0);
+  const drop = (selector, names) => page.locator(selector).evaluate((target, names) => {
+    const dataTransfer = new DataTransfer();
+    if (!names) dataTransfer.setData('text/plain', 'text');
+    else for (const name of names)
+      dataTransfer.items.add(new File(['test'], name, { type: 'text/plain' }));
+    const send = type => target.dispatchEvent(new DragEvent(type, {
+      dataTransfer, bubbles: true, cancelable: true,
+    }));
+    const active = () => document.querySelector('#report-modal').classList.contains('is-file-drop');
+    send('dragenter');
+    const over = !send('dragover');
+    const highlighted = active();
+    const blocked = !send('drop');
+    return { over, highlighted, blocked, cleared: !active() };
+  }, names);
+  const accepted = { over: true, highlighted: true, blocked: true, cleared: true };
+  const ignored = { ...accepted, highlighted: false };
   await page.fill('#report-form textarea', '첨부 확인');
+  assert.deepEqual(await drop('#report-body', null), { ...ignored, over: false, blocked: false });
+  assert.deepEqual(await drop('#report-modal', ['outside.txt']), ignored);
   const large = temp + '/large.bin';
   fs.writeFileSync(large, '');
   fs.truncateSync(large, 50 * 1024 * 1024 + 1);
   await page.setInputFiles('#attachment-file-input', large);
   assert.match(dialogs.shift(), /50MB.*\nlarge.bin/);
   const file = name => ({ name, mimeType: 'text/plain', buffer: Buffer.from('test') });
-  await page.setInputFiles('#attachment-file-input', [file('a.txt'), file('b.txt')]);
+  await page.setInputFiles('#attachment-file-input', [file('삭제.txt')]);
+  assert.deepEqual(await drop('#report-body', ['a.txt', 'b.txt']), accepted);
+  assert.deepEqual(await page.locator('#attachment-list .att-name').allTextContents(),
+    ['삭제.txt', 'a.txt', 'b.txt']);
+  assert.equal(await page.locator('#attachment-list .pending').count(), 3);
+  assert.equal(await page.inputValue('#report-body'), '첨부 확인');
+  assert.equal(db.prepare('SELECT COUNT(*) FROM report_schedules WHERE schedule_id=?').pluck().get(n), 0);
+  await page.click('#attachment-list [data-id="pending-0"]');
   let attempts = 0;
   await page.route('**/attachments/upload', route => ++attempts === 2
     ? route.fulfill({ status: 500, body: 'interrupted' }) : route.continue());
@@ -107,6 +156,18 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   assert.deepEqual(db.prepare('SELECT display_name FROM attachments WHERE report_id=? ORDER BY 1')
     .pluck().all(ids[0]), ['a.txt', 'b.txt']);
 
+  await open(n);
+  await page.fill('#report-form textarea', '아직 저장하지 않은 본문');
+  assert.deepEqual(await drop('#report-modal .report-modal-right', ['추가.txt']), accepted);
+  await page.locator('#attachment-list a.att-name').filter({ hasText: '추가.txt' }).waitFor();
+  assert.equal(attempts, 4);
+  assert.equal(await page.inputValue('#report-body'), '아직 저장하지 않은 본문');
+  assert.equal(db.prepare('SELECT body FROM reports WHERE id=?').pluck().get(ids[0]), '첨부 확인');
+  await page.click('#report-form [data-close]');
+  await page.waitForSelector('#report-modal', { state: 'hidden' });
+  assert.match(dialogs.shift(), /저장되지 않습니다/);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM attachments WHERE report_id=?').pluck().get(ids[0]), 3);
+
   const preview = await post('work/projects/check-record', { id: lab, mode: 'freeze' });
   assert.ok(preview.ready);
   const frozen = await page.request.post(base + '/api/admin/freeze', { data: preview });
@@ -117,6 +178,9 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   await page.click(date);
   await open(b);
   assert.ok(await page.isDisabled('#report-form textarea'));
+  assert.deepEqual(await drop('#report-modal .report-modal-card', ['blocked.txt']), ignored);
+  assert.equal(await page.locator('#attachment-list .pending').count(), 0);
+  assert.equal(attempts, 4);
   assert.ok(await page.isHidden(submit));
   assert.ok(await page.isHidden('#report-delete-btn'));
   await page.click('#report-form [data-close]');
@@ -126,5 +190,5 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   assert.deepEqual(errors, []);
   assert.deepEqual(dialogs, []);
   await page.close();
-  console.log('Report links passed: scope, undo/redo, mixed schedules, lookup failure, comments, upload retry, frozen All');
+  console.log('Report links passed: scope, undo/redo, mixed schedules, lookup failure, comments, file drops, upload retry, frozen All');
 };

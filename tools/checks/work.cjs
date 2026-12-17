@@ -2,12 +2,16 @@ const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const temp = fs.mkdtempSync(require('path').join(require('os').tmpdir(), 'impact-ui-'));
-Object.assign(process.env, {
-  ALETHEIA_TEST_MEMORY: '1',
-  ALETHEIA_TEST_UPLOADS: temp,
-  TEAM_SETTINGS_JSON: temp + '/settings.json',
-});
-fs.writeFileSync(process.env.TEAM_SETTINGS_JSON, JSON.stringify({ self: { name: 'test', port: 3000 } }));
+// Exercise the real backup and verification routes in a disposable home.
+process.env.ALETHEIA_HOME = temp;
+process.env.ALETHEIA_TEST_MEMORY = '0';
+delete process.env.TEAM_SETTINGS_JSON;
+delete process.env.TEAM_PEERS_DB;
+fs.mkdirSync(temp + '/data');
+fs.writeFileSync(
+  temp + '/data/team_settings.json',
+  JSON.stringify({ self: { name: 'test', port: 3000 } })
+);
 const app = require(process.cwd() + '/src/server');
 
 const server = app.listen(0, '127.0.0.1');
@@ -38,7 +42,12 @@ const server = app.listen(0, '127.0.0.1');
     const day = (n) => new Date(Date.parse(today) + n * 86400000).toISOString().slice(0, 10);
     await post('categories', { name: '제품 개발' });
     for (const title of ['설계', '조립', '검증'])
-      await post('schedules', { title, category_id: 1, planned_start: day(0), planned_end: day(2) });
+      await post('schedules', {
+        title,
+        category_id: 1,
+        planned_start: day(0),
+        planned_end: day(2),
+      });
     await post('dependencies', {
       pred_id: 2,
       succ_id: 3,
@@ -128,7 +137,9 @@ const server = app.listen(0, '127.0.0.1');
     p.off('dialog', dismiss);
     p.once('dialog', accept);
     await click('.draft button');
-    await p.waitForFunction(() => document.querySelector('.draft').textContent.includes('저장 완료'));
+    await p.waitForFunction(() =>
+      document.querySelector('.draft').textContent.includes('저장 완료')
+    );
     p.on('dialog', dismiss);
     assert.equal((await rows()).length, 7);
     await bookmark('connectors');
@@ -137,6 +148,26 @@ const server = app.listen(0, '127.0.0.1');
     await p.waitForSelector('#screen .box');
     await click('[data-op=check]');
     await p.waitForFunction(() => document.querySelector('#msg').textContent.includes('통과'));
+    await click('[data-op=backup]');
+    await p.waitForSelector('[data-op=verify-backup]');
+    await click('[data-op=verify-backup]');
+    await p.waitForFunction(() => document.querySelector('#msg').textContent.includes('파일과 DB'));
+    p.off('dialog', dismiss);
+    let prompt;
+    p.once('dialog', async (dialog) => {
+      prompt = dialog.message();
+      await dialog.accept();
+    });
+    await click('[data-op=restore]');
+    await p.waitForSelector('[data-op=cancel]');
+    assert.match(prompt, /내 컴퓨터와 팀원/);
+    p.on('dialog', dismiss);
+    assert.ok(fs.existsSync(temp + '/data/vault/pending'));
+    await click('[data-op=cancel]');
+    await p.waitForFunction(() =>
+      document.querySelector('#msg').textContent.includes('예약을 취소')
+    );
+    assert.equal(fs.existsSync(temp + '/data/vault/pending'), false);
     await p.setViewportSize({ width: 390, height: 780 });
     for (const key of ['dashboard', ...optional, 'admin']) {
       if (optional.includes(key)) await bookmark(key);
@@ -163,5 +194,7 @@ const server = app.listen(0, '127.0.0.1');
   .finally(() => {
     server.closeAllConnections();
     server.close();
-    fs.rmSync(temp, { recursive: true, force: true });
+    require('../../src/db').close();
+    require('../../src/team/peerStore').db.close();
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
   });

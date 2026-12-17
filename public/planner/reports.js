@@ -322,6 +322,7 @@ function openReportModal(report, context) {
   reportLookup++;
   state.reportLinkedSchedule = context || null;
   state.editingReportId = report?.id ?? null;
+  state.reportDeleteVersion = report?.deleteVersion;
   state.reportFrozen = !!report?.frozen;
   state.pendingAttachments = [];
   const canEdit = state.canWrite && !state.reportFrozen;
@@ -342,7 +343,7 @@ function openReportModal(report, context) {
   els.reportForm.report_date.value = date;
   renderReportBody(report, canEdit);
   renderReportCategoryChecks(report
-    ? report.categories.map(c => c.id).concat(report.outsideCategories || [])
+    ? report.categories.map(c => c.id)
     : category ? [category] : []);
   renderAttachmentList(report?.attachments || []);
   if (els.reportExcludeFromTeam) els.reportExcludeFromTeam.checked = !!report?.exclude_from_team;
@@ -486,6 +487,7 @@ function closeReportModal(opts) {
   if (!skip && isReportModalDirty()) {
     if (!confirm('작성 중인 내용이 저장되지 않습니다. 정말 닫을까요?')) return;
   }
+  clearReportDropHint();
   els.reportModal.classList.add('hidden');
   state.editingReportId = null;
   state.reportFrozen = false;
@@ -502,6 +504,12 @@ function closeReportModal(opts) {
 // 발사하고 모달 닫은 뒤 리스트 갱신. reports.updated_at + sprint group
 // updated_at 변경으로 fingerprint 가 움직여 peer 들의 다음 polling 에서
 // 자동으로 사라짐.
+function deleteReportVersion(id, deleteVersion, attachments) {
+  return api('DELETE', `/api/reports/${id}`, {
+    deleteVersion,
+    attachment_ids: attachments.map(a => a.id),
+  });
+}
 if (els.reportDeleteBtn) {
   els.reportDeleteBtn.addEventListener('click', async () => {
     const id = state.editingReportId;
@@ -511,7 +519,7 @@ if (els.reportDeleteBtn) {
     }
     els.reportDeleteBtn.disabled = true;
     try {
-      await api('DELETE', `/api/reports/${id}`);
+      await deleteReportVersion(id, state.reportDeleteVersion, state.savedAttachments);
       closeReportModal({ skipDirtyCheck: true });
       await refreshReportsForScope();
     } catch (err) {
@@ -609,8 +617,15 @@ els.reportRows.addEventListener('click', async (e) => {
     if (btn.dataset.action === 'delete-report') {
       const id = Number(btn.dataset.id);
       if (!confirm('이 리포트를 삭제하시겠습니까? (첨부 파일도 함께 삭제됨)')) return;
-      await api('DELETE', `/api/reports/${id}`);
-      await refreshReportsForScope();
+      const row = state.reports.find(r => r.id === id);
+      if (!row) return;
+      try {
+        await deleteReportVersion(id, row.deleteVersion, row.attachments);
+        await refreshReportsForScope();
+      } catch (err) {
+        showToast('삭제 실패: ' + err.message, 'error');
+        if (err.status === 409) await refreshReportsForScope();
+      }
     }
     e.stopPropagation();
     return;
@@ -657,12 +672,16 @@ els.reportForm.addEventListener('submit', async (e) => {
           if (changes.length || snapshot.body) payload.personalEdit = { changes, append: snapshot.body };
         } else if (snapshot.body === before.body) delete payload.body;
         else payload.base_body = before.body;
+        if (snapshot.report_date === before.report_date) delete payload.report_date;
+        else payload.base_report_date = before.report_date;
         if (snapshot.categoryIds === before.categoryIds) delete payload.category_ids;
+        else payload.base_category_ids = before.categoryIds ? before.categoryIds.split(',').map(Number) : [];
         if (snapshot.excludeFromTeam === before.excludeFromTeam) delete payload.exclude_from_team;
         saved = await api('PUT', `/api/reports/${state.editingReportId}`, payload);
       }
       if (state.pendingAttachments.length && !(await uploadPendingAttachments())) {
         if (saved) {
+          state.reportDeleteVersion = saved.deleteVersion;
           renderReportBody(saved, true);
           fitReportEntries();
         }
@@ -735,10 +754,13 @@ async function uploadPendingAttachments() {
   return !failures.length;
 }
 
-els.attachmentFileInput.addEventListener('change', async (e) => {
-  const files = Array.from(e.target.files || []);
-  e.target.value = '';
-  if (!state.canWrite || state.reportFrozen || !files.length) return;
+function canAttachReportFiles() {
+  return state.canWrite && !state.reportFrozen && !els.attachmentFileInput.disabled &&
+    !els.reportModal.classList.contains('hidden') && !els.reportModal.inert && !els.reportForm._submitting;
+}
+
+async function addReportFiles(files) {
+  if (!canAttachReportFiles() || !files.length) return;
   const tooLarge = files.filter(file => file.size > 50 * 1024 * 1024);
   if (tooLarge.length)
     alert('파일 한 개당 50MB까지 첨부할 수 있습니다. 제외된 파일\n' +
@@ -759,9 +781,53 @@ els.attachmentFileInput.addEventListener('change', async (e) => {
     } finally {
       els.reportModal.inert = false;
     }
-    await refreshReportsForScope();
+    await refreshReportsForScope().catch(() => showToast('첨부 목록 갱신에 실패했습니다.', 'error'));
   });
+}
+
+els.attachmentFileInput.addEventListener('change', e => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = '';
+  addReportFiles(files);
 });
+
+const reportDropCard = els.reportModal.querySelector('.report-modal-card');
+function clearReportDropHint() {
+  els.reportModal.classList.remove('is-file-drop');
+}
+
+function handleReportFileDrag(e) {
+  const transfer = e.dataTransfer;
+  if (els.reportModal.classList.contains('hidden') || !transfer ||
+      !(Array.from(transfer.types).includes('Files') || transfer.files.length)) return;
+
+  // Prevent the browser from navigating away from the draft, even on a miss.
+  e.preventDefault();
+  const allowed = reportDropCard.contains(e.target) && canAttachReportFiles();
+  if (e.type !== 'drop') {
+    transfer.dropEffect = allowed ? 'copy' : 'none';
+    els.reportModal.classList.toggle('is-file-drop', allowed);
+    return;
+  }
+  clearReportDropHint();
+  if (!allowed) return;
+
+  // Read the drag store synchronously while the drop event still has access.
+  const items = Array.from(transfer.items || []).filter(item => item.kind === 'file');
+  const files = items.length
+    ? items.filter(item => !item.webkitGetAsEntry?.()?.isDirectory).map(item => item.getAsFile()).filter(Boolean)
+    : Array.from(transfer.files);
+  if (files.length < items.length) showToast('폴더는 제외됩니다. 파일을 직접 끌어다 놓으세요.', 'info');
+  addReportFiles(files);
+}
+
+for (const type of ['dragenter', 'dragover', 'drop'])
+  document.addEventListener(type, handleReportFileDrag, true);
+reportDropCard.addEventListener('dragleave', e => {
+  if (!reportDropCard.contains(e.relatedTarget)) clearReportDropHint();
+});
+document.addEventListener('dragend', clearReportDropHint);
+window.addEventListener('blur', clearReportDropHint);
 
 els.attachmentList.addEventListener('click', async (e) => {
   const btn = e.target.closest('button[data-action]');

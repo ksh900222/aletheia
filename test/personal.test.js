@@ -14,6 +14,7 @@ if (!isMainThread) {
     TEAM_SETTINGS_JSON: path.join(home, 'data/team_settings.json'),
   });
   delete process.env.ALETHEIA_TEST_UPLOADS;
+  require('../src/work/vault')(home).apply();
   const db = require('../src/db'),
     net = require('../src/projects/transport'),
     devices = require('../src/projects/devices'),
@@ -131,6 +132,48 @@ if (!isMainThread) {
       return require('../src/projects/personalReports').ownerView()(row)?.personalSources;
     },
     info: () => devices.info(),
+    checkpoint: () => require('../src/work/vault')(home).create(db).id,
+    stage: (id) => require('../src/work/vault')(home).stage(id),
+    backups: () => require('../src/work/vault')().list().items.length,
+    clearHashes: () => db.prepare('DELETE FROM personal_file_hashes').run(),
+    deleteAttachment: () => db.prepare("DELETE FROM attachments WHERE path='A.txt'").run(),
+    uploadExists: () => fs.existsSync(path.join(home, 'uploads', 'A.txt')),
+    deleteUpload: () => fs.unlinkSync(path.join(home, 'uploads', 'A.txt')),
+    corruptUpload: () =>
+      fs.writeFileSync(path.join(home, 'uploads', 'A.txt'), Buffer.alloc(1100000, 'Z')),
+    uploadByte: () => fs.readFileSync(path.join(home, 'uploads', 'A.txt'))[0],
+    diverge: (date) => {
+      // Simulate copies restored with the same vector clock and different data.
+      const data = require('../src/projects/personalRows');
+      const slot = personal.saved().slot;
+      const before = data.scan(slot);
+      db.prepare("UPDATE schedules SET planned_start=? WHERE title='A'").run(date);
+      for (const x of data.scan(slot).values())
+        data.save({ ...x, clock: before.get(x.entity).clock });
+    },
+    failNextCommit: () => {
+      const group = require('../src/projects/personalGroup');
+      const learn = group.learn;
+      group.learn = () => {
+        group.learn = learn;
+        throw Error('synthetic commit failure');
+      };
+    },
+    failNextBackup: () => {
+      const original = db.prepare;
+      db.prepare = function (sql) {
+        if (sql.startsWith('VACUUM INTO')) {
+          db.prepare = original;
+          throw Error('synthetic backup failure');
+        }
+        return original.call(this, sql);
+      };
+    },
+    notificationFailure: () => {
+      require('../src/team/events').record = () => {
+        throw Error('synthetic notification failure');
+      };
+    },
     rename: (hostname) => {
       os.hostname = () => hostname;
     },
@@ -190,6 +233,31 @@ if (!isMainThread) {
         "INSERT INTO attachments(report_id,kind,path,display_name,size_bytes) VALUES(?,'upload',?,?,?)"
       ).run(r, file, file, bytes.length);
     },
+    connectTasks: ([from, to, lag = 0]) =>
+      db
+        .prepare(
+          `INSERT INTO dependencies
+      (pred_type,pred_id,succ_type,succ_id,link_type,relation,lag_days)
+      SELECT 'schedule',a.id,'schedule',b.id,'strong','FS',? FROM schedules a,schedules b
+      WHERE a.title=? AND b.title=?`
+        )
+        .run(lag, from, to),
+    strongLinks: () =>
+      db
+        .prepare(
+          `SELECT a.title src,b.title dest,d.lag_days lag
+      FROM dependencies d LEFT JOIN schedules a ON a.id=d.pred_id LEFT JOIN schedules b ON b.id=d.succ_id
+      WHERE d.link_type='strong'`
+        )
+        .all(),
+    clearStrong: () => db.prepare("DELETE FROM dependencies WHERE link_type='strong'").run(),
+    removeSecond: () =>
+      db.transaction(() => {
+        db.prepare(
+          "DELETE FROM dependencies WHERE succ_id IN (SELECT id FROM schedules WHERE title='A2')"
+        ).run();
+        db.prepare("DELETE FROM schedules WHERE title='A2'").run();
+      })(),
     move: (date) => db.prepare("UPDATE schedules SET planned_start=? WHERE title='A'").run(date),
     saveDate: ([date, time]) =>
       db
@@ -197,10 +265,22 @@ if (!isMainThread) {
         .run(date, time),
     savedDate: () =>
       db.prepare("SELECT planned_start,updated_at FROM schedules WHERE title='A'").get(),
-    writeEntry: ([title, text, append = false]) => {
+    restoreLatest: () => {
+      const id = db.prepare("SELECT max(id) FROM work_trash WHERE kind='reports'").pluck().get();
+      require('../src/work/trash').restore(id);
+    },
+    annotate: (body) => {
+      const report = reportFor.get('A');
+      const id = db
+        .prepare("INSERT INTO report_comments(report_id,author,body) VALUES(?,'me',?)")
+        .run(report.id, body).lastInsertRowid;
+      db.prepare("INSERT INTO project_comment_auth VALUES(?,'source','computer')").run(id);
+    },
+    commentAuth: () => db.prepare('SELECT device FROM project_comment_auth').pluck().all(),
+    writeEntry: ([title, text, append = false, index = 0]) => {
       const notes = require('../src/projects/personalReports');
       const report = reportFor.get(title);
-      const source = notes.ownerView()(report).personalSources[0];
+      const source = notes.ownerView()(report)?.personalSources?.[index];
       const next = notes.edit(
         report,
         append
@@ -497,6 +577,202 @@ if (!isMainThread) {
       }
     }
   };
+  async function linkedPair(t) {
+    const [a, b] = await setup(t, ['a', 'b']);
+    await a('seed', { title: 'A', project: 'VnV' });
+    await approve(a, b);
+    await settled(b, a, b);
+    return [a, b];
+  }
+  test('a restored PC stays disconnected until a fresh code and keeps its authored entries on reunion', async (t) => {
+    const [a, b] = await linkedPair(t);
+    const previous = await b('profile');
+    const source = await b('sources', 'A');
+    const backup = await b('checkpoint');
+    await b('forget', (await b('info')).personal.devices[0].id);
+    await a('move', '2026-12-12');
+    await b('stage', backup);
+    await b.stop();
+    await b.restart();
+    assert.deepEqual(await b('profile'), previous);
+    assert.deepEqual((await b('poll')).devices, []);
+    assert.equal((await b('savedDate')).planned_start, '2026-12-17');
+    await approve(a, b);
+    await settled(b, a, b);
+    assert.equal((await b('savedDate')).planned_start, '2026-12-12');
+    assert.equal((await b('sources', 'A'))[0].key, source[0].key);
+    assert.equal((await b('read')).length, 1);
+  });
+  test('independently creating the same dependency converges to one link and preserves future deletions', async (t) => {
+    const [a, b] = await linkedPair(t);
+    for (const pc of [a, b]) await pc('connectTasks', ['A', 'A2']);
+    await settled(b, a, b);
+    for (const pc of [a, b])
+      assert.deepEqual(await pc('strongLinks'), [{ src: 'A', dest: 'A2', lag: 0 }]);
+    assert.equal((await b('info')).personal.devices[0].syncState, 'matched');
+    await a('clearStrong');
+    await settled(b, a);
+    assert.deepEqual(await b('strongLinks'), []);
+  });
+  test('the same dependency with different lag values needs an explicit decision', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await a('connectTasks', ['A', 'A2', 2]);
+    await b('connectTasks', ['A', 'A2', 3]);
+    const [d] = (await poll(b)).devices;
+    const [diff] = d.conflicts;
+    assert.equal(diff.context, 'A → A2');
+    assert.deepEqual(diff.fields, [{ label: '간격(일)', local: '3', remote: '2' }]);
+    await b('resolve', { id: d.id, answers: { [diff.token]: 'remote' } });
+    await settled(a, b);
+    for (const pc of [a, b])
+      assert.deepEqual(await pc('strongLinks'), [{ src: 'A', dest: 'A2', lag: 2 }]);
+  });
+  test('offline edits cannot form a strong cycle and sync resumes after removing one edge', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await a('connectTasks', ['A', 'A2']);
+    await b('connectTasks', ['A2', 'A']);
+    for (const pc of [a, b]) {
+      const [d] = (await pc('poll')).devices;
+      assert.match(d.error, /순환/);
+      assert.equal((await pc('strongLinks')).length, 1);
+    }
+    await b('clearStrong');
+    await settled(b, a, b);
+    assert.deepEqual(await b('strongLinks'), [{ src: 'A', dest: 'A2', lag: 0 }]);
+  });
+  test('concurrent schedule removal and new dependency never leave a dangling endpoint', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await a('removeSecond');
+    await b('connectTasks', ['A', 'A2']);
+    for (const pc of [a, b]) assert.match((await pc('poll')).devices[0].error, /삭제/);
+    assert.equal((await a('dates')).length, 1);
+    assert.equal((await b('dates')).length, 2);
+    assert.deepEqual(await a('strongLinks'), []);
+    await b('clearStrong');
+    await settled(a, b, a);
+    assert.equal((await b('dates')).length, 1);
+  });
+  test('a receiver distinguishes an outstanding local change, agreement and offline state', async (t) => {
+    const [a, b] = await linkedPair(t);
+    assert.equal((await a('info')).personal.devices[0].syncState, 'matched');
+    await a('move', '2026-12-04');
+    assert.notEqual((await a('info')).personal.devices[0].syncState, 'matched');
+    const pending = (await poll(a)).devices[0];
+    assert.equal(pending.syncState, 'pending');
+    await settled(b, a);
+    const synced = (await a('info')).personal.devices[0];
+    assert.equal(synced.syncState, 'matched');
+    assert.ok(synced.matchedAt);
+    await b.stop();
+    const offline = (await poll(a)).devices[0];
+    assert.equal(offline.syncState, 'offline');
+    assert.equal(offline.matchedAt, synced.matchedAt);
+  });
+  test('restore a missing verified upload even with a warm cache and after restarting', async (t) => {
+    const [a, b] = await linkedPair(t);
+    for (const restart of [false, true]) {
+      await b('deleteUpload');
+      if (restart) {
+        await b.stop();
+        await b.restart();
+      }
+      const peer = (await poll(b)).devices[0];
+      assert.equal((await b('read')).length, 1);
+      assert.equal(peer.syncState, 'matched');
+      assert.equal(peer.repaired, 1);
+    }
+    await b('corruptUpload');
+    const d = (await b('poll')).devices[0];
+    assert.equal(d.syncState, 'error');
+    assert.match(d.error, /첨부파일/);
+    assert.equal(await b('uploadByte'), 90);
+    assert.equal(await a('uploadByte'), 65);
+  });
+  test('repair rejects a mismatched source and keeps both PCs untouched', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await b('deleteUpload');
+    await a('clearHashes');
+    await a('corruptUpload');
+    const [d] = (await b('poll')).devices;
+    assert.equal(d.syncState, 'error');
+    assert.match(d.error, /첨부파일/);
+    assert.equal(await b('uploadExists'), false);
+    assert.equal(await a('uploadByte'), 90);
+  });
+  test('a local attachment deletion wins over an older copy without leaving an orphan file', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await b('deleteAttachment');
+    await b('deleteUpload');
+    await settled(b, a, b);
+    assert.equal(await b('uploadExists'), false);
+    assert.equal((await a('inventory')).counts.attachments, 0);
+    assert.equal((await b('inventory')).counts.attachments, 0);
+  });
+  test('a changed report invalidates the previous choice and shows the full new text', async (t) => {
+    const [a, b] = await linkedPair(t);
+    const prefix = '같은 내용 '.repeat(150);
+    await a('writeEntry', ['A', prefix + '수정 1']);
+    await b('writeEntry', ['A', prefix + '수정 2']);
+    const [d] = (await poll(b)).devices;
+    const old = d.conflicts[0];
+    const before = await b('backups');
+    await a('writeEntry', ['A', prefix + '수정 3']);
+    await b('resolve', { id: d.id, answers: { [old.token]: 'remote' } });
+    const [fresh] = (await b('info')).personal.devices[0].conflicts;
+    assert.notEqual(fresh.token, old.token);
+    assert.equal(fresh.context, '2026-12-17 · A');
+    assert.deepEqual(fresh.fields, [
+      { label: '내용', local: prefix + '수정 2', remote: prefix + '수정 3' },
+    ]);
+    assert.equal(await b('backups'), before);
+    assert.deepEqual(await b('bodies', 'A'), [prefix + '수정 2']);
+    await assert.rejects(b('resolve', { id: d.id, answers: { [old.token]: 'remote' } }), /변경/);
+  });
+  test('a failed transaction discards the staged upload and retries cleanly', async (t) => {
+    const [a, b] = await setup(t, ['a', 'b']);
+    await a('seed', { title: 'A', project: 'VnV' });
+    await approve(a, b);
+    await b('failNextCommit');
+    assert.match((await b('poll')).devices[0].error, /commit failure/);
+    assert.equal(await b('uploadExists'), false);
+    assert.deepEqual(await b('read'), []);
+    await settled(b, a);
+    assert.equal((await b('read')).length, 1);
+  });
+  test('a failed decision backup blocks the change until the owner chooses again', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await a('move', '2026-12-08');
+    await b('move', '2026-12-09');
+    const [d] = (await poll(b)).devices;
+    await b('failNextBackup');
+    await b('resolve', { id: d.id, answers: { [d.conflicts[0].token]: 'remote' } });
+    assert.match((await b('info')).personal.devices[0].error, /백업/);
+    assert.equal((await poll(b)).devices[0].syncState, 'conflict');
+    assert.equal((await b('savedDate')).planned_start, '2026-12-09');
+  });
+  test('post-commit notification errors never roll back a published attachment', async (t) => {
+    const [a, b] = await setup(t, ['a', 'b']);
+    await a('seed', { title: 'A', project: 'VnV' });
+    await approve(a, b);
+    await b('notificationFailure');
+    await b('poll');
+    assert.equal((await b('read')).length, 1);
+  });
+  test('divergent restored copies with identical clocks require a field-level decision and backup', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await a('diverge', '2026-12-12');
+    const d = (await poll(b)).devices[0];
+    assert.equal(d.syncState, 'conflict');
+    const [c] = d.conflicts;
+    assert.equal(c.context, 'A');
+    assert.deepEqual(c.fields, [{ label: '시작일', local: '2026-12-17', remote: '2026-12-12' }]);
+    const count = await b('backups');
+    await b('resolve', { id: d.id, answers: { [c.token]: 'remote' } });
+    await settled(a, b);
+    assert.equal(await b('backups'), count + 1);
+    assert.deepEqual(await a('dates'), await b('dates'));
+    assert.equal((await b('savedDate')).planned_start, '2026-12-12');
+  });
   test('every PC can issue and register AL2 without changing its personal identity', async (t) => {
     const [a, b, c] = await setup(t);
     await approve(a, b);
@@ -819,6 +1095,141 @@ if (!isMainThread) {
     await settled(a, b);
     assert.deepEqual(await a('bodies', 'A'), ['정정']);
     assert.equal((await a('sources', 'A')).length, 1);
+  });
+  const texts = async (pc) => ((await pc('sources', 'A')) || []).map((x) => x.text);
+  test('offline correction and independent addition both survive without a choice', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await a('writeEntry', ['A', '정정']);
+    await b('writeEntry', ['A', '추가', true]);
+    await settled(b, a, b);
+    for (const pc of [a, b]) assert.deepEqual(await texts(pc), ['정정', '추가']);
+  });
+  test('offline deletion of an entry survives a restart and additions from a third PC', async (t) => {
+    const [a, b, c] = await setup(t);
+    await a('seed', { title: 'A', project: 'VnV' });
+    await approve(a, b);
+    await settled(b, a);
+    await approve(a, c);
+    await settled(c, a, b, c);
+    await a('writeEntry', ['A', '']);
+    await b('writeEntry', ['A', '추가 B', true]);
+    await c('writeEntry', ['A', '추가 C', true]);
+    await a.stop();
+    await a.restart();
+    await settled(a, b, c, a, b);
+    for (const pc of [a, b, c]) {
+      assert.deepEqual((await texts(pc)).sort(), ['추가 B', '추가 C']);
+      assert.doesNotMatch((await pc('bodies', 'A'))[0], /A/);
+    }
+  });
+  test('choosing between two conflicting corrections keeps both independent additions', async (t) => {
+    const [a, b] = await linkedPair(t);
+    for (const [pc, name] of [
+      [a, '갑'],
+      [b, '을'],
+    ]) {
+      await pc('writeEntry', ['A', name]);
+      await pc('writeEntry', ['A', '추가 ' + name, true]);
+    }
+    const [d] = (await poll(b)).devices;
+    assert.equal(d.conflicts.length, 1);
+    const [conflict] = d.conflicts;
+    assert.deepEqual(conflict.fields, [{ label: '내용', local: '을', remote: '갑' }]);
+    await b('resolve', { id: d.id, answers: { [conflict.token]: 'remote' } });
+    await settled(a, b);
+    for (const pc of [a, b])
+      assert.deepEqual((await texts(pc)).sort(), ['갑', '추가 갑', '추가 을']);
+  });
+  test('a deleted entry and a competing correction require a choice, without losing the next entry', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await a('writeEntry', ['A', '']);
+    await b('writeEntry', ['A', '바뀜']);
+    await b('writeEntry', ['A', '독립 기록', true]);
+    const [d] = (await poll(a)).devices;
+    assert.equal(d.syncState, 'conflict');
+    const [c] = d.conflicts;
+    assert.equal(c.fields[0].local, '삭제됨');
+    await a('resolve', { id: d.id, answers: { [c.token]: 'local' } });
+    await settled(b, a);
+    for (const pc of [a, b]) assert.deepEqual(await texts(pc), ['독립 기록']);
+  });
+  for (const side of ['local', 'remote'])
+    test(
+      'keeping a report edited during deletion also keeps its links, files and comments · ' + side,
+      async (t) => {
+        const [a, b] = await linkedPair(t);
+        await a('annotate', '기존 댓글');
+        await settled(b, a);
+        await a('remove', 'A');
+        await b('writeEntry', ['A', '원본 유지']);
+        const receiver = side === 'local' ? b : a;
+        const [d] = (await poll(receiver)).devices;
+        assert.equal(d.conflicts.length, 1);
+        await receiver('resolve', { id: d.id, answers: { [d.conflicts[0].token]: side } });
+        await settled(a, b, a);
+        for (const pc of [a, b]) {
+          assert.deepEqual(await pc('bodies', 'A'), ['원본 유지']);
+          assert.equal((await pc('read'))[0].file, 'A.txt');
+          assert.deepEqual(await pc('commentAuth'), ['computer']);
+          assert.equal((await pc('inventory')).counts.report_comments, 1);
+        }
+      }
+    );
+  test('a new comment on a deleted report prompts again if it changes before confirmation', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await a('remove', 'A');
+    await b('annotate', '새 댓글');
+    const [d] = (await poll(a)).devices;
+    assert.equal(d.syncState, 'conflict');
+    const old = d.conflicts[0].token;
+    await b('annotate', '추가 댓글');
+    await a('resolve', { id: d.id, answers: { [old]: 'local' } });
+    const [fresh] = (await poll(a)).devices;
+    assert.notEqual(fresh.conflicts[0].token, old);
+    await a('resolve', { id: d.id, answers: { [fresh.conflicts[0].token]: 'local' } });
+    await settled(b, a, b);
+    for (const pc of [a, b]) {
+      const { counts, check } = await pc('inventory');
+      assert.equal(counts.reports, 0);
+      assert.equal(counts.report_comments, 0);
+      assert.deepEqual(await pc('commentAuth'), []);
+      assert.deepEqual(check, []);
+    }
+  });
+  test('the receiving PC can restore a synchronized deletion including the original work and comment links', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await b('annotate', '원본');
+    await settled(a, b);
+    const original = (await b('sources', 'A'))[0];
+    await a('remove', 'A');
+    await settled(b, a);
+    assert.equal((await b('inventory')).counts.reports, 0);
+    await b('restoreLatest');
+    await settled(a, b, a);
+    for (const pc of [a, b]) {
+      assert.equal((await pc('read'))[0].file, 'A.txt');
+      assert.equal((await pc('sources', 'A'))[0].key, original.key);
+      assert.deepEqual(await pc('commentAuth'), ['computer']);
+    }
+  });
+  test('separate entries can be corrected independently and keep the original author', async (t) => {
+    const [a, b] = await linkedPair(t);
+    await b('writeEntry', ['A', '두 번째', true]);
+    await settled(a, b);
+    await a('writeEntry', ['A', '두 번째 수정', false, 1]);
+    await b('writeEntry', ['A', '첫 번째 수정']);
+    await settled(b, a, b);
+    for (const pc of [a, b]) {
+      const parts = await pc('sources', 'A');
+      assert.deepEqual(
+        parts.map((x) => x.text),
+        ['첫 번째 수정', '두 번째 수정']
+      );
+      assert.deepEqual(
+        parts.map((x) => x.machine.hostname),
+        ['VNV-WIN', 'LAB-b']
+      );
+    }
   });
   test('different corrections to the same recorded entry require a choice', async (t) => {
     const [a, b] = await setup(t);

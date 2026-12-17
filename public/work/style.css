@@ -511,6 +511,56 @@ summary {
   margin: 0;
   accent-color: var(--primary);
 }
+.personal-conflicts fieldset {
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.personal-conflicts legend {
+  max-width: 100%;
+  padding: 0 6px;
+  font-weight: 600;
+}
+.conflict-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.conflict-options > div {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  background: var(--panel-2);
+  border-radius: 8px;
+}
+.conflict-options dl {
+  flex: 1;
+  margin: 0 0 12px;
+}
+.conflict-options dt {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.conflict-options dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.conflict-options .personal-toggle {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.conflict-options .personal-toggle:has(:checked) {
+  color: var(--primary);
+  font-weight: 600;
+}
+@media (max-width: 640px) {
+  .conflict-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 #personal-warning {
   width: min(400px, calc(100vw - 32px));
   padding: 22px;

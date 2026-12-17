@@ -185,3 +185,132 @@ test('reference links are order-independent and a true strong cycle is rejected'
     assert.equal((await edge(c, a, 'strong', 400)).error, 'cycle_detected');
   }
 });
+
+test('trash restores report entries, comment ownership, archived bytes and original links together', async () => {
+  const p = await project('report recovery');
+  const sid = await schedule(p.category, 'linked');
+  const r = await report({ schedule_ids: [sid], category_ids: [p.category] }, p.id);
+  const notes = require('../src/projects/personalReports');
+  const parts = [{ at: 100, slot: 8, text: r.body }];
+  notes.store(r.id, r.body, parts);
+  const comment = db
+    .prepare("INSERT INTO report_comments(report_id,author,body) VALUES(?,'someone','detail')")
+    .run(r.id).lastInsertRowid;
+  db.prepare("INSERT INTO project_comment_auth VALUES(?,'source','origin')").run(comment);
+  const attachment = db
+    .prepare(
+      "INSERT INTO attachments(report_id,kind,path,display_name) VALUES(?,'local_path','/tmp/example','doc')"
+    )
+    .run(r.id).lastInsertRowid;
+  const bytes = Buffer.from([0, 1, 255]);
+  db.prepare('INSERT INTO project_originals VALUES(?,?)').run(attachment, bytes);
+  await call('reports/' + r.id, null, p.id, 'DELETE', 204);
+  const id = db.prepare('SELECT max(id) FROM work_trash').pluck().get();
+  await call('work/admin/recover', { id });
+  assert.deepEqual(notes.partsOf(r, 0), parts);
+  assert.equal(
+    db.prepare('SELECT device FROM project_comment_auth WHERE comment=?').pluck().get(comment),
+    'origin'
+  );
+  assert.deepEqual(
+    db.prepare('SELECT content FROM project_originals WHERE attachment=?').pluck().get(attachment),
+    bytes
+  );
+  assert.equal((await call('reports/' + r.id, null, p.id)).schedules[0].id, sid);
+});
+
+test('a trashed report cannot re-enter a frozen project even through All', async () => {
+  const p = await project('frozen recovery');
+  const sid = await schedule(p.category, 'before freeze');
+  const r = await report({ schedule_ids: [sid] });
+  await call('reports/' + r.id, null, null, 'DELETE', 204);
+  const id = db.prepare('SELECT max(id) FROM work_trash').pluck().get();
+  await freeze(p.id);
+  await call('work/admin/recover', { id }, null, 'POST', 400);
+  assert.ok(db.prepare('SELECT 1 FROM work_trash WHERE id=?').get(id));
+  await call('reports/' + r.id, null, null, 'GET', 404);
+});
+
+test('scoped report responses consistently hide schedules and categories from other projects', async () => {
+  const a = await project('scope x'),
+    b = await project('scope y');
+  const x = await schedule(a.category, 'x'),
+    y = await schedule(b.category, 'y');
+  const r = await report({ schedule_ids: [x, y], category_ids: [a.category, b.category] });
+  for (const row of [
+    await call('reports/' + r.id, null, a.id),
+    await call('reports/' + r.id, { body: 'edit' }, a.id, 'PUT'),
+  ]) {
+    assert.deepEqual(
+      row.schedules.map((s) => s.id),
+      [x]
+    );
+    assert.deepEqual(
+      row.categories.map((c) => c.id),
+      [a.category]
+    );
+  }
+  assert.deepEqual(await call('reports?schedule_id=' + y, null, a.id), []);
+  assert.deepEqual(await call('reports?category_id=' + b.category, null, a.id), []);
+  assert.equal((await call('reports/' + r.id)).schedules.length, 2);
+});
+
+test('report moves check the destination dates and stale text cannot erase a newer edit', async () => {
+  const p = await project('reschedule');
+  const first = await schedule(p.category, 'old');
+  const next = await schedule(p.category, 'new', '2026-12-14');
+  const r = await report({ schedule_ids: [first] }, p.id);
+  const url = 'reports/' + r.id;
+  await call(url, { schedule_ids: [next], report_date: '2026-12-14', body: 'latest' }, p.id, 'PUT');
+  await call(url, { schedule_ids: [first], report_date: '2026-12-14' }, p.id, 'PUT', 400);
+  await call(url, { body: 'older', base_body: 'original' }, p.id, 'PUT', 409);
+  const row = await call(url);
+  assert.equal(row.body, 'latest');
+  assert.equal(row.report_date, '2026-12-14');
+  assert.equal(row.schedules[0].id, next);
+});
+
+test('a change to a different report field cannot silently restore old dates, tags or project links', async () => {
+  const p = await project('protect original'),
+    outside = await project('unrelated report');
+  const other = await schedule(outside.category, 'foreign');
+  const extra = (await call('categories', { name: 'second' }, p.id)).id;
+  const r = await report({ category_ids: [p.category] }, p.id);
+  const url = 'reports/' + r.id;
+  await call(url, { schedule_ids: [other] }, null, 'PUT', 409);
+  await call(url, { category_ids: [extra], report_date: '2026-12-03' }, p.id, 'PUT');
+  await call(url, { category_ids: [], base_category_ids: [p.category] }, p.id, 'PUT', 409);
+  await call(url, { report_date: '2026-12-04', base_report_date: '2026-12-01' }, p.id, 'PUT', 409);
+  const row = await call(url, { body: 'body only', base_body: r.body }, p.id, 'PUT');
+  assert.equal(row.report_date, '2026-12-03');
+  assert.deepEqual(
+    row.categories.map((c) => c.id),
+    [extra]
+  );
+  assert.deepEqual(row.schedules, []);
+});
+
+test('a stale delete cannot discard new report comments, attachments or outside project links',async()=>{
+  const a=await project('delete stale'),b=await project('delete foreign');
+  const x=await schedule(a.category,'seen'),y=await schedule(b.category,'other');
+  const r=await report({schedule_ids:[x,y]});
+  const url='reports/'+r.id;
+  const opened=async()=>{
+    const row=await call(url,null,a.id);
+    assert.match(row.deleteVersion,/^[a-f0-9]{64}$/);
+    return {deleteVersion:row.deleteVersion,attachment_ids:row.attachments.map(a=>a.id)};
+  };
+  const before=await opened();
+  db.prepare("INSERT INTO report_comments(report_id,author,body) VALUES(?,'owner','new')").run(r.id);
+  await call(url,before,a.id,'DELETE',409);
+  const commented=await opened();
+  const file=new FormData();
+  file.append('file',new Blob(['important']),'saved.txt');
+  await call(url+'/attachments/upload',file,a.id);
+  await call(url,commented,a.id,'DELETE',409);
+  const uploaded=await opened();
+  db.prepare('DELETE FROM report_schedules WHERE report_id=? AND schedule_id=?').run(r.id,y);
+  await call(url,uploaded,a.id,'DELETE',409);
+  assert.equal((await call(url)).attachments.length,1);
+  await call(url,await opened(),a.id,'DELETE',204);
+});

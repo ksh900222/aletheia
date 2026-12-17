@@ -11,47 +11,65 @@ function machineLabel(machine) {
   return `<span class="machine-details"><strong>${esc(hostname || '기기 정보 대기 중')}</strong>
     ${os ? '<span>' + esc(os) + '</span>' : ''}<span>${esc(ip || '연결 IP 확인 중')}</span><small>ID ${esc(id)}</small></span>`;
 }
+const syncLabels = {
+  matched: '자료 일치',
+  pending: '상대 PC 반영 대기',
+  checking: '일치 여부 확인 중',
+  offline: '연결 대기 중',
+  conflict: '선택 필요',
+  error: '동기화 보류',
+  incoming: '받은 요청',
+  waiting: '발급 PC 승인 대기',
+};
+const localTime = (at) => esc(new Date(at).toLocaleString('ko-KR'));
+function comparison(group, d) {
+  if (!d.conflicts?.length) return '';
+  const machine = { local: group.computer, remote: d.computer };
+  return `<form class="personal-conflicts" data-device="${d.id}">
+    <p>서로 다른 자료 ${d.conflicts.length}건을 확인하세요. 각 항목에서 유지할 쪽을 선택하면 이 PC에 백업한 뒤 동기화합니다.</p>
+    ${d.conflicts.some((c) => c.entry) ? '<p class="note">리포트는 서로 다르게 수정한 기록만 선택하세요. 별도로 추가한 기록은 양쪽 모두 남습니다.</p>' : ''}
+    ${d.conflicts
+      .map(
+        (c) => `<fieldset>
+      <legend>${esc(c.title)}${c.context ? ' · ' + esc(c.context) : ''}</legend>
+      <div class="conflict-options">${c.options
+        .map((o) => {
+          const side = o.value;
+          const pc = machine[side];
+          return `<div>
+          <strong>${side === 'local' ? '이 PC' : '상대 PC'} · ${esc(pc.hostname || pc.id)}</strong>
+          <dl>${c.fields.map((field) => `<dt>${esc(field.label)}</dt><dd>${esc(field[side])}</dd>`).join('')}</dl>
+          <label class="personal-toggle"><input required type="radio" name="${esc(c.token)}" value="${esc(side)}">${esc(o.label)}</label>
+        </div>`;
+        })
+        .join('')}</div>
+    </fieldset>`
+      )
+      .join('')}
+    <button type="button" class="main" data-resolve="${d.id}">선택한 내용으로 동기화</button>
+  </form>`;
+}
 function personalList(group) {
   if (!group?.devices?.length) return '';
   const linked = group.devices.filter((d) => d.state === 'approved');
   return box(
-    '내 컴퓨터' + (group.name ? ' · ' + esc(group.name) : ''),
+    '내 컴퓨터' + (group.name ? ' · ' + group.name : ''),
     `<div class="pair"><span class="ok">이 PC</span>${machineLabel(group.computer)}
+      <button id="poll-personal">지금 동기화</button>
       ${linked.length > 1 ? `<button data-personal data-leave data-forget="${linked[0].id}">이 PC 분리</button>` : ''}</div>` +
       group.devices
         .map((d) => {
           const incoming = d.state === 'incoming',
             approved = d.state === 'approved';
-          const status = d.conflicts?.length
-            ? '선택 필요'
-            : d.error ||
-              (incoming
-                ? '받은 요청'
-                : !approved
-                  ? '발급 PC 승인 대기'
-                  : d.online
-                    ? '연결됨'
-                    : '동기화 대기');
           return `<div class="net-edge"><div class="pair">${machineLabel(d.computer)}
-      <span class="${d.online && !d.error && !d.conflicts ? 'ok' : 'gold'}">${esc(status)}</span>
+      <strong class="sync-state ${d.syncState === 'matched' ? 'ok' : 'gold'}">${esc(syncLabels[d.syncState])}</strong>
       <span>확인 번호 <b>${esc(d.number)}</b></span>
       ${incoming ? `<button class="main" data-personal data-approve="${d.id}">내 컴퓨터 승인</button>` : ''}
-      <button data-personal data-forget="${d.id}" ${approved ? '' : 'data-cancel'}>${approved ? '연결 해제' : incoming ? '거절' : '요청 취소'}</button>
-      ${d.last ? `<small>최근 수신 ${esc(new Date(d.last).toLocaleString('ko-KR'))}</small>` : ''}</div>
-      ${
-        d.conflicts?.length
-          ? `<form class="personal-conflicts">
-        <p>서로 다른 자료를 확인하고 항목마다 선택하세요. 선택을 마칠 때까지 이번 동기화를 보류합니다.</p>
-        ${d.conflicts
-          .map(
-            (c) => `<fieldset><legend>${esc(c.title)}</legend>
-          <p>이 PC · ${esc(c.local)}</p><p>상대 PC · ${esc(c.remote)}</p>
-          <div class="pair">${c.options.map((o) => `<label class="personal-toggle"><input required type="radio" name="${esc(c.token)}" value="${o.value}">${esc(o.label)}</label>`).join('')}</div></fieldset>`
-          )
-          .join('')}
-        <button type="button" data-resolve="${d.id}">선택한 내용으로 동기화</button></form>`
-          : ''
-      }</div>`;
+      <button data-personal data-forget="${d.id}" ${approved ? '' : 'data-cancel'}>${approved ? '연결 해제' : incoming ? '거절' : '요청 취소'}</button></div>
+      ${d.matchedAt ? `<small>마지막 일치 확인 · ${localTime(d.matchedAt)}</small>` : ''}
+      ${d.repaired ? `<p class="note">첨부파일 ${d.repaired}개 복구 · ${localTime(d.repairedAt)}</p>` : ''}
+      ${d.syncState === 'error' ? `<p class="warn">${esc(d.error)}</p>` : ''}
+      ${comparison(group, d)}</div>`;
         })
         .join('')
   );
@@ -153,13 +171,15 @@ export function devices() {
     const html = list(network);
     if (last !== html) {
       const chosen = Array.from(panel.querySelectorAll('input:checked'), (input) => [
+        input.form.dataset.device,
         input.name,
         input.value,
       ]);
       panel.innerHTML = html;
       for (const input of panel.querySelectorAll('.personal-conflicts input')) {
         input.checked = chosen.some(
-          ([name, value]) => name === input.name && value === input.value
+          ([device, name, value]) =>
+            device === input.form.dataset.device && name === input.name && value === input.value
         );
       }
       last = html;
@@ -304,7 +324,7 @@ export function devices() {
       const result = await post('forget', { id: forget, leave });
       if (result.offline)
         msg('이 기기에서 연결을 해제했습니다. 상대에게는 해제 사실이 전달되지 않았습니다.');
-    } else if (btn.id === 'poll-devices') await post('poll');
+    } else if (btn.id === 'poll-devices' || btn.id === 'poll-personal') await post('poll');
     await update();
   });
 }

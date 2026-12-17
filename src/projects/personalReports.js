@@ -19,7 +19,11 @@ function valid(parts) {
         x.at < 8640000000000000 - 32400000 &&
         Number.isSafeInteger(x.slot) &&
         x.slot >= 0 &&
-        typeof x.text === 'string'
+        typeof x.text === 'string' &&
+        (x.prior === undefined ||
+          (Array.isArray(x.prior) &&
+            x.prior.length <= 32 &&
+            x.prior.every((key) => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key))))
     )
   );
 }
@@ -29,6 +33,7 @@ function displayTime(at) {
 // Keep machine information out of the text used by team sharing, copies and archives.
 function render(parts, legacy = false) {
   return parts
+    .filter((part) => part.text)
     .map(({ at, slot, text }) => {
       const pc = slot < 26 ? String.fromCharCode(65 + slot) : String(slot + 1);
       const suffix = legacy ? ' · ' + pc + '컴퓨터' : '';
@@ -41,12 +46,42 @@ function render(parts, legacy = false) {
 function visibleBody(body, parts) {
   return parts.length && body === render(parts, true) ? render(parts) : body;
 }
-const entryKey = ({ at, slot, text }) => digest(JSON.stringify([at, slot, text]));
+const entryKey = ({ at, slot, text, prior }) =>
+  digest(JSON.stringify(prior ? [at, slot, text, prior] : [at, slot, text]));
+// Keep only revision fingerprints. Empty text is a deletion marker which
+// never appears in the editor, team feed or generated report body.
+function revise(part, text, other) {
+  const prior = [
+    entryKey(part),
+    ...(other ? [entryKey(other)] : []),
+    ...(part.prior || []),
+    ...(other?.prior || []),
+  ];
+  return { at: part.at, slot: part.slot, text, prior: [...new Set(prior)].slice(0, 32) };
+}
+// Equal text may have reached the two devices through different edits.
+function sameText(a, b) {
+  const left = entryKey(a),
+    right = entryKey(b);
+  if (left === right || a.prior?.includes(right)) return a;
+  if (b.prior?.includes(left)) return b;
+  return left < right ? revise(a, a.text, b) : revise(b, b.text, a);
+}
+function newEntry(parts, slot, text) {
+  const used = new Set(parts.filter((p) => p.slot === slot).map((p) => p.at));
+  let at = Date.now();
+  while (used.has(at)) at++;
+  return { at, slot, text };
+}
+function bodyOf(parts) {
+  const visible = parts.filter((p) => p.text);
+  return visible.length > 1 ? render(visible) : visible[0]?.text || '';
+}
 const byTime = (x, y) => x.at - y.at || x.slot - y.slot;
 // 0.2.22 could store multiple copies of one plain body in the editor's
 // metadata. Do not collapse repeated lines inside a real multi-entry report.
 function originalParts(body, parts) {
-  if (parts.length > 1 && parts.every((x) => x.text === body))
+  if (body && parts.length > 1 && parts.every((x) => x.text === body))
     return [parts.reduce((a, b) => (byTime(a, b) <= 0 ? a : b))];
   return parts;
 }
@@ -62,7 +97,8 @@ function ownerView() {
     if (!saved || saved.digest !== digest(report.body)) return;
     const stored = JSON.parse(saved.parts);
     if (!valid(stored) || !stored.length) return;
-    const parts = originalParts(report.body, stored);
+    const parts = originalParts(report.body, stored).filter((part) => part.text);
+    if (!parts.length) return;
     return {
       body: visibleBody(report.body, parts),
       personalSources: parts.map((part) => ({
@@ -91,7 +127,7 @@ function combine(a, b) {
     (x, y) => x.at - y.at || x.slot - y.slot || (x.text < y.text ? -1 : 1)
   );
 }
-function merge(a, b) {
+function merge(a, b, decide) {
   if (!a || !b || a.report_date !== b.report_date) return;
   const left = originalParts(a.body, a.parts);
   const right = originalParts(b.body, b.parts);
@@ -109,19 +145,39 @@ function merge(a, b) {
     const original = takeLeft ? a : b;
     return {
       ...original,
-      parts: takeLeft ? left : right,
+      parts: (takeLeft ? left : right).map((part, i) =>
+        byTime(left[i], right[i]) === 0 ? sameText(left[i], right[i]) : part
+      ),
       created_at: a.created_at < b.created_at ? a.created_at : b.created_at,
       updated_at: a.updated_at < b.updated_at ? a.updated_at : b.updated_at,
       exclude_from_team: Math.max(a.exclude_from_team, b.exclude_from_team),
     };
   }
-  // Corrections preserve the original slot and instant. Different changes
-  // to that entry need the owner's decision. Independent saves still append.
-  const identity = (x) => x.slot + '/' + x.at;
-  const texts = new Map(left.map((x) => [identity(x), x.text]));
-  if (right.some((x) => texts.has(identity(x)) && texts.get(identity(x)) !== x.text)) return;
-  const parts = combine(left, right);
-  const body = a.body === b.body ? a.body : render(parts);
+  // An independent append must survive a correction to a different entry.
+  // Older copies without enough history still require an explicit choice.
+  const identity = (part) => part.slot + '/' + part.at;
+  const entries = new Map(left.map((part) => [identity(part), part]));
+  if (entries.size !== left.length || new Set(right.map(identity)).size !== right.length) return;
+  for (const incoming of right) {
+    const id = identity(incoming);
+    const current = entries.get(id);
+    if (!current || incoming.prior?.includes(entryKey(current))) {
+      entries.set(id, incoming);
+      continue;
+    }
+    if (current.prior?.includes(entryKey(incoming))) continue;
+    if (current.text === incoming.text) {
+      entries.set(id, sameText(current, incoming));
+      continue;
+    }
+    if (!decide) return;
+    const choice = decide(current, incoming, displayTime(current.at));
+    if (!choice) continue;
+    const keep = choice === 'local' ? current : incoming;
+    entries.set(id, revise(keep, keep.text, choice === 'local' ? incoming : current));
+  }
+  const parts = [...entries.values()].sort(byTime);
+  const body = bodyOf(parts);
   if (body.length > 100000) return;
   return {
     ...a,
@@ -146,11 +202,11 @@ function record(id, body, existing, base) {
     return;
   }
   const parts = combine(
-    stale || appended ? old : [],
-    text ? [{ at: Date.now(), slot: p.slot, text }] : []
+    stale || appended ? old : old.map((part) => (part.text ? revise(part, '') : part)),
+    text ? [newEntry(old, p.slot, text)] : []
   );
   if (stale) {
-    body = render(parts);
+    body = bodyOf(parts);
     if (body.length > 100000) throw Error('리포트 병합 후 길이가 제한을 초과합니다.');
     db.prepare('UPDATE reports SET body=? WHERE id=?').run(body, id);
   }
@@ -180,11 +236,11 @@ function edit(report, input) {
     const key = entryKey(part);
     const text = changes.get(key) ?? part.text;
     changes.delete(key);
-    if (text) next.push({ ...part, text });
+    next.push(text === part.text ? part : revise(part, text));
   }
   if (changes.size) return;
-  if (input.append) next.push({ at: Date.now(), slot: profile.slot, text: input.append });
+  if (input.append) next.push(newEntry(next, profile.slot, input.append));
   next.sort((a, b) => a.at - b.at || a.slot - b.slot);
-  return { body: next.length > 1 ? render(next) : next[0]?.text || '', parts: next };
+  return { body: bodyOf(next), parts: next };
 }
 module.exports = { record, partsOf, merge, valid, store, ownerView, edit };

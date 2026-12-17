@@ -21,13 +21,21 @@ router.get('/', (req, res) =>
       .all()
       .map((a) => ({
         ...a,
-        projects: db.prepare('SELECT project FROM viewer_projects WHERE account=?').pluck().all(a.name),
+        projects: db
+          .prepare('SELECT project FROM viewer_projects WHERE account=?')
+          .pluck()
+          .all(a.name),
       })),
     trash: db.prepare('SELECT id,label,kind,created FROM work_trash ORDER BY id DESC').all(),
     backups: db.memory ? { items: [] } : vault.list(),
     peers: cache
       .getAllPeerStates()
-      .map(({ name, status, lastSuccessAt, lastError }) => ({ name, status, lastSuccessAt, lastError })),
+      .map(({ name, status, lastSuccessAt, lastError }) => ({
+        name,
+        status,
+        lastSuccessAt,
+        lastError,
+      })),
   })
 );
 router.post('/updates', (req, res) => {
@@ -63,7 +71,14 @@ router.post(
   run(() => {
     if (process.env.TEAM_SETTINGS_JSON || process.env.TEAM_PEERS_DB)
       throw Error('사용자 지정 경로는 별도로 백업해주세요.');
-    return vault.create(db, require('../team/peerStore').db);
+    return vault.create(db, require('../team/peerStore').db, { purpose: 'manual' });
+  })
+);
+router.post(
+  '/verify-backup',
+  run(({ id }) => {
+    if (db.memory) throw Error('기본 데이터 경로에서만 검사할 수 있습니다.');
+    vault.verify(id);
   })
 );
 router.post(

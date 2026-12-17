@@ -46,7 +46,10 @@ test('category restoration preserves original baseline and links', () => {
   trash.capture('categories', 1);
   db.exec('DELETE FROM categories');
   trash.restore(1);
-  assert.equal(db.prepare('SELECT external FROM work_links WHERE schedule_id=1').get().external, 'key');
+  assert.equal(
+    db.prepare('SELECT external FROM work_links WHERE schedule_id=1').get().external,
+    'key'
+  );
   assert.equal(
     db.prepare('SELECT baseline_end FROM schedule_tracking').get().baseline_end,
     '2026-01-02'
@@ -100,4 +103,55 @@ test('offline cache survives restart and detects revision rollback', async (t) =
   assert.equal(cache.getPeerState(peer.name).version, 'epoch:3');
   await sync.syncPeer(peer, true);
   assert.equal(cache.getPeerState(peer.name).version, 'epoch:1');
+});
+
+test('restoring a snapshot clears active personal connections but keeps author history and unrelated peer data', (t) => {
+  const Database = require('better-sqlite3');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'aletheia-restore-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'data'));
+  const file = (name) => path.join(dir, 'data', name);
+  const planner = new Database(file('planner.db'));
+  planner.exec(`CREATE TABLE personal_devices(id TEXT PRIMARY KEY);
+  CREATE TABLE personal_pairings(device TEXT REFERENCES personal_devices(id) ON DELETE CASCADE);
+  CREATE TABLE personal_machines(device TEXT REFERENCES personal_devices(id) ON DELETE CASCADE);
+  CREATE TABLE personal_versions(entity TEXT);
+  INSERT INTO personal_devices VALUES('revoked');
+  INSERT INTO personal_pairings VALUES('revoked');
+  INSERT INTO personal_machines VALUES('revoked');
+  INSERT INTO personal_versions VALUES('history');`);
+  const v = require('../src/work/vault')(dir);
+  const old = v.create(planner);
+  const peers = new Database(file('team_peers.db'));
+  peers.exec("CREATE TABLE peers(name TEXT);INSERT INTO peers VALUES('team')");
+  peers.close();
+  const linked = v.create(planner, undefined, { purpose: 'conflict' });
+  planner.close();
+  v.stage(old.id);
+  v.apply();
+  const restored = new Database(file('planner.db'), { readonly: true });
+  try {
+    for (const table of ['personal_devices', 'personal_pairings', 'personal_machines'])
+      assert.equal(
+        restored
+          .prepare('SELECT count(*) FROM ' + table)
+          .pluck()
+          .get(),
+        0
+      );
+    assert.equal(restored.prepare('SELECT entity FROM personal_versions').pluck().get(), 'history');
+  } finally {
+    restored.close();
+  }
+  assert.ok(fs.existsSync(file('team_peers.db')));
+  assert.equal(v.list().items.find((b) => b.id === linked.id).purpose, 'conflict');
+  assert.ok(fs.existsSync(path.join(file('vault'), linked.id, 'data', 'team_peers.db')));
+  v.stage(linked.id);
+  v.apply();
+  const copy = new Database(file('team_peers.db'), { readonly: true });
+  try {
+    assert.equal(copy.prepare('SELECT name FROM peers').pluck().get(), 'team');
+  } finally {
+    copy.close();
+  }
 });

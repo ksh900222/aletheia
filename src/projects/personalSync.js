@@ -3,6 +3,7 @@ const { check } = require('./model');
 const fs = require('node:fs');
 const path = require('node:path');
 const rows = require('./personalRows');
+const dependencies = require('./personalDependencies');
 const { hash } = rows;
 const folder =
   (db.memory && process.env.ALETHEIA_TEST_UPLOADS) ||
@@ -16,9 +17,14 @@ function reset() {
   cache = null;
   fileIndex.clear();
 }
-function checksum(file) {
-  const stat = fs.statSync(file);
-  const key = [stat.size, stat.ino, stat.mtimeMs, stat.ctimeMs].join('/');
+function fileStat(file) {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  check(!stat || stat.isFile(), '일반 첨부파일만 동기화할 수 있습니다.');
+  return stat;
+}
+function checksum(file, stat = fileStat(file)) {
+  check(stat, '첨부파일을 찾을 수 없습니다.');
+  const key = [stat.size, stat.ino, stat.mtimeNs, stat.ctimeNs].join('/');
   if (fileIndex.get(file)?.key === key) return fileIndex.get(file).id;
   check(stat.size <= maxFile, '첨부파일의 크기를 확인하세요.');
   const id = hash(fs.readFileSync(file));
@@ -35,10 +41,7 @@ function filename(name) {
       !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name),
     '첨부파일 이름을 확인하세요.'
   );
-  const file = path.join(folder, name);
-  if (fs.existsSync(file))
-    check(fs.lstatSync(file).isFile(), '일반 첨부파일만 동기화할 수 있습니다.');
-  return file;
+  return path.join(folder, name);
 }
 function uploads(entries) {
   // Inbound task attachments refer to the sender's server, not our uploads folder.
@@ -51,32 +54,82 @@ function uploads(entries) {
     if (x.row?.kind !== 'upload') continue;
     const kind = JSON.parse(x.entity)[0];
     if (kind !== 'attachments' && kind !== 'task_request_attachments') continue;
-    filename(x.row.path);
+    const file = filename(x.row.path);
     if (kind === 'attachments' || outbound.has(x.row.task_request_id)) names.add(x.row.path);
+    else fileStat(file);
   }
   return names;
 }
-function snapshot(p) {
-  if (cache?.stamp === changes.get() && cache.gid === p.gid) return cache;
+// File bytes can change outside SQLite. Keep the first known hash locally,
+// even across restarts, and never use a different copy to replace it.
+const known = db.prepare('SELECT digest FROM personal_file_hashes WHERE name=?').pluck();
+const remember = db.prepare('INSERT INTO personal_file_hashes(name,digest) VALUES(?,?)');
+function verify(name, id) {
+  const expected = known.get(name);
+  check(
+    !expected || id === expected,
+    '첨부파일 내용이 이전과 다릅니다. 원본을 확인하세요. · ' + name
+  );
+  if (!expected) remember.run(name, id);
+}
+function currentRevision() {
+  return cache?.stamp === changes.get() ? cache.rev : undefined;
+}
+function snapshot(p, allowRepair = false) {
+  if (currentRevision() && cache.gid === p.gid) {
+    const previous = cache;
+    cache = null;
+    if (
+      previous.files.every(({ name, id }) => {
+        const file = filename(name);
+        const stat = fileStat(file);
+        return stat && checksum(file, stat) === id;
+      })
+    ) {
+      cache = previous;
+      return cache;
+    }
+  }
+  cache = null;
   const entries = db.transaction(() => rows.scan(p.slot))();
   const files = [],
+    missing = new Set(),
     byHash = new Map();
   for (const name of [...uploads([...entries.values()])].sort()) {
     const file = filename(name);
-    check(fs.existsSync(file), '첨부파일을 찾을 수 없습니다.');
-    const size = fs.statSync(file).size;
-    check(size <= maxFile);
-    const id = checksum(file);
-    files.push({ name, id, size });
+    const stat = fileStat(file);
+    if (!stat) {
+      check(
+        allowRepair && known.get(name),
+        '첨부파일을 찾을 수 없습니다. 백업 또는 다른 PC에서 원본을 확인하세요. · ' + name
+      );
+      missing.add(name);
+      continue;
+    }
+    const id = checksum(file, stat);
+    files.push({ name, id, size: Number(stat.size) });
     byHash.set(id, name);
   }
-  const data = Buffer.from(
-    JSON.stringify({
-      entries: [...entries.values()].sort((a, b) => (a.entity < b.entity ? -1 : 1)),
-      files,
-    })
-  );
-  cache = { gid: p.gid, stamp: changes.get(), byHash, data, rev: hash(data) };
+  db.transaction(() => {
+    for (const { name, id } of files) verify(name, id);
+  })();
+  if (missing.size) return { missing };
+  // Newly scanned entries and entries reloaded from SQLite can have different
+  // property order. Compare a stable representation on all personal devices.
+  const ordered = [...entries.values()]
+    .sort((a, b) => (a.entity < b.entity ? -1 : 1))
+    .map(({ entity, digest, clock, row }) => ({
+      entity,
+      digest,
+      clock: Object.fromEntries(
+        Object.keys(clock)
+          .sort()
+          .map((k) => [k, clock[k]])
+      ),
+      row,
+    }));
+  const data = Buffer.from(JSON.stringify({ entries: ordered, files }));
+  cache = { gid: p.gid, stamp: changes.get(), files, byHash, data, rev: hash(data) };
   return cache;
 }
 function metadata(p) {
@@ -94,7 +147,9 @@ function chunk({ rev, part, offset, file }) {
   if (part === 'rows')
     return { data: cache.data.subarray(offset, offset + block).toString('base64') };
   check(part === 'file' && cache.byHash.has(file));
-  const fd = fs.openSync(filename(cache.byHash.get(file)), 'r');
+  const source = filename(cache.byHash.get(file));
+  check(checksum(source) === file, '전송 중 첨부파일이 변경되었습니다.');
+  const fd = fs.openSync(source, 'r');
   try {
     const buf = Buffer.alloc(block);
     return { data: buf.subarray(0, fs.readSync(fd, buf, 0, block, offset)).toString('base64') };
@@ -115,31 +170,6 @@ async function download(request, rev, size, file) {
   check(hash(data) === (file || rev), '전송 중 자료가 변경되어 다시 시도합니다.');
   return data;
 }
-function describe(row) {
-  if (!row) return '삭제됨';
-  const fields = {
-    title: '제목',
-    body: '내용',
-    planned_start: '시작일',
-    planned_end: '종료일',
-    updated_at: '수정 시각',
-    description: '설명',
-    report_date: '업무일',
-    name: '이름',
-    status: '상태',
-    priority: '우선순위',
-    created_at: '작성 시각',
-    color: '색상',
-  };
-  const text = Object.entries(row)
-    .filter(
-      ([k, v]) =>
-        v !== null && !['id', 'uid', 'content', 'snapshot', 'overview', 'rev', 'parts'].includes(k)
-    )
-    .map(([k, v]) => (fields[k] || k) + ' ' + v)
-    .join(' · ');
-  return text.slice(0, 700);
-}
 const labels = {
   projects: '프로젝트',
   schedules: '일정',
@@ -155,14 +185,13 @@ function choose(
   answers,
   title,
   token,
-  local,
-  remote,
+  detail,
   opts = ['이 PC 자료 유지', '상대 PC 자료 사용']
 ) {
   token = hash(JSON.stringify(token));
   const options = opts.map((label, i) => ({ label, value: ['local', 'remote'][i] }));
   if (!options.some((x) => x.value === answers?.[token]))
-    conflicts.push({ title, token, local, remote, options });
+    conflicts.push({ title, token, ...detail, options });
   return answers?.[token];
 }
 // Equal numeric IDs alone never establish that two pre-existing records are
@@ -183,8 +212,7 @@ function bootstrap(remote, ids, p, conflicts, answers) {
         answers,
         '같은 이름의 프로젝트 · ' + r.name,
         [namesake, x],
-        '이 PC · ' + namesake.name,
-        '발급 PC · ' + r.name,
+        { fields: [{ label: '프로젝트 이름', local: namesake.name, remote: r.name }] },
         ['별도 프로젝트로 유지', '한 프로젝트로 합치기']
       );
       if (!answer) continue;
@@ -224,44 +252,116 @@ function mergeClock(a, b) {
 // The entity identity has already matched. Compare every business field,
 // including links and null values, never just a title or local row number.
 // Keep full row digests on the wire so older peers still validate the data.
-function reconcile(kind, a, b, firstPair) {
+function reconcile(kind, a, b, firstPair, decideEntry) {
   if (!a || !b) return;
   if (kind === 'reports') {
-    if (!firstPair || a.body === b.body) return require('./personalReports').merge(a, b);
+    if (!firstPair || a.body === b.body)
+      return require('./personalReports').merge(a, b, decideEntry);
     return;
   }
-  if (!['schedules', 'categories', 'collab_links'].includes(kind)) return;
+  if (!['schedules', 'categories', 'collab_links', 'dependencies'].includes(kind)) return;
   if (
     Object.keys(a).some((key) => key !== 'updated_at' && key !== 'created_at' && a[key] !== b[key])
   )
     return;
-  return {
-    ...a,
-    created_at: a.created_at < b.created_at ? a.created_at : b.created_at,
-    updated_at: a.updated_at < b.updated_at ? a.updated_at : b.updated_at,
-  };
+  const original = { ...a };
+  for (const field of ['created_at', 'updated_at'])
+    if (b[field] < a[field]) original[field] = b[field];
+  return original;
 }
 function merge(p, entries, { initial, resume, answers }) {
   const ids = rows.mapping(p.slot),
     conflicts = [];
   if (initial && !resume) {
     bootstrap(entries, ids, p, conflicts, answers);
-    if (conflicts.length) return conflicts;
+    if (conflicts.length) return { conflicts };
   }
   if (initial)
     db.prepare('UPDATE projects SET alias=?,rev=rev+1 WHERE alias<>?').run(p.name, p.name);
   const current = rows.scan(p.slot, ids),
-    incoming = [];
+    incoming = new Map();
+  const original = initial && !resume ? uploads([...current.values()]) : null;
+  let comparison;
+  function compare(a, b) {
+    comparison ??= require('./personalConflict')(current, entries);
+    return comparison(a, b);
+  }
+  function accept(next) {
+    if (current.get(next.entity)?.digest === next.digest) rows.save(next);
+    else incoming.set(next.entity, next);
+    current.set(next.entity, next);
+  }
+  const reportDecisions = require('./personalReportLinks')(
+    current,
+    entries,
+    dominates,
+    (local, remote, token, files, comments) => {
+      const detail = compare(local.row, remote.row);
+      for (const [label, values] of [
+        ['첨부파일', files],
+        ['댓글', comments],
+      ]) {
+        if (!values.length) continue;
+        const text = values.join('\n');
+        detail.fields.push({
+          label,
+          local: local.row ? text : '삭제됨',
+          remote: remote.row ? text : '삭제됨',
+        });
+      }
+      const keep = '리포트와 연결 자료 유지',
+        drop = '리포트와 연결 자료 삭제';
+      return choose(
+        conflicts,
+        answers,
+        labels.reports,
+        token,
+        detail,
+        local.row ? [keep, drop] : [drop, keep]
+      );
+    }
+  );
+  if (conflicts.length) return { conflicts };
+  for (const { entity, row, digest, localClock, remoteClock } of reportDecisions.values()) {
+    const clock = mergeClock(localClock, remoteClock);
+    clock[p.slot] = (clock[p.slot] || 0) + 1;
+    accept({ entity, row, digest, clock });
+  }
   for (const x of entries) {
+    if (reportDecisions.has(x.entity)) continue;
     const local = current.get(x.entity);
-    if (local && dominates(local.clock, x.clock)) continue;
+    const localAhead = local && dominates(local.clock, x.clock);
+    const remoteAhead = local && dominates(x.clock, local.clock);
+    // Restored copies can reuse the same clock for different values.
+    if (localAhead && (!remoteAhead || local.digest === x.digest)) continue;
     let next = x;
-    if (local && !dominates(x.clock, local.clock)) {
+    if (local && (localAhead || !remoteAhead)) {
       const clock = mergeClock(local.clock, x.clock);
       if (x.digest !== local.digest) {
         const t = JSON.parse(x.entity)[0];
-        const combined = reconcile(t, local.row, x.row, initial && !resume);
+        let entryDecision = false;
+        const before = conflicts.length;
+        const combined = reconcile(t, local.row, x.row, initial && !resume, (a, b, time) => {
+          entryDecision = true;
+          let { context } = compare(local.row, x.row);
+          if (local.row.parts.length > 1 || x.row.parts.length > 1) context += ' · ' + time;
+          const detail = {
+            context,
+            entry: true,
+            fields: [{ label: '내용', local: a.text || '삭제됨', remote: b.text || '삭제됨' }],
+          };
+          return choose(
+            conflicts,
+            answers,
+            labels.reports,
+            [local.entity, local.digest, local.clock, x.digest, x.clock, a.slot, a.at],
+            detail,
+            [a.text ? '이 기록 유지' : '기록 삭제', b.text ? '상대 기록 사용' : '기록 삭제']
+          );
+        });
+        if (conflicts.length > before) continue;
         if (combined) {
+          if (localAhead || entryDecision) clock[p.slot] = (clock[p.slot] || 0) + 1;
           next = { ...x, row: combined, digest: rows.digest(combined) };
         } else {
           const decision = choose(
@@ -269,8 +369,7 @@ function merge(p, entries, { initial, resume, answers }) {
             answers,
             labels[t] || t,
             [local.entity, local.digest, local.clock, x.digest, x.clock],
-            describe(local.row),
-            describe(x.row)
+            compare(local.row, x.row)
           );
           if (!decision) continue;
           clock[p.slot] = (clock[p.slot] || 0) + 1;
@@ -279,12 +378,21 @@ function merge(p, entries, { initial, resume, answers }) {
       }
       next = { ...next, clock };
     }
-    current.set(x.entity, next);
-    if (local?.digest === next.digest) rows.save(next);
-    else incoming.push(next);
+    accept(next);
   }
-  if (conflicts.length) return conflicts;
-  rows.apply(incoming, ids, p);
+  if (conflicts.length) return { conflicts };
+  const edges = dependencies.reconcileLinks(current, incoming, p.slot, (a, b) => {
+    return choose(
+      conflicts,
+      answers,
+      labels.dependencies,
+      [a.entity, a.digest, a.clock, b.entity, b.digest, b.clock],
+      compare(a.row, b.row)
+    );
+  });
+  if (conflicts.length) return { conflicts };
+  dependencies.validate(current, edges);
+  rows.apply(incoming.values(), ids, p);
   // SQLite cascades must never silently discard a separate offline edit.
   const actual = rows.scan(p.slot, ids);
   for (const [key, x] of current)
@@ -292,11 +400,12 @@ function merge(p, entries, { initial, resume, answers }) {
       actual.get(key)?.digest === x.digest,
       '삭제와 연결된 자료 변경이 겹쳐 동기화를 보류했습니다. 두 PC의 연결된 자료를 확인하세요.'
     );
-  return [];
+  return { conflicts, original, wanted: uploads([...actual.values()]) };
 }
 async function receive(p, remote, request, options) {
   const { initial, before, finish } = options;
-  if (!initial && snapshot(p).rev === remote.rev) {
+  const local = initial && !options.resume ? null : snapshot(p, true);
+  if (!initial && local.rev && local.rev === remote.rev) {
     db.transaction(finish)();
     return;
   }
@@ -308,26 +417,57 @@ async function receive(p, remote, request, options) {
   const names = uploads(entries);
   const staged = [],
     created = [];
-  let temp;
+  let temp,
+    repaired = 0;
   const preview = {};
   function transaction(dry) {
     return db.transaction(() => {
       // A reunion still needs approval, preview and backup, but already has
       // shared IDs and clocks. Never bootstrap numeric IDs a second time.
-      const conflicts = merge(p, entries, options);
+      const { conflicts, original, wanted } = merge(p, entries, options);
+      // A repeated failed initial sync must not create a new backup every
+      // few seconds when a local upload was already missing before pairing.
+      if (dry && original && !conflicts.length) {
+        for (const name of original) {
+          if (wanted.has(name) && !fileStat(filename(name))) {
+            check(
+              known.get(name) && names.has(name),
+              '기존 첨부파일을 백업에서 확인하세요. · ' + name
+            );
+          }
+        }
+      }
       if (conflicts.length || dry) {
         preview.conflicts = conflicts;
         throw preview;
       }
-      for (const [from, to] of staged) {
+      // A local deletion can win the merge during download. Only publish
+      // files still referenced by the resulting database.
+      for (const { from, name } of staged) {
+        if (!wanted.has(name)) continue;
+        check(
+          !original?.has(name) || known.get(name),
+          '기존 첨부파일의 내용을 확인할 수 없습니다. 백업에서 원본을 확인하세요. · ' + name
+        );
+        const to = filename(name);
         fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
         created.push(to);
+        if (local?.missing?.has(name)) repaired++;
+      }
+      const offered = new Map(files.map(({ name, id }) => [name, id]));
+      for (const name of wanted) {
+        const file = filename(name);
+        const stat = fileStat(file);
+        check(stat, '첨부파일 원본을 가진 PC와 동기화하세요. · ' + name);
+        const id = checksum(file, stat);
+        check(!offered.has(name) || offered.get(name) === id, '전송 중 첨부파일이 변경되었습니다.');
+        verify(name, id);
       }
       finish();
     })();
   }
   try {
-    if (initial) {
+    if (initial || options.answers) {
       try {
         transaction(true);
       } catch (e) {
@@ -336,9 +476,18 @@ async function receive(p, remote, request, options) {
     }
     for (const { name, size, id } of files) {
       check(names.delete(name) && /^[a-f0-9]{64}$/.test(id));
+      const expected = known.get(name);
+      check(
+        !expected || expected === id,
+        '첨부파일이 이전 원본과 다릅니다. 복구를 보류했습니다. · ' + name
+      );
       const file = filename(name);
-      if (fs.existsSync(file)) {
-        check(checksum(file) === id, '같은 이름의 다른 첨부파일이 있습니다. 원본을 보존했습니다.');
+      const stat = fileStat(file);
+      if (stat) {
+        check(
+          checksum(file, stat) === id,
+          '같은 이름의 다른 첨부파일이 있습니다. 원본을 보존했습니다.'
+        );
         continue;
       }
       temp ??= fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'aletheia-transfer-'));
@@ -347,14 +496,13 @@ async function receive(p, remote, request, options) {
         flag: 'wx',
         mode: 0o600,
       });
-      staged.push([from, file]);
+      staged.push({ from, name });
     }
     check(!names.size);
     if (staged.length) fs.mkdirSync(folder, { recursive: true });
     before();
     transaction(false);
     cache = null;
-    require('../team/events').record('db_changed', { source: 'personal' });
   } catch (error) {
     for (const file of created) fs.rmSync(file, { force: true });
     if (error === preview) return { conflicts: preview.conflicts };
@@ -362,5 +510,12 @@ async function receive(p, remote, request, options) {
   } finally {
     if (temp) fs.rmSync(temp, { recursive: true, force: true });
   }
+  // A notification failure after commit cannot undo the database transaction.
+  try {
+    require('../team/events').record('db_changed', { source: 'personal' });
+  } catch {
+    console.warn('[personal] 동기화 후 화면 갱신 알림을 보내지 못했습니다.');
+  }
+  return { repaired };
 }
-module.exports = { hash, reset, metadata, chunk, receive };
+module.exports = { hash, reset, metadata, chunk, receive, currentRevision };

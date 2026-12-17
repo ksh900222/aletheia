@@ -16,6 +16,16 @@ const machines = require('./personalMachines');
 const status = new Map();
 const choices = new Map();
 const alternate = new Map();
+function syncState(d, s, online) {
+  if (s?.conflicts?.length) return 'conflict';
+  if (s?.error) return s.at ? 'error' : 'offline';
+  if (d.state !== 'approved') return d.state;
+  if (!s) return 'checking';
+  if (!online) return 'offline';
+  const rev = sync.currentRevision();
+  if (!rev) return 'checking';
+  return rev === s.rev ? 'matched' : 'pending';
+}
 function info(number) {
   const p = profile();
   return {
@@ -24,6 +34,7 @@ function info(number) {
     computer: p || needed() ? machines.self() : null,
     devices: rows().map((d) => {
       const s = status.get(d.id);
+      const online = !!s?.at && Date.now() - s.at < 35000;
       return {
         id: d.id,
         label: d.label,
@@ -32,7 +43,11 @@ function info(number) {
         computer: machines.peer(d),
         number: number(d),
         last: s?.last,
-        online: !!s?.at && Date.now() - s.at < 35000,
+        online,
+        syncState: syncState(d, s, online),
+        matchedAt: s?.matchedAt,
+        repaired: s?.repaired,
+        repairedAt: s?.repairedAt,
         error: s?.error,
         conflicts: s?.conflicts,
       };
@@ -76,8 +91,8 @@ function install(gid, name, leader, slot) {
   db.prepare('INSERT INTO personal_profile VALUES (1,?,?,?,?,0)').run(gid, name, leader, slot);
   db.prepare('UPDATE projects SET alias=?,rev=rev+1 WHERE alias<>?').run(name, name);
 }
-function backup() {
-  if (!db.memory) require('../work/vault')().create(db);
+function backup(purpose = 'pairing') {
+  if (!db.memory) require('../work/vault')().create(db, undefined, { purpose });
 }
 function admit(d, pub) {
   const first = !saved();
@@ -179,6 +194,12 @@ async function pull(keys, d) {
   const initial = d.state === 'waiting';
   if (initial && d.path === 'child') return;
   const old = status.get(d.id);
+  const history = {
+    last: old?.last,
+    matchedAt: old?.matchedAt,
+    repaired: old?.repaired,
+    repairedAt: old?.repairedAt,
+  };
   let connected = false;
   try {
     const live = () => {
@@ -235,7 +256,13 @@ async function pull(keys, d) {
       answers: choices.get(d.id),
       before() {
         live();
-        if (initial) backup();
+        if (initial || choices.has(d.id)) {
+          try {
+            backup(choices.has(d.id) ? 'conflict' : 'pairing');
+          } catch {
+            throw Error('적용 전 백업에 실패했습니다. 저장 공간과 백업 폴더를 확인하세요.');
+          }
+        }
       },
       finish() {
         live();
@@ -252,18 +279,27 @@ async function pull(keys, d) {
       // A confirmed device can spend longer than the code lifetime comparing data.
       if (initial)
         db.prepare('UPDATE personal_devices SET expires=0 WHERE id=? AND expires<>0').run(d.id);
-      status.set(d.id, { last: old?.last, at: Date.now(), conflicts: result.conflicts });
+      status.set(d.id, { ...history, at: Date.now(), conflicts: result.conflicts });
       return;
     }
     if (initial && remote.sender !== undefined)
       await net.request(keys, d, { op: 'personal-ready', gid: p.gid }).catch(() => {});
     if (!get(d.id)) return;
     choices.delete(d.id);
-    status.set(d.id, { last: Date.now(), at: Date.now() });
+    const now = Date.now();
+    if (sync.metadata(p).rev === remote.rev) history.matchedAt = now;
+    if (result?.repaired) {
+      history.repaired = result.repaired;
+      history.repairedAt = now;
+    }
+    status.set(d.id, { ...history, last: now, at: now, rev: remote.rev });
   } catch (e) {
+    // Never retry an interrupted decision silently after a failed backup
+    // or a broken connection. The next comparison must prompt again.
+    choices.delete(d.id);
     if (get(d.id))
       status.set(d.id, {
-        last: old?.last,
+        ...history,
         at: connected ? Date.now() : null,
         error: connected
           ? e.code
@@ -293,7 +329,8 @@ async function resolve({ id, answers }, keys) {
       pending.every((c) => c.options.some((o) => o.value === answers[c.token])),
     '충돌 내용이 변경되었습니다. 다시 확인하세요.'
   );
-  choices.set(id, { ...choices.get(id), ...answers });
+  const selected = Object.fromEntries(pending.map((c) => [c.token, answers[c.token]]));
+  choices.set(id, { ...choices.get(id), ...selected });
   await poll(keys);
 }
 module.exports = {

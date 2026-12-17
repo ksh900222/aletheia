@@ -643,7 +643,23 @@ body.readonly #html-attachment-choice-open {
   display: inline-block !important;
 }
 
-.attach-actions { display: flex; gap: 8px; margin-bottom: 8px; }
+#report-modal.is-file-drop .report-modal-card {
+  outline: 3px dashed var(--primary);
+  outline-offset: -5px;
+}
+#report-modal.is-file-drop::after {
+  content: '여기에 놓으면 첨부됩니다';
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  background: var(--panel);
+  color: var(--text);
+  border: 2px solid var(--primary);
+  border-radius: 12px;
+  padding: 16px 24px;
+  box-shadow: var(--shadow-3);
+}
+.attach-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .attach-actions label.btn { cursor: pointer; }
 
 .report-row { cursor: pointer; }

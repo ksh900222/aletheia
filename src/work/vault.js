@@ -37,7 +37,10 @@ function vault(base = root) {
     return rows.sort(([a], [b]) => a.localeCompare(b));
   }
   function integrity(db) {
-    if (db.pragma('quick_check', { simple: true }) !== 'ok' || db.pragma('foreign_key_check').length)
+    if (
+      db.pragma('quick_check', { simple: true }) !== 'ok' ||
+      db.pragma('foreign_key_check').length
+    )
       throw Error('DB 무결성 오류');
   }
   function verify(id) {
@@ -69,12 +72,19 @@ function vault(base = root) {
       },
     });
   }
-  function create(db, peer, { upgradeTo } = {}) {
+  function create(db, peer, { upgradeTo, purpose } = {}) {
     if (db.memory) throw Error('메모리 DB는 백업할 수 없습니다.');
     const id = crypto.randomBytes(16).toString('hex'),
       target = folder(id);
     fs.mkdirSync(path.join(target, 'data'), { recursive: true, mode: 0o700 });
+    let openedPeer;
     try {
+      // Sync backups can be requested before the team service has started.
+      const peerFile = file('data/team_peers.db');
+      if (!peer && fs.existsSync(peerFile)) {
+        openedPeer = new Database(peerFile, { readonly: true, fileMustExist: true });
+        peer = openedPeer;
+      }
       for (const [name, conn] of [
         ['planner.db', db],
         ['team_peers.db', peer],
@@ -90,20 +100,21 @@ function vault(base = root) {
         'data/team_settings.json',
         'data/holidays.json',
       ]) {
-        if (fs.existsSync(file(rel)))
-          copyTree(file(rel), path.join(target, rel));
+        if (fs.existsSync(file(rel))) copyTree(file(rel), path.join(target, rel));
       }
       const items = hashes(target),
         created = new Date().toISOString();
       fs.writeFileSync(
         path.join(target, 'manifest.json'),
-        JSON.stringify({ created, items, upgradeTo })
+        JSON.stringify({ created, items, upgradeTo, purpose })
       );
       verify(id);
       return { id, created };
     } catch (error) {
       fs.rmSync(target, { recursive: true, force: true });
       throw error;
+    } finally {
+      openedPeer?.close();
     }
   }
   function list() {
@@ -113,7 +124,13 @@ function vault(base = root) {
         if (!/^[a-f0-9]{32}$/.test(id)) continue;
         try {
           const data = JSON.parse(fs.readFileSync(path.join(folder(id), 'manifest.json'), 'utf8'));
-          items.push({ id, created: data.created, count: data.items.length, upgradeTo: data.upgradeTo });
+          items.push({
+            id,
+            created: data.created,
+            count: data.items.length,
+            upgradeTo: data.upgradeTo,
+            purpose: data.purpose,
+          });
         } catch {}
       }
     return {
@@ -141,7 +158,9 @@ function vault(base = root) {
     try {
       for (const rel of [
         'data/planner.db',
-        'data/team_peers.db',
+        // Older personal backups omitted this separate DB. Leave a live
+        // team directory alone if the selected backup has no replacement.
+        ...(fs.existsSync(path.join(from, 'data/team_peers.db')) ? ['data/team_peers.db'] : []),
         'data/team_settings.json',
         'data/holidays.json',
         'uploads',
@@ -164,8 +183,14 @@ function vault(base = root) {
           copyTree(src, file(rel));
         }
       }
-      const restored = new Database(file('data/planner.db'));
+      const restored = new Database(file('data/planner.db'), { fileMustExist: true });
       try {
+        restored.pragma('foreign_keys=ON');
+        integrity(restored);
+        // A backup may predate a disconnect. Keep identity, author slots,
+        // version clocks and report history for a newly approved pairing.
+        if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='personal_devices'").get())
+          restored.exec('DELETE FROM personal_devices');
         if (
           restored
             .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_revision'")
@@ -185,6 +210,7 @@ function vault(base = root) {
             "DELETE FROM device_shares; DELETE FROM devices; UPDATE project_sources SET code='';"
           );
         }
+        integrity(restored);
       } finally {
         restored.close();
       }

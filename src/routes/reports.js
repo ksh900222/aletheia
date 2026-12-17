@@ -1,4 +1,5 @@
 const express = require('express');
+const { createHash } = require('node:crypto');
 const db = require('../db');
 const home = require('../projects/home');
 
@@ -61,9 +62,9 @@ const scheduleExists = db.prepare(`SELECT 1 FROM schedules WHERE id = ?`);
 function ownerView(req) {
   return req.isOwner ? require('../projects/personalReports').ownerView() : undefined;
 }
-function decorate(report, personal) {
+function decorate(report, personal, scope) {
   if (!report) return report;
-  return {
+  const result = {
     ...report,
     ...personal?.(report),
     categories: getReportCategories.all(report.id),
@@ -71,6 +72,18 @@ function decorate(report, personal) {
     attachments: getReportAttachments.all(report.id),
     comments: getReportComments.all(report.id),
   };
+  // Include hidden links before narrowing the project view. Acknowledging
+  // a comment in the open form does not change what the user will delete.
+  result.deleteVersion = createHash('sha256').update(JSON.stringify([
+    report.id, report.report_date, report.body, report.exclude_from_team, report.created_at,
+    result.categories.map(c => c.id), result.schedules.map(s => s.id),
+    result.comments.map(c => [c.id,c.author,c.body,c.created_at]),
+  ])).digest('hex');
+  if (scope) {
+    result.categories = result.categories.filter(scope.category);
+    result.schedules = result.schedules.filter(scope.schedule);
+  }
+  return result;
 }
 
 function validateBody(body) {
@@ -95,7 +108,7 @@ function normalizeIdArray(arr, existsStmt, arrayErr, itemErr) {
     }
     out.push(n);
   }
-  return { ok: out };
+  return { ok: [...new Set(out)] };
 }
 
 function frozenTarget(categories, schedules) {
@@ -123,6 +136,7 @@ router.get('/', (req, res) => {
     if (!Number.isInteger(cid)) {
       return res.status(400).json({ error: 'invalid_category_id' });
     }
+    if (req.home && !req.home.category({ id: cid })) return res.json([]);
     sql += ` JOIN report_categories rc ON rc.report_id = r.id`;
     where.push(`rc.category_id = ?`);
     params.push(cid);
@@ -132,6 +146,7 @@ router.get('/', (req, res) => {
     if (!Number.isInteger(sid)) {
       return res.status(400).json({ error: 'invalid_schedule_id' });
     }
+    if (req.home && !req.home.schedule({ id: sid })) return res.json([]);
     sql += ` JOIN report_schedules rs ON rs.report_id = r.id`;
     where.push(`rs.schedule_id = ?`);
     params.push(sid);
@@ -148,14 +163,9 @@ router.get('/', (req, res) => {
 
   const rows = db.prepare(sql).all(...params);
   const personal = ownerView(req);
-  const result=(req.home ? rows.filter(req.home.report) : rows).map(row => decorate(row, personal));
+  const result=(req.home ? rows.filter(req.home.report) : rows).map(row => decorate(row, personal, req.home));
   const locked = home.frozenReportIds();
   for (const r of result) if (locked.has(r.id)) r.frozen = true;
-  if(req.home) for(const r of result) {
-    r.schedules=r.schedules.filter(req.home.schedule);
-    r.outsideCategories=r.categories.filter(c=>!req.home.category(c)).map(c=>c.id);
-    r.categories=r.categories.filter(req.home.category);
-  }
   res.json(result);
 });
 
@@ -163,7 +173,7 @@ router.get('/:id', (req, res) => {
   const r = getReport.get(Number(req.params.id));
   if (!r || (!req.isOwner && r.exclude_from_team)) return res.status(404).json({ error: 'not_found' });
   if (home.reportFrozen(r.id)) r.frozen = true;
-  res.json(decorate(r, ownerView(req)));
+  res.json(decorate(r, ownerView(req), req.home));
 });
 
 // A remote editor must not recover hidden content through a mutation response.
@@ -210,6 +220,8 @@ router.post('/', (req, res) => {
       if (current && (!req.home || req.home.report(current)) && !home.reportFrozen(current.id)) {
         updateReport.run(report_date,body,Math.max(excludeFlag,current.exclude_from_team),current.id);
         require('../projects/personalReports').record(current.id,body,current,'');
+        if (excludeFlag || current.exclude_from_team) removeReportFromOwnGroups(current.id);
+        else refreshOwnGroupSnapshotsForReport(current.id, report_date, getReport.get(current.id).body);
         for (const cid of cv.ok) insertReportCategory.run(current.id, cid);
         return current.id;
       }
@@ -223,7 +235,7 @@ router.post('/', (req, res) => {
     return newId;
   })();
 
-  res.status(201).json(decorate(getReport.get(id), ownerView(req)));
+  res.status(201).json(decorate(getReport.get(id), ownerView(req), req.home));
 });
 
 router.put('/:id', (req, res) => {
@@ -254,32 +266,6 @@ router.put('/:id', (req, res) => {
   }
   const bodyErr = validateBody(newBody);
   if (bodyErr) return res.status(400).json({ error: bodyErr });
-
-  // 날짜는 연결된 스케줄(들) 의 계획 기간 합집합 안에 있어야 함. 미연결
-  // 리포트(legacy) 는 제약 없음. 다중 스케줄이면 min(planned_start) ~
-  // max(planned_end). 프론트엔드 input min/max 와 동일한 규칙.
-  //
-  // 단, 날짜를 바꾸지 않은 경우 (newDate === existing.report_date) 는 검증
-  // skip — 스케줄 바가 다른 날짜로 이동해 "고아" 가 된 리포트도 본문·
-  // 카테고리만 고치고 저장할 수 있어야 하기 때문. 사용자가 적극적으로 날짜를
-  // 옮길 때만 새 범위를 강제.
-  if (newDate !== existing.report_date) {
-    const linkedSchedules = getReportSchedules.all(id);
-    if (linkedSchedules.length > 0) {
-      let minStart = null;
-      let maxEnd = null;
-      for (const s of linkedSchedules) {
-        if (s.planned_start && (!minStart || s.planned_start < minStart)) minStart = s.planned_start;
-        if (s.planned_end && (!maxEnd || s.planned_end > maxEnd)) maxEnd = s.planned_end;
-      }
-      if ((minStart && newDate < minStart) || (maxEnd && newDate > maxEnd)) {
-        return res.status(400).json({
-          error: 'date_out_of_range',
-          detail: { min: minStart, max: maxEnd, given: newDate },
-        });
-      }
-    }
-  }
 
   let categoryIds = null;
   if (body.category_ids !== undefined) {
@@ -315,6 +301,45 @@ router.put('/:id', (req, res) => {
         if (!req.home.schedule({ id: sid }) && !scheduleIds.includes(sid)) scheduleIds.push(sid);
     }
   }
+  // A stale form may still append an independent personal entry. It must
+  // never overwrite a later correction or undo a concurrent date/tag change.
+  const changed = () => res.status(409).json({
+    error: '다른 화면에서 리포트가 바뀌었습니다. 작성한 내용을 복사한 뒤 다시 열어 주세요.'
+  });
+  if (newDate !== existing.report_date && body.base_report_date !== undefined &&
+      body.base_report_date !== existing.report_date) return changed();
+  if (categoryIds && body.base_category_ids !== undefined) {
+    const visible = oldCategories.filter(cid => !req.home || req.home.category({ id: cid }));
+    const base = body.base_category_ids;
+    if (!Array.isArray(base) || base.length !== visible.length ||
+        visible.some(cid => !base.includes(cid))) return changed();
+  }
+  if (body.body !== undefined && !edited && body.base_body !== undefined &&
+      newBody !== existing.body && body.base_body !== existing.body) {
+    const personal = ownerView(req)?.(existing);
+    if (typeof body.base_body !== 'string' ||
+        (body.base_body !== personal?.body &&
+         !(require('../projects/personal').saved() && newBody.startsWith(body.base_body) &&
+           newBody.length > body.base_body.length))) return changed();
+  }
+
+  // Use the resulting links, including hidden links from legacy mixed reports.
+  // Body-only edits stay possible after the schedule itself has moved.
+  const relinked = scheduleIds && (scheduleIds.length !== oldSchedules.length ||
+    scheduleIds.some(sid => !oldSchedules.includes(sid)));
+  const targets = scheduleIds ?? oldSchedules;
+  if (relinked) {
+    const owners = db.prepare('SELECT project FROM local_reports WHERE item=?').pluck().all(id);
+    if (owners.length && targets.some(sid => !oldSchedules.includes(sid) &&
+        !owners.includes(home.projectOf('schedule', sid))))
+      return res.status(409).json({ error: '리포트와 같은 프로젝트의 일정을 선택하세요.' });
+  }
+  if ((newDate !== existing.report_date || relinked) && targets.length) {
+    const { min, max } = db.prepare(`SELECT min(planned_start) AS min, max(planned_end) AS max
+      FROM schedules WHERE id IN (${targets.map(() => '?').join(',')})`).get(...targets);
+    if (newDate < min || newDate > max)
+      return res.status(400).json({ error: 'date_out_of_range', detail: { min, max, given: newDate } });
+  }
   const type = oldSchedules.length ? 'schedule' : 'category';
   const links = oldSchedules.length ? oldSchedules : oldCategories;
   const next = oldSchedules.length ? scheduleIds : categoryIds;
@@ -342,7 +367,7 @@ router.put('/:id', (req, res) => {
       // 본인 리포트가 수정되면, 본인이 만든 스프린트 그룹 중 이 리포트를
       // 멤버로 가진 그룹들의 snapshot 을 새 본문으로 갱신한다. group 의
       // updated_at 도 함께 bump 해서 다음 sync 때 peer 들에게 전파.
-      refreshOwnGroupSnapshotsForReport(id, newDate, newBody);
+      refreshOwnGroupSnapshotsForReport(id, newDate, getReport.get(id).body);
     }
   })();
 
@@ -351,7 +376,7 @@ router.put('/:id', (req, res) => {
   // 즉시 전파를 위한 별도 트리거는 불필요.
   void excludeBecameOn;
 
-  res.json(decorate(getReport.get(id), ownerView(req)));
+  res.json(decorate(getReport.get(id), ownerView(req), req.home));
 });
 
 const refreshSnapshotByReportStmt = db.prepare(
@@ -394,10 +419,23 @@ function removeReportFromOwnGroups(reportId) {
 router.delete('/:id', (req, res) => {
   const id = Number(req.params.id);
   const info = db.transaction(() => {
+    // Older callers can still omit the precondition. Updated clients send
+    // the version they opened and the attachment IDs they have seen.
+    if (req.body?.deleteVersion !== undefined || req.body?.attachment_ids !== undefined) {
+      const current = decorate(getReport.get(id));
+      if (!current) return { changes: 0 };
+      const seen = req.body.attachment_ids;
+      if (current.deleteVersion !== req.body.deleteVersion || !Array.isArray(seen) ||
+          current.attachments.length !== seen.length ||
+          current.attachments.some(a => !seen.includes(a.id))) return { stale: true };
+    }
     require('../work/trash').capture('reports',id);
     removeReportFromOwnGroups(id);
     return deleteReport.run(id);
   })();
+  if (info.stale) return res.status(409).json({
+    error: '리포트나 연결 자료가 바뀌어 삭제하지 않았습니다. 다시 열어 확인하세요.'
+  });
   if (!info.changes) return res.status(404).json({error:'not_found'});
   res.status(204).end();
 });

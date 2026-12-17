@@ -41,6 +41,12 @@ export async function admin() {
   const { accounts, backups, trash, peers, autoUpdate } = await api('work/admin');
   const projects = state.network.projects.filter((p) => !p.frozenAt);
   const roles = { read: '열람', comment: '댓글', edit: '댓글 (기존 편집 계정)' };
+  const backupType = (b) => {
+    if (b.upgradeTo) return b.upgradeTo + ' 업데이트 전';
+    if (b.purpose === 'pairing') return '내 컴퓨터 연결 전';
+    if (b.purpose === 'conflict') return '충돌 해결 전';
+    return b.purpose === 'manual' ? '수동' : '기존 백업';
+  };
   const action = (code, id, label) =>
     `<button type="button" data-op="${code}" data-id="${esc(id)}">${label}</button>`;
   view.innerHTML =
@@ -60,7 +66,7 @@ export async function admin() {
    ['백업 시각', '구분', '파일', '복원'],
    backups.items.map(
      (b) =>
-       `<tr><td>${esc(new Date(b.created).toLocaleString())}</td><td>${b.upgradeTo ? esc(b.upgradeTo) + ' 업데이트 전' : '수동'}</td><td>${b.count}</td><td>${b.id === backups.pending ? '다음 시작 때 복원' : action('restore', b.id, '복원 예약')}</td></tr>`
+       `<tr><td>${esc(new Date(b.created).toLocaleString())}</td><td>${esc(backupType(b))}</td><td>${b.count}</td><td>${action('verify-backup', b.id, '백업 검사')} ${b.id === backups.pending ? '다음 시작 때 복원' : action('restore', b.id, '복원 예약')}</td></tr>`
    )
  )}`
     ) +
@@ -123,7 +129,13 @@ export async function admin() {
     try {
       await api('work/admin/' + op, body);
       await admin();
-      msg(op === 'check' ? 'DB 무결성 검사를 통과했습니다.' : '요청을 처리했습니다.');
+      const result = {
+        check: 'DB 무결성 검사를 통과했습니다.',
+        'verify-backup': '선택한 백업의 파일과 DB 무결성을 확인했습니다.',
+        restore: '다음 앱 시작 때 복원합니다. 그전까지 예약을 취소할 수 있습니다.',
+        cancel: '복원 예약을 취소했습니다.',
+      };
+      msg(result[op] || '요청을 처리했습니다.');
     } catch (e) {
       msg(e.message);
     }
@@ -140,7 +152,7 @@ export async function admin() {
         const { op, id } = b.dataset;
         const warnings = {
           restore:
-            '다음 서버 시작 때 선택한 백업으로 교체합니다. 이전 데이터는 별도 폴더에 보존됩니다. 예약할까요?',
+            '다음 서버 시작 때 선택한 백업으로 교체합니다. 이전 데이터는 별도 폴더에 보존됩니다. 복원 후 내 컴퓨터와 팀원은 다시 연결하고 원격 계정의 공개 프로젝트를 다시 지정해야 합니다. 예약할까요?',
           revoke: '이 계정을 삭제하고 세션을 종료할까요?',
           accept: '기존 캐시를 변경된 원본으로 교체할까요?',
         };

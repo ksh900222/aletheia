@@ -228,6 +228,10 @@ function apply(incoming, ids, p) {
   db.pragma('defer_foreign_keys=ON');
   const byKind = (a, b) => kinds.indexOf(a.table.t) - kinds.indexOf(b.table.t);
   batch.sort(byKind);
+  // Keep the local copy before the first child row is removed. Like a
+  // manual deletion, this runs in the same transaction as the change.
+  for (const { table, row, del } of batch)
+    if (del && table.t === 'reports') require('../work/trash').capture('reports', row.id);
   for (const { table, row, del } of [...batch].reverse())
     if (del) table.del.run(...table.pk.map((k) => row[k]));
   for (const { table, row, del } of batch)
