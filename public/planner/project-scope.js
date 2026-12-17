@@ -77,7 +77,7 @@ async function initHomeProject() {
   mergeTeamViews();
   const views = new Map();
   function sharingNote(p) {
-    const names = p.grants.filter((g) => g.collaboration).map((g) => g.label);
+    const names = p.grants.filter((g) => g.collaboration && !g.paused).map((g) => g.label);
     $('#report-project-sharing').textContent = names.length
       ? '리포트 공유 대상 · ' +
         names.join(', ') +
@@ -112,7 +112,7 @@ async function initHomeProject() {
       })
     );
     if (run !== generation) return;
-    if (current) sharingNote(projects[0]);
+    if (current && projects[0]) sharingNote(projects[0]);
     views.clear();
     const merged = {
       categories: [],
@@ -124,8 +124,8 @@ async function initHomeProject() {
       owners: [],
     };
     const versions = [];
-    for (const { m, view, withdrawn } of sources) {
-      if (withdrawn) continue;
+    for (const { m, view, withdrawn, summary } of sources) {
+      if (withdrawn || (!view && !summary)) continue;
       const owner = (view?.alias || m.alias) + ' #' + m.id + (current ? '' : ' · ' + m.title);
       merged.owners.push(owner);
       const category = { id: m.id, owner, sourceId: m.id, name: '공유 업무', color: '#34a59b' };
@@ -186,14 +186,9 @@ async function initHomeProject() {
           name + ' · ' + (m.state === 'withdrawn' || source?.withdrawn ? '공유 종료' : '수신 끊김')
         );
       const view = source.view;
-      if (!view)
-        return (
-          name +
-          ' · 일정 ' +
-          m.rows.length +
-          '건 · ' +
-          (source.summary ? '상대가 일정 요약만 공유 중' : '상세 자료 수신 실패')
-        );
+      if (!view) return name + (source.summary
+        ? ' · 일정 ' + m.rows.length + '건 · 상대가 일정 요약만 공유 중'
+        : ' · 상세 자료 수신 실패');
       return (
         name +
         ' · 일정 ' +
@@ -219,7 +214,7 @@ async function initHomeProject() {
     $('#member-report-status').textContent = members.length
       ? '상세 수신 ' + views.size + ' / ' + members.length
       : '';
-    if (current) state.projectName = projects[0].name;
+    if (current && projects[0]) state.projectName = projects[0].name;
     const key = JSON.stringify(versions);
     if (key === previousKey) return;
     previousKey = key;

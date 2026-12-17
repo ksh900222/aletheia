@@ -13,7 +13,13 @@ export function originals(panel, id, missing, reload) {
     input.type = 'file';
     input.onchange = async () => {
       const file = input.files[0];
-      if (!file || !confirm(item.name + '의 보관 원본으로 ' + file.name + ' 파일을 저장할까요?')) return;
+      if (!file) return;
+      if (file.size > attachmentLimit.bytes) {
+        input.value = '';
+        hint.textContent = attachmentLimit.message;
+        return;
+      }
+      if (!confirm(item.name + '의 보관 원본으로 ' + file.name + ' 파일을 저장할까요?')) return;
       input.disabled = true;
       try {
         const form = new FormData();
@@ -25,7 +31,7 @@ export function originals(panel, id, missing, reload) {
         if (!res.ok)
           throw Error(
             (await res.json().catch(() => ({}))).error ||
-              '파일 크기와 원본을 확인하세요. 파일당 최대 50MB입니다.'
+              '파일 크기와 원본을 확인하세요. 파일당 최대 100MB입니다.'
           );
         await reload();
       } catch (e) {

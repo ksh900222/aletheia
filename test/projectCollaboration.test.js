@@ -119,6 +119,7 @@ test('project grants expose only shared records, with comments bound to project 
   );
   db.prepare('DELETE FROM device_shares WHERE id=?').run(grant);
   assert.equal(call(a).error, 'withdrawn');
+  assert.ok(view(a, other).rows);
   assert.equal(
     db.prepare('SELECT count(*) FROM project_collaboration WHERE grant_id=?').pluck().get(grant),
     0

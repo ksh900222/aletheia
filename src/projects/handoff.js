@@ -1,3 +1,4 @@
+const attachmentLimit = require('../../public/attachment-limit');
 // Company records have a separate, short-lived approval per device and source
 // project. Normal polling and the public schedule projection never include them.
 const fs = require('node:fs'),
@@ -224,7 +225,7 @@ async function receive(source, info, folder, files) {
         !files.has(key) &&
         Number.isSafeInteger(a.size) &&
         a.size >= 0 &&
-        a.size <= 50 * 1024 * 1024 &&
+        a.size <= attachmentLimit.bytes &&
         typeof a.display_name === 'string' &&
         (a.id > 0 ? reportIds.has(a.report_id) : taskIds.has(a.task_request_id)),
       '첨부 정보 오류'

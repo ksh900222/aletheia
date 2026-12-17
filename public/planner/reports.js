@@ -3,6 +3,7 @@ function filteredReports() {
   const q = state.reportQuery.trim().toLowerCase();
   if (!q) return state.reports;
   return state.reports.filter((r) => {
+    if (r.mixedProjects && (q === '#' + r.id || q === '연결 확인')) return true;
     if ((r.body || '').toLowerCase().includes(q)) return true;
     if ((r.report_date || '').includes(q)) return true;
     if ((r.categories || []).some((c) => (c.name || '').toLowerCase().includes(q))) return true;
@@ -42,7 +43,7 @@ function renderReports() {
       <td>${tags || '<span class="muted">—</span>'}</td>
       <td>${r.attachments.length > 0 ? `${r.attachments.length}개` : '<span class="muted">—</span>'}</td>
       <td class="actions">
-        ${r.frozen ? '동결' : `<button class="btn btn-danger" data-action="delete-report" data-id="${r.id}">삭제</button>`}
+        ${r.mixedProjects ? '연결 확인 #' + r.id : r.frozen ? '동결' : `<button class="btn btn-danger" data-action="delete-report" data-id="${r.id}">삭제</button>`}
       </td>
     `;
     els.reportRows.appendChild(tr);
@@ -59,7 +60,10 @@ function renderReportCategoryChecks(checked) {
     els.reportCategoryChecks.appendChild(span);
     return;
   }
+  const category = state.reportLinkedSchedule?.schedule.category_id ?? state.reportOriginCategory;
+  const origin = state.categories.find(c => c.id === category);
   for (const c of state.categories) {
+    if (origin && c.projectId !== origin.projectId && !checked.includes(c.id)) continue;
     const lbl = document.createElement('label');
     const cb = document.createElement('input');
     cb.type = 'checkbox';
@@ -246,7 +250,7 @@ function renderAttachmentList(savedAttachments) {
     li.innerHTML = `
       <span class="att-kind ${a.kind}${a.pending ? ' pending' : ''}">${kindLabel}${a.pending ? ' · 대기' : ''}</span>
       ${body}
-      ${state.reportFrozen ? '' : `<button type="button" class="btn btn-danger" data-action="delete-attachment" data-id="${deleteId}">삭제</button>`}
+      ${state.reportFrozen || (state.reportPartial && !a.pending) ? '' : `<button type="button" class="btn btn-danger" data-action="delete-attachment" data-id="${deleteId}">삭제</button>`}
     `;
     els.attachmentList.appendChild(li);
   }
@@ -318,9 +322,50 @@ function fitReportEntries() {
 window.addEventListener('resize', fitReportEntries);
 
 let reportLookup = 0;
+function renderReportScope(report, canEdit) {
+  const mixed = !!report?.mixedProjects;
+  $('#report-mixed').classList.toggle('hidden', !mixed);
+  $('#report-project-sharing').classList.toggle('hidden', mixed);
+  if (!mixed) return;
+  const resolve = canEdit && !state.projectId && report.projectChoices?.length;
+  $('#report-mixed-note').textContent = '리포트 #' + report.id +
+    ' · 여러 프로젝트에 연결되어 팀 공유와 보관이 중지됐습니다.' +
+    (resolve ? ' 남길 프로젝트를 선택하세요.' : ' 전체에서 연결을 정리하세요.');
+  $('#report-resolve').classList.toggle('hidden', !resolve);
+  const select = $('#report-target-project');
+  select.replaceChildren(new Option('프로젝트 선택', ''));
+  for (const p of report.projectChoices || []) select.add(new Option(p.name, String(p.id)));
+  const button = $('#report-resolve-btn');
+  button.disabled = true;
+  select.onchange = () => { button.disabled = !select.value; };
+}
+
+$('#report-resolve-btn').addEventListener('click', async () => {
+  const select = $('#report-target-project');
+  if (!select.value || state.projectId || !state.editingReportId) return;
+  if (isReportModalDirty()) return alert('작성 중인 내용을 저장한 뒤 다시 열어 주세요.');
+  if (!confirm('“' + select.selectedOptions[0].text + '”에만 이 리포트를 남길까요?\n' +
+      '다른 프로젝트의 일정·카테고리 연결과 스프린트 그룹에서 빠집니다. 일정, 본문과 첨부는 유지됩니다.\n' +
+      '팀에 다시 공유하려면 내용을 확인한 뒤 팀원 공유 제외를 해제하세요.')) return;
+  els.reportModal.inert = true;
+  try {
+    await api('POST', '/api/reports/' + state.editingReportId + '/resolve-project', {
+      project: Number(select.value), version: state.reportDeleteVersion,
+    });
+    closeReportModal({ skipDirtyCheck: true });
+    await refreshReportsForScope();
+    showToast('프로젝트 연결을 정리했습니다.');
+  } catch (error) {
+    showToast(error.message, 'error');
+  } finally {
+    els.reportModal.inert = false;
+  }
+});
+
 function openReportModal(report, context) {
   reportLookup++;
   state.reportLinkedSchedule = context || null;
+  state.reportOriginCategory = report?.schedules?.[0]?.category_id ?? report?.categories?.[0]?.id;
   state.editingReportId = report?.id ?? null;
   state.reportDeleteVersion = report?.deleteVersion;
   state.reportFrozen = !!report?.frozen;
@@ -337,7 +382,9 @@ function openReportModal(report, context) {
     els.attachmentFileInput, els.reportExcludeFromTeam]) {
     if (input) input.disabled = !canEdit;
   }
-  els.reportDeleteBtn?.classList.toggle('hidden', !report || !canEdit);
+  renderReportScope(report, canEdit);
+  state.reportPartial = !!(report?.mixedProjects && state.projectId);
+  els.reportDeleteBtn?.classList.toggle('hidden', !report || !canEdit || state.reportPartial);
   const date = report?.report_date || context?.date || todayIso();
   const category = context?.schedule.category_id ?? state.selectedCategoryId;
   els.reportForm.report_date.value = date;
@@ -676,7 +723,7 @@ els.reportForm.addEventListener('submit', async (e) => {
       if (state.pendingAttachments.length && !(await uploadPendingAttachments())) {
         els.reportModalTitle.textContent = '리포트 저장됨 · 첨부 재시도 필요';
         els.reportForm.querySelector('[type=submit]').textContent = '저장 및 첨부 재시도';
-        els.reportDeleteBtn?.classList.remove('hidden');
+        if (!state.reportPartial) els.reportDeleteBtn?.classList.remove('hidden');
       } else {
         closeReportModal({ skipDirtyCheck: true });
       }
@@ -771,9 +818,9 @@ function canAttachReportFiles() {
 
 async function addReportFiles(files) {
   if (!canAttachReportFiles() || !files.length) return;
-  const tooLarge = files.filter(file => file.size > 50 * 1024 * 1024);
+  const tooLarge = files.filter(file => file.size > attachmentLimit.bytes);
   if (tooLarge.length)
-    alert('파일 한 개당 50MB까지 첨부할 수 있습니다. 제외된 파일\n' +
+    alert(attachmentLimit.message + ' 제외된 파일\n' +
       tooLarge.map(file => file.name).join('\n'));
   for (const file of files) {
     if (!tooLarge.includes(file))

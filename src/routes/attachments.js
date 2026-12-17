@@ -4,7 +4,7 @@ const express = require('express');
 const multer = require('multer');
 const db = require('../db');
 const { createHash } = require('node:crypto');
-const { scope, allowReportWrite } = require('../projects/home');
+const { scope, allowReportWrite, mixedReports } = require('../projects/home');
 
 const UPLOAD_DIR = db.memory && process.env.ALETHEIA_TEST_UPLOADS
   ? process.env.ALETHEIA_TEST_UPLOADS : path.join(require('../storageRoot'), 'uploads');
@@ -20,7 +20,7 @@ const storage = multer.diskStorage({
     cb(null, safe + ext);
   },
 });
-const upload = multer({ storage, limits: { fileSize: 50 * 1024 * 1024 + 1 } }).single('file');
+const upload = require('../attachmentUpload')(storage);
 
 const reportExists = db.prepare(`SELECT 1 FROM reports WHERE id = ?`);
 const insertAttachment = db.prepare(
@@ -81,11 +81,7 @@ const storeUpload = db.transaction((reportId, file, displayName, digest) => {
 
 router.post(
   '/reports/:reportId/attachments/upload',
-  (req, res, next) => upload(req, res, (err) => {
-    if (err?.code === 'LIMIT_FILE_SIZE')
-      return res.status(413).json({ error: '파일 한 개당 50MB까지 첨부할 수 있습니다.' });
-    next(err);
-  }),
+  upload,
   async (req, res, next) => {
     const file = req.file;
     if (!file) return res.status(400).json({ error: 'no_file' });
@@ -156,6 +152,8 @@ router.delete('/attachments/:id', (req, res) => {
   const id = Number(req.params.id);
   const att = getAttachment.get(id);
   if (!att) return res.status(404).json({ error: 'not_found' });
+  if (req.home && mixedReports().has(att.report_id))
+    return res.status(409).json({ error: '여러 프로젝트에 걸친 리포트의 첨부는 전체에서 확인 후 삭제하세요.' });
   deleteAttachment.run(id);
   // Project-specific report copies may still reference the same immutable upload.
   if (att.kind === 'upload' && !db.prepare("SELECT 1 FROM attachments WHERE kind='upload' AND path=?").get(att.path))

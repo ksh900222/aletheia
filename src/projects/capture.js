@@ -1,6 +1,6 @@
 const db = require('../db');
 const model = require('./model');
-const { scope } = require('./home');
+const { scope, checkReportScope } = require('./home');
 const fs = require('node:fs'),
   path = require('node:path');
 const { createHash } = require('node:crypto');
@@ -117,6 +117,7 @@ function collect(current, members, files) {
     .all()
     .filter(home.schedule);
   const categories = all('categories').filter(home.category);
+  checkReportScope(current.id);
   const reports = all('reports').filter(home.report);
   const reportIds = new Set(reports.map((r) => r.id));
   const selected = (table) => all(table).filter((r) => reportIds.has(r.report_id));
@@ -146,6 +147,8 @@ function collect(current, members, files) {
       }))
   );
   const links = all('collab_links').filter(home.link);
+  for (const link of links)
+    if (!home.category({ id: link.category_id })) link.category_id = null;
   const edges = db
     .prepare(
       'SELECT e.id,peer,p.uid remote_project,remote,local,relation,lag_days FROM project_edges e JOIN project_sources p ON p.id=e.peer WHERE p.project=?'
@@ -183,7 +186,7 @@ function collect(current, members, files) {
     history: all('schedule_history').filter((r) => home.schedule({ id: r.schedule_id })),
     dependencies: all('dependencies').filter(home.dependency),
     reports,
-    comments: selected('report_comments'),
+    comments: selected('report_comments').filter(home.comment),
     attachments,
     report_schedules: selected('report_schedules').filter((r) => home.schedule({ id: r.schedule_id })),
     report_categories: selected('report_categories').filter((r) => home.category({ id: r.category_id })),

@@ -1,5 +1,6 @@
 const express = require('express');
 const db = require('../db');
+const home = require('../projects/home');
 const settings = require('../team/settings');
 
 const router = express.Router();
@@ -50,6 +51,7 @@ function selfName() {
 // Query members using the row's actual stored creator (always '' for own
 // rows, peer name for replicated rows); only the returned creator is
 // optionally substituted so the frontend sees a uniform owner label.
+const reportContent = db.prepare('SELECT report_date, body FROM reports WHERE id=?');
 const privateReport = db.prepare('SELECT 1 FROM reports WHERE id=? AND exclude_from_team=1');
 function decorateGroup(g, creatorOverride) {
   const storedCreator = g.creator !== undefined ? g.creator : '';
@@ -73,18 +75,29 @@ function decorateGroup(g, creatorOverride) {
 // Each row has `creator` set: '' substituted with self.name for own rows.
 router.get('/', (req, res) => {
   const me = selfName();
+  if (req.home) return sendOwn(req, res);
   const rows = listAllGroups.all();
-  if(req.home) {
-    const groups=req.home.groups(rows.filter(g=>!g.creator).map(g=>decorateGroup(g)));
-    return res.json(groups.map(g=>({...g,creator:me})));
-  }
   res.json(rows.map((g) => decorateGroup(g, g.creator === '' ? me : g.creator)));
 });
 
 // GET /api/sprint-groups/own → only own groups
-router.get('/own', (req, res) => {
-  const rows = listOwnGroups.all();
-  res.json(rows.map((g) => decorateGroup({ ...g, creator: '' }, selfName())));
+function sendOwn(req, res) {
+  const rows = listOwnGroups.all().map(g => decorateGroup(g));
+  const groups = req.home ? req.home.groups(rows) : rows;
+  const creator = selfName();
+  res.json(groups.map(g => ({ ...g, creator })));
+}
+router.get('/own', sendOwn);
+
+// Check raw members, including any omitted from the scoped list.
+router.param('id', (req, res, next, value) => {
+  const members = listMembersFor.all('', Number(value));
+  if (req.home && (!members.length ||
+      members.some(m => m.report_owner || !req.home.report({ id: m.report_id }))))
+    return res.sendStatus(404);
+  if (members.some(m => !m.report_owner && home.reportFrozen(m.report_id)))
+    return res.status(423).json({ error: '동결한 프로젝트는 읽기 전용입니다.' });
+  next();
 });
 
 // POST /api/sprint-groups
@@ -109,8 +122,16 @@ router.post('/', (req, res) => {
     if (!Number.isInteger(rid)) {
       return res.status(400).json({ error: 'member_invalid', detail: m });
     }
+    if (req.home && (m.owner || !req.home.report({ id: rid }))) return res.sendStatus(404);
+    if (!m.owner && home.reportFrozen(rid))
+      return res.status(423).json({ error: '동결한 프로젝트는 읽기 전용입니다.' });
     if ((!m.owner || m.owner === selfName()) && privateReport.get(rid)) {
       return res.status(400).json({ error: 'private_report' });
+    }
+    if (req.home) {
+      const report = reportContent.get(rid);
+      norm.push({ report_id: rid, report_owner: '', snapshot_date: report.report_date, snapshot_body: report.body });
+      continue;
     }
     norm.push({
       report_id: rid,

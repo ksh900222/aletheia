@@ -93,6 +93,7 @@ async function inspect(id, mode) {
     checks.set(key, checks.get(key) !== false && member.state === 'online');
   }
   const connected = Array.from(checks.values()).filter(Boolean).length;
+  require('./home').checkReportScope(id);
   const missing = requirements(id);
   const ready = connected === checks.size && !missing.length;
   const people = members.map(({ id, alias, state, info }) => ({
@@ -253,11 +254,8 @@ router.get('/:id/originals', (req, res) => {
     return res.sendStatus(404);
   res.json(model.frozen(id) ? [] : requirements(id));
 });
-const upload = require('multer')({
-  storage: require('multer').memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024, files: 1 },
-});
-router.post('/:id/originals/:key', upload.single('file'), (req, res) => {
+const upload = require('../attachmentUpload')(require('multer').memoryStorage());
+router.post('/:id/originals/:key', upload, (req, res) => {
   try {
     const item = requirements(Number(req.params.id)).find((a) => a.key === Number(req.params.key));
     model.check(

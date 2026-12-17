@@ -22,6 +22,25 @@ const hasFreeze = db.prepare('SELECT 1 FROM project_freezes LIMIT 1');
 const allFrozenReports = db.prepare(frozenReports).pluck();
 const frozenReport = db.prepare(`SELECT 1 FROM (${frozenReports}) WHERE id=?`);
 const links = 'SELECT item FROM collab_membership WHERE project=@project';
+const foreignComments = 'SELECT comment FROM project_comment_auth WHERE uid<>(SELECT uid FROM projects WHERE id=@project)';
+const mixedChoices = db.prepare(`SELECT r.report_id, p.id, p.name FROM report_project_refs r
+  JOIN mixed_project_reports m ON m.report_id=r.report_id
+  JOIN projects p ON p.id=r.project ORDER BY r.report_id, p.id`);
+function mixedReports() {
+  const choices = new Map();
+  for (const { report_id, id, name } of mixedChoices.iterate()) {
+    if (!choices.has(report_id)) choices.set(report_id, []);
+    choices.get(report_id).push({ id, name });
+  }
+  return choices;
+}
+function checkReportScope(project) {
+  const mixed = db.prepare(`SELECT report_id FROM mixed_project_reports
+    WHERE report_id IN (${reports}) ORDER BY report_id`).pluck().all({ project });
+  if (mixed.length) throw Error('여러 프로젝트에 걸친 리포트가 있습니다. 전체에서 연결을 정리하세요. ' +
+    mixed.map(id => '#' + id).join(', '));
+}
+const currentReport = db.prepare('SELECT report_date snapshot_date, body snapshot_body, updated_at snapshot_updated_at FROM reports WHERE id=?');
 function scope(project) {
   const cache = new Map();
   function ids(query) {
@@ -42,6 +61,7 @@ function scope(project) {
     category: (r) => ids(categories).has(r.id),
     schedule: (r) => ids(tasks).has(r.id),
     link: (r) => ids(links).has(r.id),
+    comment: (r) => !ids(foreignComments).has(r.id),
     report: (r) => ids(reports).has(r.id),
     dependency: (d) => endpoint(d.pred_type, d.pred_id) && endpoint(d.succ_type, d.succ_id),
     groups(rows) {
@@ -49,10 +69,12 @@ function scope(project) {
         .filter((g) => g.creator === '')
         .map((g) => {
           const members = g.members.filter((m) => !m.report_owner && ids(reports).has(m.report_id));
+          const partial = members.length !== g.members.length;
           return {
             ...g,
-            members,
-            partial: members.length !== g.members.length,
+            name: partial ? '프로젝트 내 리포트 #' + g.id : g.name,
+            members: members.map(m => ({ ...m, ...currentReport.get(m.report_id) })),
+            partial,
             member_count: members.length,
           };
         })
@@ -127,4 +149,4 @@ function nameTaken(name, project, except = 0) {
     )
     .get(name, project ?? null, except);
 }
-module.exports = { mount, scope, categoryScope, projectOf, writable, nameTaken, frozenReportIds, reportFrozen, allowReportWrite };
+module.exports = { mixedReports, checkReportScope, mount, scope, categoryScope, projectOf, writable, nameTaken, frozenReportIds, reportFrozen, allowReportWrite };

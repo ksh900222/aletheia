@@ -118,6 +118,7 @@ els.reportSearch.addEventListener('input', (e) => {
 // ---------- All-reports view ----------
 function reportMatchesQuery(r, q) {
   if (!q) return true;
+  if (r.mixedProjects && (q === '#' + r.id || q === '연결 확인')) return true;
   if (r.owner?.toLowerCase().includes(q)) return true;
   if ((r.body || '').toLowerCase().includes(q)) return true;
   if ((r.report_date || '').includes(q)) return true;
@@ -369,6 +370,7 @@ function renderAllReportsView() {
         ${attChips || '<span class="muted">첨부 없음</span>'}
         ${otherTags ? `<span class="other-tags">${otherTags}</span>` : ''}
         ${teamOwnerSuffix(r.owner)}
+        ${r.mixedProjects ? '<span class="cat-tag">연결 확인 #' + r.id + '</span>' : ''}
         ${snapshotBadge}
       </div>
     `;

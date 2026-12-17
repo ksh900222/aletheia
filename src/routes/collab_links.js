@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../db');
 
+const home = require('../projects/home');
 const router = express.Router();
 
 // 공동작업 링크 — Teams 채팅 등에서 공유된 링크를 설명과 함께 보관.
@@ -100,6 +101,22 @@ function parseBody(body, existing) {
   };
 }
 
+router.param('id', (req, res, next, value) => {
+  if (req.home && !req.home.link({ id: Number(value) })) return res.sendStatus(404);
+  next();
+});
+
+function scopedLink(scope, row) {
+  if (!scope) return row;
+  row.multipleProjects = row.project_ids.length > 1;
+  row.project_ids = row.project_ids.filter(id => id === scope.project);
+  row.shared_project_ids = row.shared_project_ids.filter(id => id === scope.project);
+  if (row.category_id && !scope.category({ id: row.category_id }) && home.projectOf('category', row.category_id))
+    row.category_id = row.category_name = row.category_color = null;
+  return row;
+}
+const sharedEditError = '여러 프로젝트에 표시된 링크입니다. 전체에서 편집하거나 삭제하세요.';
+
 // GET /api/collab-links — 숨김 포함 전체. ?hidden=0 이면 숨기지 않은 것만, ?hidden=1 이면 숨긴 것만.
 router.get('/', (req, res) => {
   const rows = req.home ? listStmt.all().filter(req.home.link) : listStmt.all();
@@ -110,6 +127,7 @@ router.get('/', (req, res) => {
   }
   for (const { item, project } of sharing.all()) byId.get(item)?.shared_project_ids.push(project);
   for (const { item, project } of memberships.all()) byId.get(item)?.project_ids.push(project);
+  for (const row of rows) scopedLink(req.home, row);
   const h = req.query.hidden;
   if (h === '0' || h === '1') {
     const want = Number(h);
@@ -123,39 +141,50 @@ router.get('/:id', (req, res) => {
   if (!row) return res.status(404).json({ error: 'not_found' });
   row.project_ids = forLink.all(row.id);
   row.shared_project_ids = sharedFor.all(row.id);
-  res.json(row);
+  res.json(scopedLink(req.home, row));
 });
 
 // Explicit choices are local only. With no choices, category rules apply.
 const save = db.transaction((req, existing) => {
   const parsed = parseBody(req.body, existing);
   if (parsed.error) return parsed;
+  const scope = req.home;
+  const allowed = id => Number.isSafeInteger(id) && (!scope || scope.project === id) && projectExists.get(id);
   const ids = req.body?.project_ids;
   if (ids !== undefined && (!Array.isArray(ids) || new Set(ids).size !== ids.length ||
-      !ids.every(id => Number.isSafeInteger(id) && projectExists.get(id))))
+      !ids.every(allowed)))
     return { error: 'invalid_project' };
   const v = parsed.value;
   const selected = req.body?.shared_project_ids;
-  const assigned = ids ?? (existing ? forLink.all(existing.id) : []);
+  const previous = existing ? forLink.all(existing.id) : [];
+  const assigned = ids ?? (existing ? previous : scope ? [scope.project] : []);
+  if (scope && v.category_id && v.category_id !== existing?.category_id && !scope.category({ id: v.category_id }))
+    return { error: 'invalid_category' };
+  const changed = existing && Object.keys(v).some(key => existing[key] !== v[key]);
+  if (scope && previous.length > 1 && changed) return { error: sharedEditError };
   if (selected !== undefined && (!Array.isArray(selected) || new Set(selected).size !== selected.length ||
-      !selected.every(id => !v.hidden && assigned.includes(id) && projectExists.get(id))))
+      !selected.every(id => !v.hidden && assigned.includes(id) && allowed(id))))
     return { error: 'invalid_project' };
   const fields = [v.url, v.title, v.description, v.category_id, v.tag];
   const id = existing ? existing.id : insertStmt.run(...fields).lastInsertRowid;
-  if (existing) updateStmt.run(...fields, v.hidden, id);
+  if (changed) updateStmt.run(...fields, v.hidden, id);
   // Preserve intentional shares only for memberships that survived an edit.
-  const publish = selected ?? sharedFor.all(id).filter(project => assigned.includes(project));
+  const publish = selected ?? sharedFor.all(id).filter(project => assigned.includes(project) && allowed(project));
+  const clear = table => {
+    if (scope) db.prepare(`DELETE FROM ${table} WHERE item=? AND project=?`).run(id, scope.project);
+    else db.prepare(`DELETE FROM ${table} WHERE item=? AND project NOT IN (SELECT project FROM project_freezes)`).run(id);
+  };
   if (ids !== undefined) {
-    db.prepare('DELETE FROM local_collab_links WHERE item=? AND project NOT IN (SELECT project FROM project_freezes)').run(id);
+    clear('local_collab_links');
     const attach = db.prepare('INSERT INTO local_collab_links(item,project) VALUES(?,?)');
     for (const project of ids) attach.run(id, project);
-  } else if (!existing) req.home?.attach('collab_links', id);
+  } else if (!existing) scope?.attach('collab_links', id);
   if (selected !== undefined || ids !== undefined) {
-    db.prepare('DELETE FROM shared_collab_links WHERE item=?').run(id);
+    clear('shared_collab_links');
     const share = db.prepare('INSERT INTO shared_collab_links(item,project) VALUES(?,?)');
     for (const project of publish) share.run(id, project);
   }
-  return { ...getStmt.get(id), project_ids: forLink.all(id), shared_project_ids: sharedFor.all(id) };
+  return scopedLink(scope, { ...getStmt.get(id), project_ids: forLink.all(id), shared_project_ids: sharedFor.all(id) });
 });
 
 router.post('/', (req, res) => {
@@ -169,12 +198,13 @@ router.put('/:id', (req, res) => {
   const existing = getStmt.get(id);
   if (!existing) return res.status(404).json({ error: 'not_found' });
   const row = save(req, existing);
-  res.status(row.error ? 400 : 200).json(row);
+  res.status(row.error === sharedEditError ? 409 : row.error ? 400 : 200).json(row);
 });
 
 router.delete('/:id', (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) return res.status(400).json({ error: 'invalid_id' });
+  if (req.home && forLink.all(id).length > 1) return res.status(409).json({ error: sharedEditError });
   const info = deleteStmt.run(id);
   if (info.changes === 0) return res.status(404).json({ error: 'not_found' });
   res.status(204).end();

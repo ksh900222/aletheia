@@ -75,6 +75,26 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
  item INTEGER NOT NULL REFERENCES ${table}(id) ON DELETE CASCADE,
  project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  PRIMARY KEY(item,project))`);
+  // A report may have legacy links that its primary Home assignment hides.
+  // UNION collapses repeated links and counts unassigned items as one scope.
+  db.exec(`CREATE TEMP VIEW IF NOT EXISTS report_project_refs AS
+    SELECT item report_id, project FROM local_reports
+    UNION SELECT r.report_id, t.project FROM report_schedules r
+      LEFT JOIN (SELECT schedule item, project FROM project_tasks
+                 UNION SELECT item, project FROM local_schedules) t ON t.item=r.schedule_id
+    UNION SELECT r.report_id, c.project FROM report_categories r
+      LEFT JOIN local_categories c ON c.item=r.category_id;
+    CREATE TEMP VIEW IF NOT EXISTS mixed_project_reports AS
+      SELECT report_id FROM report_project_refs GROUP BY report_id HAVING COUNT(*) > 1;`);
+  // A cascade can leave only one project. Do not thereby publish its content.
+  for (const [table, key] of [['categories', 'category_id'], ['schedules', 'schedule_id']]) {
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS protect_mixed_${table}
+      BEFORE DELETE ON main.${table} BEGIN
+        UPDATE reports SET exclude_from_team=1, updated_at=datetime('now')
+        WHERE exclude_from_team=0 AND id IN (SELECT report_id FROM report_${table} WHERE ${key}=OLD.id)
+          AND id IN (SELECT report_id FROM mixed_project_reports);
+      END;`);
+  }
   // Removing the last outside tag must not automatically publish a mixed
   // category-only report. A deliberate edit can opt it back in later.
   db.exec(`CREATE TRIGGER IF NOT EXISTS retain_category_report_privacy

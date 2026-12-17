@@ -62,24 +62,28 @@ const scheduleExists = db.prepare(`SELECT 1 FROM schedules WHERE id = ?`);
 function ownerView(req) {
   return req.isOwner ? require('../projects/personalReports').ownerView() : undefined;
 }
-function decorate(report, personal, scope) {
+function decorate(report, personal, scope, mixed = home.mixedReports()) {
   if (!report) return report;
   const result = {
     ...report,
+    mixedProjects: mixed.has(report.id),
     ...personal?.(report),
     categories: getReportCategories.all(report.id),
     schedules: getReportSchedules.all(report.id),
     attachments: getReportAttachments.all(report.id),
     comments: getReportComments.all(report.id),
   };
+  if (result.mixedProjects && !scope) result.projectChoices = mixed.get(report.id);
   // Include hidden links before narrowing the project view. Acknowledging
   // a comment in the open form does not change what the user will delete.
   result.deleteVersion = createHash('sha256').update(JSON.stringify([
     report.id, report.report_date, report.body, report.exclude_from_team, report.created_at,
     result.categories.map(c => c.id), result.schedules.map(s => s.id),
     result.comments.map(c => [c.id,c.author,c.body,c.created_at]),
+    result.projectChoices?.map(p => p.id),
   ])).digest('hex');
   if (scope) {
+    result.comments = result.comments.filter(scope.comment);
     result.categories = result.categories.filter(scope.category);
     result.schedules = result.schedules.filter(scope.schedule);
   }
@@ -163,7 +167,8 @@ router.get('/', (req, res) => {
 
   const rows = db.prepare(sql).all(...params);
   const personal = ownerView(req);
-  const result=(req.home ? rows.filter(req.home.report) : rows).map(row => decorate(row, personal, req.home));
+  const mixed = home.mixedReports();
+  const result = (req.home ? rows.filter(req.home.report) : rows).map(row => decorate(row, personal, req.home, mixed));
   const locked = home.frozenReportIds();
   for (const r of result) if (locked.has(r.id)) r.frozen = true;
   res.json(result);
@@ -236,6 +241,34 @@ router.post('/', (req, res) => {
   })();
 
   res.status(201).json(decorate(getReport.get(id), ownerView(req), req.home));
+});
+
+// Resolve a legacy report only from All, with a fresh view of every link.
+router.post('/:id/resolve-project', (req, res) => {
+  if (!req.isOwner || req.home) return res.sendStatus(403);
+  const id = Number(req.params.id);
+  const project = req.body?.project;
+  const resolve = db.transaction(() => {
+    const current = decorate(getReport.get(id));
+    if (!current?.projectChoices?.some(p => p.id === project) ||
+        current.deleteVersion !== req.body.version) return false;
+    const target = home.scope(project);
+    const tasks = current.schedules.filter(target.schedule);
+    const tags = current.categories.filter(target.category);
+    if (frozenTarget(current.categories.map(c => c.id), current.schedules.map(s => s.id)) ||
+        require('../projects/model').frozen(project)) return false;
+    deleteReportSchedules.run(id);
+    deleteReportCategories.run(id);
+    for (const task of tasks) insertReportSchedule.run(id, task.id);
+    for (const tag of tags) insertReportCategory.run(id, tag.id);
+    db.prepare('DELETE FROM local_reports WHERE item=? AND project<>?').run(id, project);
+    // Never publish an ambiguous record merely because it now has one owner.
+    db.prepare("UPDATE reports SET exclude_from_team=1, updated_at=datetime('now') WHERE id=?").run(id);
+    removeReportFromOwnGroups(id);
+    return true;
+  });
+  if (!resolve()) return res.status(409).json({ error: '연결 또는 동결 상태가 바뀌었습니다. 다시 열어 확인하세요.' });
+  res.json(decorate(getReport.get(id), ownerView(req)));
 });
 
 router.put('/:id', (req, res) => {
@@ -340,12 +373,21 @@ router.put('/:id', (req, res) => {
     if (newDate < min || newDate > max)
       return res.status(400).json({ error: 'date_out_of_range', detail: { min, max, given: newDate } });
   }
-  const type = oldSchedules.length ? 'schedule' : 'category';
-  const links = oldSchedules.length ? oldSchedules : oldCategories;
-  const next = oldSchedules.length ? scheduleIds : categoryIds;
-  const retargeted = (next && links.some(item => !next.includes(item))) ||
+  // In All an implicit report could otherwise move its files between teams in
+  // a single tag or schedule replacement, without ever being marked mixed.
+  if (!req.home && !newExclude && (categoryIds || scheduleIds)) {
+    const old = db.prepare('SELECT project FROM report_project_refs WHERE report_id=?').pluck().all(id);
+    const added = [
+      ...(categoryIds || []).filter(cid => !oldCategories.includes(cid)).map(cid => home.projectOf('category', cid)),
+      ...(scheduleIds || []).filter(sid => !oldSchedules.includes(sid)).map(sid => home.projectOf('schedule', sid)),
+    ];
+    if (old.length && added.some(project => !old.includes(project)))
+      return res.status(409).json({ error: '다른 프로젝트로 연결하려면 먼저 팀원 공유 제외를 선택하세요.' });
+  }
+  const retargeted = (scheduleIds && oldSchedules.some(item => !scheduleIds.includes(item))) ||
+    (categoryIds && oldCategories.some(item => !categoryIds.includes(item))) ||
     (!oldSchedules.length && scheduleIds?.length);
-  if (retargeted && !newExclude && new Set(links.map(item => home.projectOf(type, item))).size > 1)
+  if (retargeted && !newExclude && home.mixedReports().has(id))
     return res.status(409).json({ error: '여러 프로젝트에 걸친 리포트입니다. 팀원 공유 제외 후 연결을 변경하세요.' });
   db.transaction(() => {
     updateReport.run(newDate, newBody, newExclude, id);
@@ -418,6 +460,8 @@ function removeReportFromOwnGroups(reportId) {
 
 router.delete('/:id', (req, res) => {
   const id = Number(req.params.id);
+  if (req.home && home.mixedReports().has(id))
+    return res.status(409).json({ error: '여러 프로젝트에 걸친 리포트는 전체에서 확인 후 삭제하세요.' });
   const info = db.transaction(() => {
     // Older callers can still omit the precondition. Updated clients send
     // the version they opened and the attachment IDs they have seen.
@@ -448,6 +492,7 @@ router.post('/:id/comments/:commentId/ack', (req, res) => {
   if (!Number.isInteger(reportId) || !Number.isInteger(commentId)) {
     return res.status(400).json({ error: 'invalid_id' });
   }
+  if (req.home && !req.home.comment({ id: commentId })) return res.sendStatus(404);
   const info = ackCommentStmt.run(commentId, reportId);
   if (info.changes === 0) {
     return res.status(404).json({ error: 'comment_not_found' });

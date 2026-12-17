@@ -21,7 +21,7 @@ const storage = multer.diskStorage({
     cb(null, safe + ext);
   },
 });
-const upload = multer({ storage, limits: { fileSize: 50 * 1024 * 1024 } });
+const upload = require('../attachmentUpload')(storage, true);
 
 // 검증 실패 시 multer 가 이미 디스크에 쓴 업로드 파일 삭제 (C-5).
 function cleanupReqUploads(req) {
@@ -87,7 +87,7 @@ function decorate(req) {
 // multipart/form-data: recipients (JSON array), body (text), deadline (text), files[]
 // On success, inserts an outbound row per recipient (sharing a group_id) and
 // forwards each to the matching peer's /api/team/task-request-in.
-router.post('/request', upload.array('files', 20), async (req, res) => {
+router.post('/request', upload, async (req, res) => {
   let recipientList = [];
   try {
     recipientList = JSON.parse(req.body.recipients || '[]');

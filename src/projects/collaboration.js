@@ -1,3 +1,4 @@
+const attachmentLimit = require('../../public/attachment-limit');
 // Live collaboration is a projection of the publisher's own records. Never use
 // the broader home scope, the company archive or a received member cache here.
 const db = require('../db');
@@ -33,6 +34,7 @@ function visible(paired) {
     : '';
   return `${scope} SELECT r.id,r.report_date,r.body FROM reports r
     WHERE r.exclude_from_team=0
+    AND r.id NOT IN (SELECT report_id FROM mixed_project_reports)
     AND (EXISTS(SELECT 1 FROM local_reports WHERE item=r.id AND project=@project)
       OR (NOT EXISTS(SELECT 1 FROM local_reports WHERE item=r.id)
         AND (EXISTS(SELECT 1 FROM report_schedules WHERE report_id=r.id)
@@ -118,7 +120,7 @@ function attachmentFile(report, attachment) {
     .get(attachment, report);
   check(a);
   const source = locate(a);
-  check(source?.file && source.size <= 50 * 1024 * 1024);
+  check(source?.file && source.size <= attachmentLimit.bytes);
   return { source, name: a.display_name };
 }
 function filePart({ offset, attachment, report }) {

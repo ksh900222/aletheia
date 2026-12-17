@@ -1,3 +1,4 @@
+const attachmentLimit = require('../../public/attachment-limit');
 // Local owner routes only. Never accept a peer address, file path, author or
 // remote project ID from the browser.
 const router = require('express').Router();
@@ -113,6 +114,7 @@ function clean(data, uid) {
 }
 function member(fn) {
   return async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
     try {
       const project = Number(req.params.project),
         source = Number(req.params.source);
@@ -131,7 +133,11 @@ function member(fn) {
       verify();
       const request = async (options) => {
         verify();
-        const part = await devices.collaboration(peer.code, peer.uid, options);
+        const part = await devices.collaboration(peer.code, peer.uid, options).catch(error => {
+          verify();
+          if (error.message === 'withdrawn') model.update(peer, null, 'withdrawn');
+          throw error;
+        });
         verify();
         return part;
       };
@@ -150,8 +156,9 @@ async function receive(request, options) {
   if (options.part === 'view' && options.known && first.unchanged && options.known === first.revision)
     return null;
   const { size, revision, name } = first;
+  const maxSize = options.part === 'file' ? attachmentLimit.bytes : 64 * 1024 * 1024;
   check(
-    Number.isSafeInteger(size) && size >= 0 && size <= 64 * 1024 * 1024 && typeof revision === 'string'
+    Number.isSafeInteger(size) && size >= 0 && size <= maxSize && typeof revision === 'string'
   );
   const chunks = [];
   for (let offset = 0; offset < size; offset += chunk) {

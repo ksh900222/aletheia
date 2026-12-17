@@ -574,13 +574,20 @@
                   파일 업로드
                   <input id="attachment-file-input" type="file" hidden multiple />
                 </label>
-                <small class="muted">이 창에 파일을 끌어다 놓으세요 · 파일당 50MB</small>
+                <small class="muted">이 창에 파일을 끌어다 놓으세요 · 파일당 100MB</small>
               </div>
               <label id="report-exclude-from-team-wrap" class="report-exclude-toggle" title="평소 팀원 공유에서 본문과 첨부를 제외합니다. 회사 보관은 별도 승인 범위에 따릅니다.">
                 <span>팀원 공유 제외</span>
                 <input id="report-exclude-from-team" type="checkbox" />
               </label>
               <small class="muted" id="report-project-sharing"></small>
+              <div id="report-mixed" class="hidden">
+                <small id="report-mixed-note"></small>
+                <div id="report-resolve">
+                  <select id="report-target-project" aria-label="남길 프로젝트"></select>
+                  <button type="button" class="btn" id="report-resolve-btn">연결 정리</button>
+                </div>
+              </div>
             </div>
 
             <div class="modal-actions">
@@ -1000,7 +1007,7 @@
           </div>
 
           <div class="task-request-section">
-            <label class="task-request-label">첨부 <span class="muted" style="font-size:11px;">(선택, 최대 50MB · 20개)</span></label>
+            <label class="task-request-label">첨부 <span class="muted" style="font-size:11px;">(선택, 파일당 100MB · 최대 20개)</span></label>
             <div class="task-request-attach-row">
               <label class="btn">
                 파일 추가
@@ -1053,6 +1060,7 @@
   </dialog>
   <script src="/impact.js"></script>
   <script defer src="/clipboard.js"></script>
+  <script defer src="/attachment-limit.js"></script>
   <script defer src="/app.js"></script>
   <script defer src="/planner/gantt.js"></script>
   <script defer src="/planner/timeline.js"></script>

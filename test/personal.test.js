@@ -158,6 +158,7 @@ if (!isMainThread) {
       .all(reportFor.get(title).id)
       .map(row => [row.display_name, fs.readFileSync(path.join(home, 'uploads', row.path), 'utf8')]),
     deleteAttachment: () => db.prepare("DELETE FROM attachments WHERE path='A.txt'").run(),
+    uploadSize: () => fs.statSync(path.join(home, 'uploads', 'A.txt')).size,
     uploadExists: () => fs.existsSync(path.join(home, 'uploads', 'A.txt')),
     deleteUpload: () => fs.unlinkSync(path.join(home, 'uploads', 'A.txt')),
     corruptUpload: () =>
@@ -230,7 +231,7 @@ if (!isMainThread) {
     },
     resolve: (data) => personal.resolve(data, keys),
     name: () => require('../src/team/settings').get().self.name,
-    seed: ({ title, project }) => {
+    seed: ({ title, project, size = 1100000 }) => {
       const c = db.prepare('INSERT INTO categories(name) VALUES(?)').run(title).lastInsertRowid;
       const add = db.prepare(
         "INSERT INTO schedules(category_id,title,planned_start,planned_end) VALUES(?,?,'2026-12-17','2026-12-18')"
@@ -248,7 +249,7 @@ if (!isMainThread) {
       db.prepare('INSERT INTO report_schedules VALUES(?,?)').run(r, a);
       const file = title + '.txt';
       fs.mkdirSync(path.join(home, 'uploads'), { recursive: true });
-      const bytes = Buffer.alloc(1100000, title);
+      const bytes = Buffer.alloc(size, title);
       fs.writeFileSync(path.join(home, 'uploads', file), bytes);
       db.prepare(
         "INSERT INTO attachments(report_id,kind,path,display_name,size_bytes) VALUES(?,'upload',?,?,?)"
@@ -673,6 +674,16 @@ if (!isMainThread) {
     await settled(a, b, a);
     assert.equal((await b('dates')).length, 1);
   });
+  if (process.env.ALETHEIA_LARGE_FILE_TEST === '1') {
+    test('personal sync transfers an exact 100 MiB attachment', async t => {
+      const [a, b] = await setup(t, ['a', 'b']);
+      const size = 100 * 1024 * 1024;
+      await a('seed', { title: 'A', project: 'VnV', size });
+      await approve(a, b);
+      await settled(b, a, b);
+      assert.equal(await b('uploadSize'), size);
+    });
+  }
   test('a broken transfer retries only the interrupted block and never publishes incomplete bytes', async (t) => {
     const [a, b] = await linkedPair(t);
     await b('deleteUpload');

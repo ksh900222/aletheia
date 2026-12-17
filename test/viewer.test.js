@@ -139,6 +139,12 @@ test('all project schedules are shared, while other projects and write APIs stay
   assert.doesNotMatch(JSON.stringify(data), /private/);
   assert.equal(await (await call(url + '/1/files/1')).text(), 'contents');
   assert.equal((await call(url + '/2/files/2')).status, 404);
+  // A previously valid URL must stop working as soon as the tags cross projects.
+  db.exec('INSERT INTO report_categories VALUES(1,2)');
+  assert.deepEqual((await (await call(url)).json()).reports, []);
+  assert.equal((await call(url + '/1/files/1')).status, 404);
+  assert.equal((await call(url + '/1/comments', { text: 'hidden' })).status, 404);
+  db.exec('DELETE FROM report_categories WHERE report_id=1 AND category_id=2');
   assert.equal((await call('/view/' + other)).status, 403);
   assert.equal((await call(url + '/2/comments', { text: 'hidden' })).status, 404);
   assert.equal(

@@ -411,3 +411,157 @@ test('report uploads verify SHA-256 and deduplicate retries only within one repo
   assert.equal((await call('reports/' + second.id)).attachments.length, 1);
   assert.equal(fs.readFileSync(home + '/' + row.path, 'utf8'), 'abc');
 });
+
+test('one schedule with an outside tag never exposes the report or files to either team', async () => {
+  const a = await project('tag team A'), b = await project('tag team B');
+  const task = await schedule(a.category, 'A only');
+  const r = await report({ schedule_ids: [task], category_ids: [a.category, b.category] });
+  const file = new FormData();
+  file.append('file', new Blob(['A+B']), 'outside.txt');
+  await call('reports/' + r.id + '/attachments/upload', file);
+  const { projectView } = require('../src/projects/collaboration');
+  for (const p of [a,b]) for (const paired of [true,false]) {
+    assert.equal(visibleReport(p.id, r.id, paired), false);
+    assert.deepEqual(projectView(p.id, model.project(p.id).uid, 'device', paired).reports, []);
+  }
+  assert.equal((await call('reports/' + r.id, null, a.id)).mixedProjects, true);
+  await call('reports/' + r.id, null, a.id, 'DELETE', 409);
+  const attachment = (await call('reports/' + r.id, null, a.id)).attachments[0];
+  await call('attachments/' + attachment.id, null, a.id, 'DELETE', 409);
+  await call('attachments/' + attachment.id, null, b.id, 'DELETE', 404);
+  await call('reports/' + r.id, { category_ids: [a.category] }, null, 'PUT', 409);
+  assert.throws(() => require('../src/projects/capture').collect(
+    { id: a.id, name: 'A', sources: [] }, [], new Map()), /여러 프로젝트/);
+  await remove(b.category);
+  assert.equal(visibleReport(a.id, r.id, true), false);
+  const kept = await call('reports/' + r.id);
+  assert.equal(kept.attachments.length, 1);
+  assert.equal(kept.exclude_from_team, 1);
+  await call('reports/' + r.id, { exclude_from_team: 0 }, a.id, 'PUT');
+  assert.equal(visibleReport(a.id, r.id, true), true);
+});
+
+test('explicit assignments and project comments stay isolated in detail, acknowledgement and export', async () => {
+  const a = await project('comment scope A'), b = await project('comment scope B');
+  const r = await report({}, a.id);
+  const uid = model.project(b.id).uid;
+  const c = db.prepare("INSERT INTO report_comments(report_id,author,body) VALUES(?,'same','B only')")
+    .run(r.id).lastInsertRowid;
+  db.prepare('INSERT INTO project_comment_auth VALUES(?,?,?)').run(c, uid, 'known');
+  const url = 'reports/' + r.id;
+  assert.equal((await call(url)).comments.length, 1);
+  assert.deepEqual((await call(url, null, a.id)).comments, []);
+  await call(url + '/comments/' + c + '/ack', {}, a.id, 'POST', 404);
+  const data = require('../src/projects/capture').collect({ id: a.id, name: 'A', sources: [] }, [], new Map());
+  assert.deepEqual(data.comments, []);
+  db.prepare('INSERT INTO local_reports VALUES(?,?)').run(r.id, b.id);
+  assert.equal(visibleReport(a.id, r.id, true), false);
+  assert.equal(visibleReport(b.id, r.id, true), false);
+});
+
+test('scoped group reads and mutations cannot touch reports outside the project', async () => {
+  const a = await project('groups A'), b = await project('groups B');
+  const ra = await report({}, a.id), rb = await report({ body: 'outside report' }, b.id);
+  const group = (name, ids, scope, code = 201) => call('sprint-groups', {
+    name, members: ids.map(report_id => ({ report_id, snapshot_body: 'outside snapshot' })),
+  }, scope, 'POST', code);
+  const mixed = await group('outside name', [ra.id, rb.id]);
+  const other = await group('outside group', [rb.id]);
+  const local = await group('local group', [ra.id], a.id);
+  for (const url of ['sprint-groups', 'sprint-groups/own']) {
+    const result = await call(url, null, a.id);
+    assert.doesNotMatch(JSON.stringify(result), /outside/);
+    assert.equal(result.find(g => g.id === mixed.id).partial, true);
+    assert.equal(result.find(g => g.id === local.id).members[0].snapshot_body, ra.body);
+  }
+  await group('wrong scope', [rb.id], a.id, 404);
+  for (const g of [mixed, other]) {
+    await call('sprint-groups/' + g.id + '/remove-members', { members: [{ report_id: rb.id }] }, a.id, 'POST', 404);
+    await call('sprint-groups/' + g.id, null, a.id, 'DELETE', 404);
+  }
+  await call('sprint-groups/' + local.id, null, a.id, 'DELETE', 204);
+  assert.equal((await call('sprint-groups/own')).find(g => g.id === mixed.id).members.length, 2);
+});
+
+test('collaboration links respect scope on reads, edits, shares and deletion', async () => {
+  const a = await project('links A'), b = await project('links B');
+  const link = { title: 'A link', url: 'https://example.org/a', category_id: a.category };
+  const row = await call('collab-links', link, a.id);
+  const path = 'collab-links/' + row.id;
+  await call(path, null, b.id, 'GET', 404);
+  await call(path, { hidden: true }, b.id, 'PUT', 404);
+  await call(path, null, b.id, 'DELETE', 404);
+  await call('collab-links', link, b.id, 'POST', 400);
+  await call(path, { project_ids: [b.id], shared_project_ids: [b.id] }, a.id, 'PUT', 400);
+  await call(path, { project_ids: [a.id, b.id], shared_project_ids: [a.id, b.id] }, null, 'PUT');
+  const second = await call(path, null, b.id);
+  assert.equal(second.category_name, null);
+  assert.deepEqual(second.shared_project_ids, [b.id]);
+  await call(path, { title: 'overwritten' }, b.id, 'PUT', 409);
+  await call(path, { shared_project_ids: [] }, b.id, 'PUT');
+  assert.deepEqual((await call(path)).shared_project_ids, [a.id]);
+  await call(path, null, b.id, 'DELETE', 409);
+  assert.equal((await call(path, null, a.id)).title, 'A link');
+});
+
+test('a confirmed choice in All retains one project, content and files without automatic republication', async () => {
+  const a = await project('resolve A'), b = await project('resolve B');
+  const x = await schedule(a.category, 'first'), y = await schedule(b.category, 'second');
+  const r = await report({ schedule_ids: [x,y], category_ids: [a.category,b.category] });
+  const url = 'reports/' + r.id, resolve = url + '/resolve-project';
+  const file = new FormData();
+  file.append('file', new Blob(['preserve']), 'keep.txt');
+  await call(url + '/attachments/upload', file);
+  const choice = { project: b.id, version: r.deleteVersion };
+  await call(resolve, choice, a.id, 'POST', 403);
+  await call(resolve, { ...choice, project: 999999 }, null, 'POST', 409);
+  const edited = await call(url, { body: 'retained' }, a.id, 'PUT');
+  assert.equal(edited.projectChoices, undefined);
+  await call(resolve, choice, null, 'POST', 409);
+  const current = await call(url);
+  assert.deepEqual(current.projectChoices.map(p => p.id), [a.id,b.id]);
+  const result = await call(resolve, { ...choice, version: current.deleteVersion });
+  assert.equal(result.mixedProjects, false);
+  assert.equal(result.body, 'retained');
+  assert.equal(result.attachments[0].display_name, 'keep.txt');
+  assert.deepEqual(result.schedules.map(s => s.id), [y]);
+  assert.deepEqual(result.categories.map(c => c.id), [b.category]);
+  assert.equal(visibleReport(b.id, r.id, true), false);
+  await call(url, null, a.id, 'GET', 404);
+  assert.ok((await call('schedules', null, a.id)).some(s => s.id === x));
+  await call(url, { exclude_from_team: 0 }, b.id, 'PUT');
+  assert.equal(visibleReport(b.id, r.id, true), true);
+  assert.equal(visibleReport(a.id, r.id, true), false);
+});
+
+test('withdrawal immediately clears only the affected source on the same device', async t => {
+  const a = await project('withdraw A'), b = await project('withdraw B');
+  const data = source => ({ source, alias: 'same', rows: [{ id: 1, title: source }] });
+  const x = model.connect(a.id, 'same-device', data('first'));
+  const y = model.connect(b.id, 'same-device', data('second'));
+  t.mock.method(require('../src/projects/devices'), 'collaboration', async () => { throw Error('withdrawn'); });
+  const member = 'work/projects/members/';
+  await call(member + b.id + '/' + x, null, null, 'GET', 403);
+  assert.deepEqual(JSON.parse(model.source(x).cache), data('first').rows);
+  await call(member + a.id + '/' + x, null, null, 'GET', 410);
+  assert.equal(model.source(x).cache, '[]');
+  assert.deepEqual(JSON.parse(model.source(y).cache), data('second').rows);
+});
+
+test('All cannot republish a report under a different team by swapping a tag or schedule', async () => {
+  const a = await project('move A'), b = await project('move B');
+  const x = await schedule(a.category, 'one'), y = await schedule(b.category, 'two');
+  for (const [before, after] of [
+    [{ category_ids: [a.category] }, { category_ids: [b.category] }],
+    [{ schedule_ids: [x] }, { schedule_ids: [y] }],
+  ]) {
+    const r = await report(before);
+    const path = 'reports/' + r.id;
+    await call(path, after, null, 'PUT', 409);
+    assert.equal(visibleReport(a.id, r.id, true), true);
+    assert.equal(visibleReport(b.id, r.id, true), false);
+    const moved = await call(path, { ...after, exclude_from_team: 1 }, null, 'PUT');
+    assert.equal(moved.exclude_from_team, 1);
+    assert.equal(visibleReport(b.id, r.id, true), false);
+  }
+});

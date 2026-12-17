@@ -9,7 +9,7 @@ const folder =
   (db.memory && process.env.ALETHEIA_TEST_UPLOADS) ||
   path.join(require('../storageRoot'), 'uploads');
 const block = 1024 * 1024;
-const maxFile = 50 * block;
+const maxFile = require('../../public/attachment-limit').bytes;
 const changes = db.prepare('SELECT total_changes()').pluck();
 let cache;
 const fileIndex = new Map();

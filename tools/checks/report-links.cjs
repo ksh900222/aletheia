@@ -31,6 +31,10 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   db.prepare('INSERT INTO report_comments(report_id,author,body) VALUES(?,?,?)')
     .run(report.id, 'A', 'A의 코멘트');
 
+  const attachment = await page.request.post(base + '/api/reports/' + report.id + '/attachments/upload', {
+    multipart: { file: { name: 'mixed.txt', mimeType: 'text/plain', buffer: Buffer.from('retain') } },
+  });
+  assert.equal(attachment.status(), 201);
   await page.goto(base + '/work.html#projects');
   const local = page.locator('#add-edge select[name=local]');
   await local.waitFor();
@@ -70,6 +74,11 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   };
   await page.click(date);
   await open(a);
+  assert.ok(await page.isVisible('#report-mixed'));
+  assert.match(await page.innerText('#attachment-list'), /mixed.txt/);
+  assert.equal(await page.locator('#attachment-list [data-action=delete-attachment]').count(), 0);
+  assert.ok(await page.isHidden('#report-resolve'));
+  assert.ok(await page.isHidden('#report-delete-btn'));
   assert.match(await page.innerText('#report-comments-list'), /A의 코멘트/);
   await page.fill('#report-form textarea', '수정');
   await save();
@@ -77,6 +86,11 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
     .pluck().all(report.id), [a, b]);
   assert.equal(db.prepare('SELECT body FROM reports WHERE id=?').pluck().get(report.id), '수정');
 
+  // Mixed reports can only be resolved or deleted from All.
+  await page.evaluate(() => localStorage.removeItem('home-project'));
+  await page.goto(base);
+  await page.click('#all-view-btn');
+  await page.click(date);
   // A second editor saved after this form opened. Keep the draft available.
   await open(a);
   await page.fill('#report-form textarea', '작성 중인 문장');
@@ -100,6 +114,10 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   await page.waitForSelector('#report-modal', { state: 'hidden' });
   assert.match(dialogs.shift(), /저장되지 않습니다/);
 
+  await page.evaluate(id => localStorage.setItem('home-project', String(id)), vnv);
+  await page.reload();
+  await page.click('#all-view-btn');
+  await page.click(date);
   await page.route('**/api/reports?schedule_id=*&date=*',
     r => r.fulfill({ status: 500, body: 'interrupted' }), { times: 1 });
   await page.click(bar(a));
@@ -130,9 +148,9 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   assert.deepEqual(await drop('#report-modal', ['outside.txt']), ignored);
   const large = temp + '/large.bin';
   fs.writeFileSync(large, '');
-  fs.truncateSync(large, 50 * 1024 * 1024 + 1);
+  fs.truncateSync(large, 100 * 1024 * 1024 + 1);
   await page.setInputFiles('#attachment-file-input', large);
-  assert.match(dialogs.shift(), /50MB.*\nlarge.bin/);
+  assert.match(dialogs.shift(), /100MB.*\nlarge.bin/);
   const file = name => ({ name, mimeType: 'text/plain', buffer: Buffer.from('test') });
   await page.setInputFiles('#attachment-file-input', [file('삭제.txt')]);
   assert.deepEqual(await drop('#report-body', ['a.txt', 'b.txt']), accepted);
@@ -221,6 +239,24 @@ module.exports = async function checkReportLinks(browser, base, temp, today) {
   assert.match(dialogs.shift(), /임시 저장본/);
   await page.click('#report-form [data-close]');
 
+  await page.evaluate(() => localStorage.removeItem('home-project'));
+  await page.reload();
+  await page.click('#all-reports-btn');
+  const blocked = await page.request.post(base + '/api/work/projects/check-record', {
+    data: { id: lab, mode: 'freeze' },
+  });
+  assert.equal(blocked.status(), 400);
+  assert.match((await blocked.json()).error, /여러 프로젝트/);
+  await page.fill('#all-reports-search', '#' + report.id);
+  await page.locator('#all-reports-content').getByText('연결 확인 #' + report.id, { exact: true }).first().click();
+  assert.ok(await page.isVisible('#attachment-list [data-action=delete-attachment]'));
+  await page.selectOption('#report-target-project', String(lab));
+  await page.click('#report-resolve-btn');
+  await page.waitForSelector('#report-modal', { state: 'hidden' });
+  assert.match(dialogs.shift(), /Lab/);
+  assert.deepEqual(db.prepare('SELECT schedule_id FROM report_schedules WHERE report_id=?')
+    .pluck().all(report.id), [b]);
+  assert.equal(db.prepare('SELECT exclude_from_team FROM reports WHERE id=?').pluck().get(report.id), 1);
   const preview = await post('work/projects/check-record', { id: lab, mode: 'freeze' });
   assert.ok(preview.ready);
   const frozen = await page.request.post(base + '/api/admin/freeze', { data: preview });

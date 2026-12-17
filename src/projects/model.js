@@ -188,7 +188,8 @@ function connect(id, code, data) {
 }
 function update(peer, data, error) {
   const current = source(peer.id);
-  if (!current || current.code !== peer.code || frozen(current.project)) return;
+  if (!current || current.code !== peer.code || current.uid !== peer.uid ||
+      current.project !== peer.project || frozen(current.project)) return;
   if (error === 'withdrawn') {
     db.prepare("UPDATE project_sources SET cache='[]' WHERE id=?").run(peer.id);
     live.set(peer.id, 'withdrawn');

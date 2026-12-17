@@ -119,6 +119,10 @@ function renderCollabView() {
         <button class="btn btn-danger" data-collab-action="delete" data-id="${l.id}">삭제</button>`}
       </td>
     `;
+    if (l.multipleProjects) {
+      for (const action of tr.querySelectorAll('[data-collab-action]:not([data-collab-action="edit"])')) action.remove();
+      tr.querySelector('[data-collab-action="edit"]').textContent = '공유 설정';
+    }
     els.collabRows.appendChild(tr);
   }
 }
@@ -153,11 +157,13 @@ function openCollabModal(link) {
   if (link?.category_id && !f.category_id.value) {
     f.category_id.add(new Option(link.category_name, String(link.category_id), false, true));
   }
+  for (const field of [f.url, f.title, f.description, f.category_id, f.tag])
+    field.disabled = !!link?.multipleProjects;
   const projects = $('#collab-project-list');
   projects.replaceChildren();
   const selected = new Set(link ? link.project_ids : [state.projectId]);
   for (const option of $('#home-project').options) {
-    if (!option.value || option.dataset.frozen) continue;
+    if (!option.value || option.dataset.frozen || (state.projectId && Number(option.value) !== state.projectId)) continue;
     const label = document.createElement('label');
     const input = document.createElement('input');
     input.type = 'checkbox';
@@ -186,6 +192,7 @@ function openCollabModal(link) {
       ? ` · 수정 ${formatCommentTimestamp(link.updated_at)}`
       : '';
     els.collabModalMeta.textContent = `등록 ${formatCommentTimestamp(link.created_at)}${updated}`;
+    if (link.multipleProjects) els.collabModalMeta.textContent = '이 프로젝트의 공유 설정만 변경합니다. 링크 편집과 삭제는 전체에서 할 수 있습니다.';
     els.collabModalMeta.classList.remove('hidden');
   } else {
     els.collabModalMeta.classList.add('hidden');
@@ -242,7 +249,7 @@ els.collabForm.addEventListener('submit', async (e) => {
     return;
   }
   f.url.value = norm.url;
-  const body = {
+  const body = f.url.disabled ? {} : {
     url: norm.url,
     title: f.title.value.trim(),
     description: f.description.value.trim(),

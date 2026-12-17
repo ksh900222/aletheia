@@ -716,9 +716,12 @@ if (taskEls.deadlineClear) {
 }
 if (taskEls.files) {
   taskEls.files.addEventListener('change', (e) => {
+    const skipped = [];
     for (const file of e.target.files) {
-      taskPendingFiles.push({ file, displayName: file.name });
+      if (file.size > attachmentLimit.bytes) skipped.push(file.name);
+      else taskPendingFiles.push({ file, displayName: file.name });
     }
+    if (skipped.length) alert(attachmentLimit.message + ' 제외된 파일\n' + skipped.join('\n'));
     e.target.value = '';
     renderTaskFileList();
   });
