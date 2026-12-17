@@ -565,3 +565,23 @@ test('All cannot republish a report under a different team by swapping a tag or 
     assert.equal(visibleReport(b.id, r.id, true), false);
   }
 });
+
+test('attachment progress stays in its project and unverified files stay out of team downloads', async () => {
+  const a = await project('receiving'), b = await project('unrelated');
+  const r = await report({ body: 'ready before the file' }, a.id);
+  const name = 'incoming.txt';
+  const id = db.prepare("INSERT INTO attachments(report_id,kind,path,display_name,size_bytes) VALUES(?,'upload',?,?,4)")
+    .run(r.id, name, name).lastInsertRowid;
+  db.prepare('INSERT INTO personal_file_hashes VALUES(?,?)').run(name, require('node:crypto').createHash('sha256').update('test').digest('hex'));
+  const transfers = require('../src/projects/personalTransfers');
+  transfers.enqueue(name, 4);
+  const view = () => require('../src/projects/collaboration').projectView(a.id, model.project(a.id).uid, 'peer', true);
+  assert.equal(view().reports[0].body, 'ready before the file');
+  assert.deepEqual(view().reports[0].attachments, []);
+  assert.deepEqual(await call('reports/file-sync', null, b.id), []);
+  assert.deepEqual(await call('reports/file-sync', null, a.id), [{ id, waiting: true }]);
+  fs.writeFileSync(home + '/' + name, 'test');
+  transfers.clear(name);
+  assert.deepEqual(await call('reports/file-sync', null, a.id), []);
+  assert.deepEqual(view().reports[0].attachments, [{ id, display_name: name }]);
+});

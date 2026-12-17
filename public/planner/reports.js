@@ -100,6 +100,44 @@ function uploadFileUrl(base, storedPath, inline) {
   return inline ? `${url}?inline=1` : url;
 }
 
+function fileSyncLabel(sync) {
+  return sync.waiting ? '동기화 대기 중' : '동기화 중 ' + sync.percent + '%';
+}
+
+// Refresh only transfer labels. Do not replace an open editor or its draft.
+let readingFileSync = false;
+async function refreshFileSync() {
+  if (readingFileSync || !document.querySelector('[data-sync-file]')) return;
+  readingFileSync = true;
+  try {
+    const files = await api('GET', '/api/reports/file-sync');
+    const progress = new Map(files.map(({ id, ...value }) => [id, value]));
+    const ready = new Map();
+    for (const rows of [state.reports, state.allReports, [{ attachments: state.savedAttachments }]]) {
+      for (const report of rows || []) for (const a of report.attachments || []) {
+        if (!a.sync) continue;
+        if (progress.has(a.id)) a.sync = progress.get(a.id);
+        else {
+          delete a.sync;
+          ready.set(a.id, a);
+        }
+      }
+    }
+    for (const item of document.querySelectorAll('[data-sync-file]')) {
+      const id = Number(item.dataset.syncFile);
+      if (progress.has(id)) item.querySelector('.file-sync-label').textContent = fileSyncLabel(progress.get(id));
+      else if (ready.has(id)) {
+        const chip = item.classList.contains('att-chip');
+        item.outerHTML = uploadAttachmentLinkHtml(ready.get(id), {
+          className: chip ? 'att-chip' : 'att-name', prefix: chip ? '📎 ' : '',
+        });
+      } else item.remove();
+    }
+  } catch { /* Keep the waiting label until the next successful status read. */ }
+  finally { readingFileSync = false; }
+}
+registerPoll(refreshFileSync, 400);
+
 // HTML 업로드는 바로 받지 않고, 클릭 시 「브라우저에서 열기 / 다운로드」를 고른다.
 function uploadAttachmentLinkHtml(att, opts) {
   const className = (opts && opts.className) || 'att-chip';
@@ -109,6 +147,9 @@ function uploadAttachmentLinkHtml(att, opts) {
   const memberUrl = /^\/api\/work\/projects\/members\/\d+\/\d+\/\d+\/files\/\d+$/.test(att.memberUrl) && att.memberUrl;
   const downloadUrl = memberUrl || uploadFileUrl(base, att.path, false);
   const safeName = escapeHtml(name);
+  if (att.sync && !memberUrl && !base) {
+    return `<span class="${className} file-sync" data-sync-file="${att.id}">${prefix}${safeName} <span class="file-sync-label" role="status">${fileSyncLabel(att.sync)}</span></span>`;
+  }
   const safeDownload = escapeHtml(downloadUrl);
   if (!memberUrl && isHtmlUpload(att)) {
     const inlineUrl = uploadFileUrl(base, att.path, true);

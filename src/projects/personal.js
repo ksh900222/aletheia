@@ -17,6 +17,7 @@ const status = new Map();
 const choices = new Map();
 const alternate = new Map();
 function syncState(d, s, online) {
+  if (s?.progress) return 'transferring';
   if (s?.conflicts?.length) return 'conflict';
   if (s?.error) return s.at ? 'error' : 'offline';
   if (d.state !== 'approved') return d.state;
@@ -45,6 +46,7 @@ function info(number) {
         last: s?.last,
         online,
         syncState: syncState(d, s, online),
+        percent: s?.progress?.(),
         matchedAt: s?.matchedAt,
         repaired: s?.repaired,
         repairedAt: s?.repairedAt,
@@ -177,7 +179,7 @@ function handle(d, body, ip, localAddress, keys) {
   const p = profile();
   check(p && (body.gid === p.gid || (!body.gid && d.path === 'child')));
   if (ip !== d.ip && net.lan(ip)) alternate.set(d.id, ip);
-  if (body.part !== 'info') return sync.chunk(body);
+  if (body.part !== 'info') return sync.chunk(body, p);
   if (body.gid && !body.accepted && group.pending(d.id)) group.ready(d.id);
   machines.connected(d.id, localAddress);
   let meta;
@@ -200,13 +202,13 @@ async function pull(keys, d) {
     repaired: old?.repaired,
     repairedAt: old?.repairedAt,
   };
-  let connected = false;
+  let connected = false, applied = false;
   try {
     const live = () => {
       const current = get(d.id);
       check(
         current?.public_key === d.public_key &&
-          current.state === d.state &&
+          current.state === (applied ? 'approved' : d.state) &&
           (!current.expires || current.expires > Date.now()),
         '연결이 종료되었습니다.'
       );
@@ -217,8 +219,8 @@ async function pull(keys, d) {
       live();
       const result = await net.request(keys, d, {
         op: 'personal',
-        gid,
-        accepted: initial,
+        gid: applied ? saved().gid : gid,
+        accepted: initial && !applied,
         ...part,
       });
       live();
@@ -254,6 +256,7 @@ async function pull(keys, d) {
       initial,
       resume: initial && !!previous,
       answers: choices.get(d.id),
+      live,
       before() {
         live();
         if (initial || choices.has(d.id)) {
@@ -282,17 +285,35 @@ async function pull(keys, d) {
       status.set(d.id, { ...history, at: Date.now(), conflicts: result.conflicts });
       return;
     }
+    applied = true;
     if (initial && remote.sender !== undefined)
       await net.request(keys, d, { op: 'personal-ready', gid: p.gid }).catch(() => {});
     if (!get(d.id)) return;
     choices.delete(d.id);
-    const now = Date.now();
-    if (sync.metadata(p).rev === remote.rev) history.matchedAt = now;
-    if (result?.repaired) {
-      history.repaired = result.repaired;
-      history.repairedAt = now;
-    }
-    status.set(d.id, { ...history, last: now, at: now, rev: remote.rev });
+    const complete = (repaired) => {
+      const now = Date.now();
+      const local = sync.metadata(p);
+      const rev = local.pendingFiles ? undefined : remote.rev;
+      if (local.rev === rev) history.matchedAt = now;
+      if (repaired) {
+        history.repaired = repaired;
+        history.repairedAt = now;
+      }
+      status.set(d.id, { ...history, last: now, at: now, rev });
+    };
+    if (!result?.transfer) return complete();
+    const pending = { ...history, at: Date.now(), progress: result.progress };
+    status.set(d.id, pending);
+    return async () => {
+      try {
+        const repaired = await result.transfer();
+        if (status.get(d.id) === pending) complete(repaired);
+      } catch (error) {
+        if (status.get(d.id) === pending)
+          status.set(d.id, { ...history, at: Date.now(),
+            error: '첨부파일 전송이 중단됐습니다. 다음 동기화에서 다시 시도합니다.' });
+      }
+    };
   } catch (e) {
     // Never retry an interrupted decision silently after a failed backup
     // or a broken connection. The next comparison must prompt again.
@@ -309,15 +330,22 @@ async function pull(keys, d) {
       });
   }
 }
-function poll(keys) {
+async function poll(keys) {
   if (!busy)
     busy = (async () => {
       prune();
-      for (const d of rows()) await pull(keys, d);
+      const tasks = [];
+      for (const d of rows()) {
+        const task = await pull(keys, d);
+        if (task) tasks.push(task);
+      }
+      // Release the metadata lock before awaiting large downloads. The next
+      // poll can apply edits even if a previous file is still in flight.
+      return { files: Promise.all(tasks.map(task => task())) };
     })().finally(() => {
       busy = null;
     });
-  return busy;
+  return (await busy).files;
 }
 async function resolve({ id, answers }, keys) {
   if (busy) await busy;

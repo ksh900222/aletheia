@@ -619,6 +619,14 @@ header .app-brand {
 .attachment-list .att-kind.upload     { background: var(--info-soft);    color: var(--info); }
 .attachment-list .att-kind.local_path { background: var(--warning-soft); color: var(--warning); }
 .attachment-list .att-name { flex: 1; }
+.file-sync { overflow-wrap: anywhere; }
+.file-sync-label {
+  color: var(--info);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .attachment-list .att-path { font-size: 11px; color: var(--muted); }
 .attachment-list a { color: var(--primary); text-decoration: none; }
 .attachment-list a:hover { text-decoration: underline; }

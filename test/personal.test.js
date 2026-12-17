@@ -30,7 +30,16 @@ if (!isMainThread) {
   let ports;
   net.addresses = () => ['10.90.80.70', ip, '192.168.3.77'];
   let interrupt = 0, offsets;
+  let pauseFile, releaseFile, polling;
   net.request = async (k, d, body) => {
+    if (pauseFile && body.op === 'personal' && body.part === 'file' && body.offset > 0) {
+      const reached = pauseFile;
+      pauseFile = null;
+      await new Promise(resolve => {
+        releaseFile = resolve;
+        reached();
+      });
+    }
     if (offsets && body.op === 'personal' && body.part === 'file') {
       offsets.push(body.offset);
       if (body.offset && interrupt > 0) {
@@ -48,6 +57,24 @@ if (!isMainThread) {
     'SELECT r.* FROM reports r JOIN report_schedules rs ON r.id=rs.report_id JOIN schedules s ON s.id=rs.schedule_id WHERE s.title=?'
   );
   const actions = {
+    pauseTransfer: async () => {
+      const reached = new Promise(resolve => { pauseFile = resolve; });
+      polling = devices.personalPoll();
+      await Promise.race([reached, polling.then(() => { throw Error('No transfer started'); })]);
+    },
+    pollRows: async text => {
+      polling = Promise.all([polling, devices.personalPoll()]);
+      for (let i = 0; i < 300; i++) {
+        if (reportFor.get('A')?.body === text) return;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      throw Error('Report was delayed by file transfer');
+    },
+    transferState: () => require('../src/projects/personalTransfers').reports(),
+    releaseTransfer: async () => {
+      releaseFile();
+      await polling;
+    },
     interrupt: count => { offsets = []; interrupt = count; },
     offsets: () => offsets,
     ports: (data) => {
@@ -684,6 +711,54 @@ if (!isMainThread) {
       assert.equal(await b('uploadSize'), size);
     });
   }
+  test('reports appear before file completion and later edits sync during a paused transfer', async t => {
+    const [a, b] = await setup(t, ['a', 'b']);
+    await a('seed', { title: 'A', project: 'VnV' });
+    await approve(a, b);
+    await b('pauseTransfer');
+    assert.deepEqual(await b('bodies', 'A'), ['A']);
+    assert.equal(await b('uploadExists'), false);
+    const [file] = await b('transferState');
+    assert.equal(file.percent, Math.floor(100 * 1048576 / 1100000));
+    const peer = (await b('info')).personal.devices[0];
+    assert.equal(peer.syncState, 'transferring');
+    assert.equal(peer.percent, file.percent);
+    await a('edit', ['A', 'new text']);
+    // A second poll may wait for the file, but its row phase must finish.
+    await b('pollRows', 'new text');
+    assert.deepEqual(await b('bodies', 'A'), ['new text']);
+    assert.equal(await b('uploadExists'), false);
+    await b('releaseTransfer');
+    assert.deepEqual(await b('transferState'), []);
+    assert.equal((await b('read'))[0].body, 'new text');
+  });
+  test('a failed first file transfer preserves the report and retries after restart', async t => {
+    const [a, b] = await setup(t, ['a', 'b']);
+    await a('seed', { title: 'A', project: 'VnV' });
+    await approve(a, b);
+    await b('interrupt', 2);
+    assert.equal((await b('poll')).devices[0].syncState, 'error');
+    assert.deepEqual(await b('bodies', 'A'), ['A']);
+    assert.equal((await b('transferState'))[0].waiting, true);
+    assert.equal(await b('uploadExists'), false);
+    await b.restart();
+    assert.equal((await b('transferState'))[0].waiting, true);
+    await settled(b, a, b);
+    assert.deepEqual(await b('transferState'), []);
+    assert.equal((await b('read'))[0].body, 'A');
+  });
+  test('removing a pending attachment prevents a late block from recreating it', async t => {
+    const [a, b] = await setup(t, ['a', 'b']);
+    await a('seed', { title: 'A', project: 'VnV' });
+    await approve(a, b);
+    await b('pauseTransfer');
+    await b('deleteAttachment');
+    await b('releaseTransfer');
+    assert.equal(await b('uploadExists'), false);
+    assert.deepEqual(await b('transferState'), []);
+    await settled(a, b);
+    assert.equal((await a('inventory')).counts.attachments, 0);
+  });
   test('a broken transfer retries only the interrupted block and never publishes incomplete bytes', async (t) => {
     const [a, b] = await linkedPair(t);
     await b('deleteUpload');

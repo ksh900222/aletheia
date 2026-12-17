@@ -13,6 +13,7 @@ function machineLabel(machine) {
 }
 const syncLabels = {
   matched: '자료 일치',
+  transferring: '동기화 중',
   pending: '상대 PC 반영 대기',
   checking: '일치 여부 확인 중',
   offline: '연결 대기 중',
@@ -62,7 +63,7 @@ function personalList(group) {
           const incoming = d.state === 'incoming',
             approved = d.state === 'approved';
           return `<div class="net-edge"><div class="pair">${machineLabel(d.computer)}
-      <strong class="sync-state ${d.syncState === 'matched' ? 'ok' : 'gold'}">${esc(syncLabels[d.syncState])}</strong>
+      <strong class="sync-state ${d.syncState === 'matched' ? 'ok' : 'gold'}">${esc(syncLabels[d.syncState])}${d.syncState === 'transferring' ? ' ' + d.percent + '%' : ''}</strong>
       <span>확인 번호 <b>${esc(d.number)}</b></span>
       ${incoming ? `<button class="main" data-personal data-approve="${d.id}">내 컴퓨터 승인</button>` : ''}
       <button data-personal data-forget="${d.id}" ${approved ? '' : 'data-cancel'}>${approved ? '연결 해제' : incoming ? '거절' : '요청 취소'}</button></div>

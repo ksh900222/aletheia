@@ -83,7 +83,8 @@ function projectView(project, uid, device, paired = false) {
     .pluck();
   const links = db.prepare('SELECT schedule_id FROM report_schedules WHERE report_id=?').pluck();
   const files = db.prepare(
-    "SELECT id,display_name FROM attachments WHERE report_id=? AND kind='upload'"
+    `SELECT id,display_name FROM attachments WHERE report_id=? AND kind='upload'
+      AND NOT EXISTS(SELECT 1 FROM personal_pending_files WHERE name=attachments.path)`
   );
   const comments = db.prepare(`SELECT c.id,c.author,c.body,c.created_at,c.acknowledged,a.device=? mine
     FROM report_comments c LEFT JOIN project_comment_auth a ON a.comment=c.id

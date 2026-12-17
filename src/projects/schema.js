@@ -233,6 +233,9 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
     report INTEGER PRIMARY KEY REFERENCES reports(id) ON DELETE CASCADE, digest TEXT NOT NULL, parts TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS personal_file_hashes(
     name TEXT PRIMARY KEY, digest TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS personal_pending_files(
+    name TEXT PRIMARY KEY REFERENCES personal_file_hashes(name) ON DELETE CASCADE,
+    size INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS personal_versions(
     entity TEXT PRIMARY KEY, digest TEXT NOT NULL, clock TEXT NOT NULL);`);
   // Local link assignments override category-derived membership. Both migration

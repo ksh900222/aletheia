@@ -2,6 +2,7 @@ const express = require('express');
 const { createHash } = require('node:crypto');
 const db = require('../db');
 const home = require('../projects/home');
+const transfers = require('../projects/personalTransfers');
 
 const router = express.Router();
 
@@ -32,7 +33,9 @@ const getReportCategories = db.prepare(
     ORDER BY c.id ASC`
 );
 const getReportAttachments = db.prepare(
-  `SELECT * FROM attachments WHERE report_id = ? ORDER BY id ASC`
+  `SELECT a.*, f.name AS pendingFile FROM attachments a
+     LEFT JOIN personal_pending_files f ON a.kind='upload' AND f.name=a.path
+     WHERE a.report_id = ? ORDER BY a.id ASC`
 );
 const getReportComments = db.prepare(
   `SELECT id, report_id, author, body, created_at, acknowledged
@@ -70,7 +73,10 @@ function decorate(report, personal, scope, mixed = home.mixedReports()) {
     ...personal?.(report),
     categories: getReportCategories.all(report.id),
     schedules: getReportSchedules.all(report.id),
-    attachments: getReportAttachments.all(report.id),
+    attachments: getReportAttachments.all(report.id).map(({ pendingFile, ...a }) => {
+      if (pendingFile) a.sync = transfers.progress(pendingFile);
+      return a;
+    }),
     comments: getReportComments.all(report.id),
   };
   if (result.mixedProjects && !scope) result.projectChoices = mixed.get(report.id);
@@ -126,6 +132,11 @@ router.param('id', (req, res, next, value) => {
     if (req.home && !req.home.report({ id })) return res.sendStatus(404);
   } else if (!home.allowReportWrite(req, res, id)) return;
   next();
+});
+
+router.get('/file-sync', (req, res) => {
+  if (!req.isOwner) return res.sendStatus(403);
+  res.set('Cache-Control', 'private, no-store').json(transfers.reports(req.home));
 });
 
 // GET /api/reports?category_id=N&schedule_id=N&date=YYYY-MM-DD

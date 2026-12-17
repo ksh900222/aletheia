@@ -124,6 +124,7 @@ const server = app.listen(0, '127.0.0.1');
     await require('./schedule-history.cjs')(p, base, day);
     assert.deepEqual(errors, []);
     await require('./report-links.cjs')(browser, base, temp, today);
+    await require('./report-sync.cjs')(browser, base, temp, today);
   } finally {
     await browser.close();
   }

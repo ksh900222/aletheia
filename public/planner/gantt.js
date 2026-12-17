@@ -475,7 +475,7 @@ document.addEventListener('visibilitychange', () => {
 // 서버의 computeVersion() 핑거프린트를 비교해 변경됐을 때만 본인 데이터를
 // 다시 fetch. 평소엔 ~100 바이트 응답 한 번 (변경 없을 때 reload 없음).
 let _lastSeenVersion = null;
-async function checkAndReloadIfChanged() {
+async function checkAndReloadIfChanged(personalChange = false) {
   let version;
   try {
     const res = await fetch('/api/version');
@@ -486,7 +486,7 @@ async function checkAndReloadIfChanged() {
   } catch { return; /* network blip — 다음 기회 재시도 */ }
 
   // 최초 호출: 기준값만 저장하고 reload 안 함 (boot 시점 데이터는 이미 신선).
-  if (_lastSeenVersion === null) {
+  if (_lastSeenVersion === null && !personalChange) {
     _lastSeenVersion = version;
     return;
   }

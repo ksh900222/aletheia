@@ -373,7 +373,16 @@ function handleTeamEvent(ev) {
   // 즉시 version 비교 → 변경됐으면 refresh. 가장 빠른 반응 경로 (~50ms).
   // 3초 폴링은 SSE 가 끊겼을 때 안전망 역할.
   if (ev.kind === 'db_changed') {
-    if (typeof checkAndReloadIfChanged === 'function') checkAndReloadIfChanged();
+    const personalChange = ev.detail?.source === 'personal';
+    if (personalChange && state.editingReportId && !els.reportModal.classList.contains('hidden') &&
+        !els.reportModal.inert) {
+      const id = state.editingReportId;
+      api('GET', '/api/reports/' + id).then(report => {
+        if (state.editingReportId === id && !els.reportModal.inert)
+          renderAttachmentList(report.attachments);
+      }).catch(() => {});
+    }
+    if (typeof checkAndReloadIfChanged === 'function') checkAndReloadIfChanged(personalChange);
     return;
   }
   if (ev.kind === 'csv_reload') {

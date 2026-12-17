@@ -3,6 +3,7 @@ const { check } = require('./model');
 const fs = require('node:fs');
 const path = require('node:path');
 const rows = require('./personalRows');
+const transfers = require('./personalTransfers');
 const dependencies = require('./personalDependencies');
 const { hash } = rows;
 const folder =
@@ -80,10 +81,10 @@ function snapshot(p, allowRepair = false) {
     const previous = cache;
     cache = null;
     if (
-      previous.files.every(({ name, id }) => {
+      previous.files.every(({ name, id, pending }) => {
         const file = filename(name);
         const stat = fileStat(file);
-        return stat && checksum(file, stat) === id;
+        return pending ? !stat : stat && checksum(file, stat) === id;
       })
     ) {
       cache = previous;
@@ -98,6 +99,11 @@ function snapshot(p, allowRepair = false) {
   for (const name of [...uploads([...entries.values()])].sort()) {
     const file = filename(name);
     const stat = fileStat(file);
+    const pending = transfers.pending.get(name);
+    if (!stat && pending) {
+      files.push({ name, id: known.get(name), size: pending.size, pending: true });
+      continue;
+    }
     if (!stat) {
       check(
         allowRepair && known.get(name),
@@ -111,7 +117,10 @@ function snapshot(p, allowRepair = false) {
     byHash.set(id, name);
   }
   db.transaction(() => {
-    for (const { name, id } of files) verify(name, id);
+    for (const { name, id, pending } of files) {
+      verify(name, id);
+      if (!pending && transfers.pending.get(name)) transfers.clear(name);
+    }
   })();
   if (missing.size) return { missing };
   // Newly scanned entries and entries reloaded from SQLite can have different
@@ -134,12 +143,15 @@ function snapshot(p, allowRepair = false) {
 }
 function metadata(p) {
   const { data, rev } = snapshot(p);
-  return { rev, size: data.length };
+  return { rev, size: data.length, pendingFiles: cache.files.some(f => f.pending) };
 }
-function chunk({ rev, part, offset, file }) {
+function chunk({ rev, part, offset, file }, profile) {
+  if (part === 'file' && !currentRevision()) snapshot(profile);
   check(
     cache &&
-      cache.rev === rev &&
+      // File blocks are addressed by digest. A newer row snapshot can
+      // still serve the same verified attachment while edits continue.
+      (cache.rev === rev || part === 'file') &&
       Number.isSafeInteger(offset) &&
       offset >= 0 &&
       offset % block === 0
@@ -157,9 +169,10 @@ function chunk({ rev, part, offset, file }) {
     fs.closeSync(fd);
   }
 }
-async function download(request, rev, size, file) {
+async function download(request, rev, size, file, write) {
   check(Number.isSafeInteger(size) && size >= 0 && size <= (file ? maxFile : 512 * block));
   const blocks = [];
+  const digest = require('node:crypto').createHash('sha256');
   let retried = false;
   for (let offset = 0; offset < size; offset += block) {
     const part = { rev, part: file ? 'file' : 'rows', offset, file };
@@ -178,11 +191,12 @@ async function download(request, rev, size, file) {
     const { data } = response;
     const bytes = Buffer.from(data, 'base64');
     check(bytes.length === Math.min(size - offset, block));
-    blocks.push(bytes);
+    digest.update(bytes);
+    if (write) write(bytes, offset + bytes.length);
+    else blocks.push(bytes);
   }
-  const data = Buffer.concat(blocks);
-  check(hash(data) === (file || rev), '전송 중 자료가 변경되어 다시 시도합니다.');
-  return data;
+  check(digest.digest('hex') === (file || rev), '전송 중 자료가 변경되어 다시 시도합니다.');
+  if (!write) return Buffer.concat(blocks);
 }
 const labels = {
   projects: '프로젝트',
@@ -429,10 +443,23 @@ async function receive(p, remote, request, options) {
   for (const x of entries) rows.validate(x);
   check(new Set(entries.map((x) => x.entity)).size === entries.length);
   const names = uploads(entries);
-  const staged = [],
-    created = [];
-  let temp,
-    repaired = 0;
+  const offered = new Map();
+  for (const file of files) {
+    const { name, size, id, pending } = file;
+    check(names.delete(name) && typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) &&
+      Number.isSafeInteger(size) && size >= 0 && size <= maxFile &&
+      (pending === undefined || pending === true));
+    const expected = known.get(name);
+    check(!expected || expected === id,
+      '첨부파일이 이전 원본과 다릅니다. 복구를 보류했습니다. · ' + name);
+    const path = filename(name);
+    const stat = fileStat(path);
+    if (stat) check(checksum(path, stat) === id && Number(stat.size) === size,
+      '같은 이름의 다른 첨부파일이 있습니다. 원본을 보존했습니다.');
+    offered.set(name, file);
+  }
+  check(!names.size);
+  const jobs = [];
   const preview = {};
   function transaction(dry) {
     return db.transaction(() => {
@@ -445,7 +472,7 @@ async function receive(p, remote, request, options) {
         for (const name of original) {
           if (wanted.has(name) && !fileStat(filename(name))) {
             check(
-              known.get(name) && names.has(name),
+              known.get(name) && (offered.has(name) || transfers.pending.get(name)),
               '기존 첨부파일을 백업에서 확인하세요. · ' + name
             );
           }
@@ -455,28 +482,26 @@ async function receive(p, remote, request, options) {
         preview.conflicts = conflicts;
         throw preview;
       }
-      // A local deletion can win the merge during download. Only publish
-      // files still referenced by the resulting database.
-      for (const { from, name } of staged) {
-        if (!wanted.has(name)) continue;
-        check(
-          !original?.has(name) || known.get(name),
-          '기존 첨부파일의 내용을 확인할 수 없습니다. 백업에서 원본을 확인하세요. · ' + name
-        );
-        const to = filename(name);
-        fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
-        created.push(to);
-        if (local?.missing?.has(name)) repaired++;
-      }
-      const offered = new Map(files.map(({ name, id }) => [name, id]));
+      // Commit the report, links and expected hashes together. A missing
+      // file remains retryable even after a disconnect or process restart.
       for (const name of wanted) {
-        const file = filename(name);
-        const stat = fileStat(file);
-        check(stat, '첨부파일 원본을 가진 PC와 동기화하세요. · ' + name);
-        const id = checksum(file, stat);
-        check(!offered.has(name) || offered.get(name) === id, '전송 중 첨부파일이 변경되었습니다.');
-        verify(name, id);
+        const path = filename(name);
+        const stat = fileStat(path);
+        const file = offered.get(name);
+        if (stat) {
+          const id = checksum(path, stat);
+          check(!file || file.id === id, '전송 중 첨부파일이 변경되었습니다.');
+          verify(name, id);
+        } else if (file) {
+          check(!original?.has(name) || known.get(name),
+            '기존 첨부파일의 내용을 확인할 수 없습니다. 백업에서 원본을 확인하세요. · ' + name);
+          verify(name, file.id);
+          transfers.enqueue(name, file.size);
+          if (!file.pending) jobs.push(file);
+        } else check(transfers.pending.get(name), '첨부파일 원본을 가진 PC와 동기화하세요. · ' + name);
       }
+      for (const { name } of db.prepare('SELECT name FROM personal_pending_files').all())
+        if (!wanted.has(name)) transfers.clear(name);
       finish();
     })();
   }
@@ -488,48 +513,31 @@ async function receive(p, remote, request, options) {
         if (e !== preview || preview.conflicts.length) throw e;
       }
     }
-    for (const { name, size, id } of files) {
-      check(names.delete(name) && /^[a-f0-9]{64}$/.test(id));
-      const expected = known.get(name);
-      check(
-        !expected || expected === id,
-        '첨부파일이 이전 원본과 다릅니다. 복구를 보류했습니다. · ' + name
-      );
-      const file = filename(name);
-      const stat = fileStat(file);
-      if (stat) {
-        check(
-          checksum(file, stat) === id,
-          '같은 이름의 다른 첨부파일이 있습니다. 원본을 보존했습니다.'
-        );
-        continue;
-      }
-      temp ??= fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'aletheia-transfer-'));
-      const from = path.join(temp, String(staged.length));
-      fs.writeFileSync(from, await download(request, remote.rev, size, id), {
-        flag: 'wx',
-        mode: 0o600,
-      });
-      staged.push({ from, name });
-    }
-    check(!names.size);
-    if (staged.length) fs.mkdirSync(folder, { recursive: true });
     before();
     transaction(false);
     cache = null;
   } catch (error) {
-    for (const file of created) fs.rmSync(file, { force: true });
     if (error === preview) return { conflicts: preview.conflicts };
     throw error;
-  } finally {
-    if (temp) fs.rmSync(temp, { recursive: true, force: true });
   }
-  // A notification failure after commit cannot undo the database transaction.
-  try {
-    require('../team/events').record('db_changed', { source: 'personal' });
-  } catch {
-    console.warn('[personal] 동기화 후 화면 갱신 알림을 보내지 못했습니다.');
-  }
-  return { repaired };
+  transfers.notify();
+  if (!jobs.length) return;
+  return {
+    progress: () => transfers.percent(jobs),
+    async transfer() {
+      let repaired = 0, failure;
+      const fetch = (size, id, write) => download(request, remote.rev, size, id, write);
+      for (const file of jobs) {
+        try {
+          await transfers.transfer(file, filename(file.name), fetch, options.live);
+          if (local?.missing?.has(file.name)) repaired++;
+        } catch (error) {
+          failure ??= error;
+        }
+      }
+      if (failure) throw failure;
+      return repaired;
+    },
+  };
 }
 module.exports = { hash, reset, metadata, chunk, receive, currentRevision };
