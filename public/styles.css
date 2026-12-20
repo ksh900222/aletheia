@@ -116,6 +116,14 @@ header .app-brand {
 [data-theme=light] .topbar { background: var(--panel); }
 .topbar > small { color: var(--muted); font-size: 12px; }
 .topbar-spacer { flex: 1; }
+#ep-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  text-decoration: none;
+}
+#ep-link svg { color: var(--primary); }
 .project-nav {
   display: flex;
   flex-wrap: wrap;
@@ -3114,5 +3122,3 @@ body.readonly [data-collab-action] { display: none !important; }
 .category-list li.team-readonly[role=button] { cursor:pointer !important; overflow-wrap:anywhere; }
 #shared-category-records { margin:18px 0; overflow-wrap:anywhere; }
 #collab-project-list > div { display:flex; gap:12px; flex-wrap:wrap; border:1px solid var(--border); border-radius:6px; padding:8px; }
-
-#ep-link { text-decoration:none; }

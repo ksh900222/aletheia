@@ -36,6 +36,11 @@ const server = app.listen(0, '127.0.0.1');
       r.request().url().startsWith(base) ? r.continue() : r.abort()
     );
     await page.goto(base);
+    await page.waitForSelector('.topbar #ep-link');
+    assert.equal(await page.locator('#home-sidebar #ep-link').count(), 0);
+    assert.equal(await page.innerText('#ep-link'), '내 근무표');
+    if (process.env.EP_HOME_SCREENSHOT)
+      await page.locator('.topbar').screenshot({ path: process.env.EP_HOME_SCREENSHOT });
     await page.click('#ep-link');
     await page.click('#connect');
     await page.getByText('읽기 전용으로 연결했습니다.').waitFor();
@@ -52,8 +57,59 @@ const server = app.listen(0, '127.0.0.1');
       await page.locator('h1').evaluate((el) => el.append(' · 예시 데이터'));
       await page.screenshot({ path: process.env.EP_DEMO_SCREENSHOT, fullPage: true });
     }
+    assert.equal(await page.innerText('#detail .attendance'), '근무');
+    assert.equal(await page.innerText('.day-work strong'), '08:00 – 17:30');
+    assert.match(await page.innerText('.work-summary'), /외출 제외 8시간 30분/);
+    assert.deepEqual(await page.locator('.entry-time').allTextContents(), [
+      '08:00',
+      '10:00–11:00',
+      '12:00–13:00',
+      '17:30',
+    ]);
+    async function hoverTime(selector, expected) {
+      const target = page.locator(selector);
+      await target.hover();
+      assert.equal(
+        await target.evaluate((el) => getComputedStyle(el, '::after').content),
+        JSON.stringify(expected)
+      );
+    }
+    await hoverTime('.day-work strong', '08:00:00 – 17:30:00');
+    await hoverTime('.work-track .away', '외출 12:00:00 – 13:00:00');
+    await hoverTime('.entry.away', '12:00:00 – 13:00:00');
+    if (process.env.EP_HOVER_SCREENSHOT)
+      await page.locator('#detail').screenshot({ path: process.env.EP_HOVER_SCREENSHOT });
+    await hoverTime('.entry.gate:last-child', '17:30:00');
+    await page.hover('.entry.event');
+    assert.equal(
+      await page.locator('.entry.away').evaluate((el) => getComputedStyle(el, '::after').content),
+      'none'
+    );
+    await page.click('[value="2026-04-07"]');
+    assert.equal(await page.locator('.work-track span').count(), 5);
+    assert.equal(await page.locator('.entry.away').count(), 2);
+    assert.match(await page.innerText('.work-summary'), /외출 제외 7시간 45분/);
+    const widths = await page
+      .locator('.work-track .away')
+      .evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().width));
+    assert(Math.abs(widths[1] - 4 * widths[0]) < 1);
+    external.exec("UPDATE records SET start_at='2026-04-08 08:00:37+09:00' WHERE id=25");
+    await page.click('#reload');
     await page.click('[value="2026-04-08"]');
+    await hoverTime('.entry.gate', '08:00:37');
+    await hoverTime('.day-work strong', '08:00:37 · 퇴장 미확인');
     assert.match(await page.innerText('#detail'), /최종 퇴장 미확인/);
+    assert.equal(await page.locator('.work-track').count(), 0);
+    assert.equal(await page.locator('.entry.away').count(), 1);
+    assert.doesNotMatch(await page.innerText('#detail'), /외출 제외/);
+    await page.evaluate(() => (document.documentElement.dataset.theme = 'light'));
+    await page.setViewportSize({ width: 360, height: 760 });
+    await page.click('[value="2026-04-10"]');
+    assert.equal(await page.innerText('.entry-time'), '종일');
+    assert.match(await page.innerText('#detail'), /출입 기록 없음/);
+    await page.click('[value="2026-04-06"]');
+    assert(await page.locator('#detail').evaluate((el) => el.scrollWidth === el.clientWidth));
+    await page.setViewportSize({ width: 1420, height: 960 });
     await page.click('[value="2026-04-11"]');
     assert.match(await page.innerText('#detail'), /이전 기록/);
     external.exec("UPDATE records SET title='새 시간표' WHERE id=11");
@@ -106,6 +162,10 @@ const server = app.listen(0, '127.0.0.1');
     await page.click('#ep');
     await page.setViewportSize({ width: 380, height: 760 });
     await april();
+    assert.equal(await page.innerText('.day-work strong'), '08:00 – 17:00');
+    assert.equal(await page.locator('.day-timeline .entry').count(), 1);
+    assert.equal(await page.locator('#detail [data-exact]').count(), 0);
+    assert.equal(await page.locator('#detail .work-track, #detail .attendance').count(), 0);
     assert.doesNotMatch(await page.innerText('body'), /출입|외출|실근무|근태|17:30/);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await require('../../src/ep/source').configure('disconnect');

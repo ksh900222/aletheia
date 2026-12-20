@@ -4,16 +4,20 @@ const project = new URLSearchParams(location.search).get('project');
 const viewer = project !== null;
 const pad = (n) => String(n).padStart(2, '0');
 const today = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
-const duration = (s) =>
-  s == null
-    ? '미확정'
-    : [
-        Math.floor(s / 3600) + '시간',
-        Math.floor((s % 3600) / 60) + '분',
-        s % 60 ? (s % 60) + '초' : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
+function duration(s, brief = false) {
+  if (s == null) return '미확정';
+  const hours = Math.floor(s / 3600),
+    minutes = Math.floor((s % 3600) / 60),
+    seconds = s % 60;
+  return [
+    hours || !brief ? hours + '시간' : '',
+    minutes || !brief || !s ? minutes + '분' : '',
+    seconds ? seconds + '초' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+const elapsed = (s) => duration(s, true);
 const compact = (s) => Math.floor(s / 3600) + ':' + pad(Math.floor((s % 3600) / 60));
 let selected = today(),
   month = selected.slice(0, 7),
@@ -90,6 +94,111 @@ async function change(action) {
 }
 for (const action of ['connect', 'disconnect', 'choose']) $(action).onclick = () => change(action);
 
+const shortTime = (time) => time.slice(0, 5);
+function seconds(time) {
+  const [h, m, s = 0] = time.split(':').map(Number);
+  return h * 3600 + m * 60 + s;
+}
+function showSeconds(target, label) {
+  target.dataset.exact = label;
+  target.tabIndex = 0;
+}
+function workTrack(card, taps) {
+  const track = add(card, 'div', null, 'work-track');
+  track.setAttribute('role', 'group');
+  track.setAttribute('aria-label', '근무 및 외출 구간');
+  for (let i = 1; i < taps.length; i++) {
+    const start = taps[i - 1],
+      end = taps[i],
+      away = i % 2 === 0;
+    const bar = add(track, 'span', null, away ? 'away' : 'inside');
+    bar.style.flexGrow = seconds(end) - seconds(start);
+    const label = (away ? '외출 ' : '근무 ') + start + ' – ' + end;
+    showSeconds(bar, label);
+    bar.setAttribute('role', 'img');
+    bar.setAttribute('aria-label', label);
+  }
+}
+function workSummary(panel, d) {
+  const card = add(panel, 'div', null, 'day-work');
+  const caption = add(card, 'div', null, 'detail-line');
+  const hours = d.work.map((range) => range.replace('~', ' – '));
+  const registered = d.minutes == null ? '' : elapsed(d.minutes * 60);
+  if (d.taps?.length) {
+    const confirmed = d.span !== null;
+    add(caption, 'span', '실근무 · 출입 기준');
+    add(
+      caption,
+      'b',
+      confirmed ? elapsed(d.span) : '최종 퇴장 미확인',
+      confirmed ? '' : 'unconfirmed'
+    );
+    const range = add(
+      card,
+      'strong',
+      shortTime(d.taps[0]) + ' – ' + (confirmed ? shortTime(d.taps.at(-1)) : '--:--')
+    );
+    showSeconds(range, d.taps[0] + (confirmed ? ' – ' + d.taps.at(-1) : ' · 퇴장 미확인'));
+    if (confirmed) workTrack(card, d.taps);
+    const summary = add(card, 'div', null, 'detail-line work-summary');
+    add(summary, 'span', '외출 ' + d.outings.length + '회 · ' + elapsed(d.away));
+    if (confirmed) add(summary, 'b', '외출 제외 ' + elapsed(d.net));
+    if (hours.length)
+      add(panel, 'p', 'EP 등록  ' + hours.join(', ') + '  ·  ' + registered, 'plan');
+  } else {
+    add(caption, 'span', d.lastKnown ? 'EP 등록 근무시간 · 이전 기록' : 'EP 등록 근무시간');
+    if (hours.length) {
+      add(caption, 'b', registered);
+      for (const range of hours) add(card, 'strong', range);
+    } else add(card, 'strong', '등록 시간 없음', 'no-hours');
+    if (d.taps) add(card, 'p', '출입 기록 없음', 'unconfirmed');
+  }
+  if (d.lastKnown) add(panel, 'p', '이전 기록은 월 합계에서 제외됩니다.', 'plan');
+}
+function timeline(panel, d) {
+  const head = add(panel, 'div', null, 'detail-line timeline-heading');
+  add(head, 'h3', '하루 일정');
+  add(
+    head,
+    'small',
+    (d.taps ? '외출 ' + d.outings.length + '회 · ' : '') + '일정 ' + d.events.length + '건'
+  );
+  const items = d.events.map((e) => ({
+    start: e.start,
+    end: e.end,
+    title: e.title || '제목 없음',
+    place: e.place,
+    kind: 'event',
+  }));
+  if (d.taps?.length) {
+    items.push({ start: d.taps[0], title: '최초 입장', kind: 'gate' });
+    for (const o of d.outings)
+      items.push({
+        start: o.start,
+        end: o.end,
+        title: '외출 · ' + elapsed(o.duration),
+        kind: 'away',
+      });
+    if (d.span !== null) items.push({ start: d.taps.at(-1), title: '최종 퇴장', kind: 'gate' });
+  }
+  if (!items.length) return add(panel, 'p', '표시할 기록이 없습니다.', 'note');
+  const list = add(panel, 'ol', null, 'day-timeline');
+  for (const item of items.sort((a, b) => (a.start || '').localeCompare(b.start || ''))) {
+    const row = add(list, 'li', null, 'entry ' + item.kind);
+    const range = [item.start, item.end].filter(Boolean);
+    const time = add(row, 'span', range.map(shortTime).join('–') || '종일', 'entry-time');
+    if (item.kind !== 'event') {
+      const exact = range.join(' – ');
+      showSeconds(row, exact);
+      time.setAttribute('aria-label', exact);
+    }
+    add(row, 'span', null, 'pin').setAttribute('aria-hidden', 'true');
+    const text = add(row, 'div', null, 'entry-text');
+    add(text, 'b', item.title);
+    if (item.place) add(text, 'small', item.place);
+  }
+  if (d.taps?.length) add(panel, 'small', '출입 순서로 입장과 퇴장을 추정합니다.', 'gate-note');
+}
 function detail() {
   for (const btn of $('grid').querySelectorAll('button'))
     btn.setAttribute('aria-pressed', String(btn.value === selected));
@@ -97,77 +206,22 @@ function detail() {
   panel.replaceChildren();
   const d = data.days.find((d) => d.day === selected);
   const date = new Date(selected + 'T00:00:00Z');
+  const heading = add(panel, 'div', null, 'detail-line');
   add(
-    panel,
+    heading,
     'h2',
-    +selected.slice(5, 7) +
+    date.getUTCMonth() +
+      1 +
       '월 ' +
       date.getUTCDate() +
-      '일 · ' +
+      '일 ' +
       '일월화수목금토'[date.getUTCDay()] +
       '요일'
   );
-  if (!d) return add(panel, 'small', '이 날짜에 표시할 기록이 없습니다.');
-  if (d.attendance) add(panel, 'p', '근태 · ' + d.attendance);
-  if (d.work.length) {
-    add(
-      panel,
-      'strong',
-      (d.lastKnown ? '이전 기록' : 'EP 등록') + ' · ' + duration(d.minutes * 60),
-      'work'
-    );
-    add(panel, 'p', d.work.join(', '));
-    if (d.lastKnown)
-      add(
-        panel,
-        'small',
-        '현재 등록된 시간이 없어 이전 기록을 표시합니다. 월 합계에서 제외됩니다.'
-      );
-  } else add(panel, 'p', 'EP 등록 시간 없음');
-  const entries = d.events.map((e) => ({
-    time: e.start || '',
-    label: (e.end ? e.end + '까지 · ' : '') + e.title,
-    place: e.place,
-    cls: 'event',
-  }));
-  if (d.taps) {
-    add(panel, 'h3', '출입 기준 근무');
-    if (!d.taps.length) add(panel, 'p', '출입 기록 없음');
-    else {
-      add(
-        panel,
-        'p',
-        d.span === null ? '최종 퇴장 미확인' : '실근무 · ' + duration(d.span),
-        d.span === null ? 'pending' : 'gate'
-      );
-      add(panel, 'p', '외출 ' + d.outings.length + '회 · ' + duration(d.away));
-      for (const o of d.outings)
-        add(panel, 'p', o.start + ' ~ ' + o.end + ' · ' + duration(o.duration), 'note');
-      add(panel, 'p', '외출 제외 · ' + duration(d.net));
-      d.taps.forEach((time, i) =>
-        entries.push({
-          time,
-          label: !i
-            ? '최초 입장'
-            : i % 2 === 0
-              ? '재입장'
-              : i === d.taps.length - 1
-                ? '최종 퇴장'
-                : '외출',
-          cls: 'gate',
-        })
-      );
-      add(panel, 'small', '출입 순서로 입장과 퇴장을 추정합니다.');
-    }
-  }
-  add(panel, 'h3', d.taps ? '출입과 일정' : '일정');
-  if (!entries.length) add(panel, 'small', '표시할 기록이 없습니다.');
-  for (const e of entries.sort((a, b) => a.time.localeCompare(b.time))) {
-    const row = add(panel, 'div', null, 'entry');
-    add(row, 'time', e.time || '종일');
-    const title = add(row, 'div', e.label, e.cls);
-    if (e.place) add(title, 'small', e.place);
-  }
+  if (!d) return add(panel, 'p', '이 날짜에 표시할 기록이 없습니다.', 'note');
+  if (d.attendance) add(heading, 'span', d.attendance, 'attendance');
+  workSummary(panel, d);
+  timeline(panel, d);
 }
 function render() {
   $('calendar').hidden = false;

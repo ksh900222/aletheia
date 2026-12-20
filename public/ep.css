@@ -46,10 +46,14 @@ h1 {
 #layout {
   display: grid;
   gap: 16px;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 26%);
+  grid-template-columns: minmax(0, 1fr) clamp(325px, 27vw, 390px);
   align-items: start;
 }
 #detail {
+  --tap: #79d9c8;
+  --away: #ffb463;
+  --meeting: #8bb9ff;
+  font-variant-numeric: tabular-nums;
   margin: 0;
   position: sticky;
   top: 12px;
@@ -116,25 +120,202 @@ h1 {
 .event {
   color: var(--info);
 }
-#detail h3 {
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
+[data-theme='light'] #detail {
+  --tap: #086f67;
+  --away: #a64d08;
+  --meeting: #365eb6;
 }
-#detail p {
-  font-size: 13px;
+.detail-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 5px 10px;
+}
+#detail h2,
+#detail h3 {
+  margin: 0;
+  letter-spacing: -0.035em;
+}
+#detail h2 {
+  font-size: 20px;
+}
+#detail h3 {
+  font-size: 15px;
+}
+.attendance {
+  color: var(--tap);
+  background: color-mix(in srgb, var(--tap) 11%, transparent);
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 650;
+  max-width: 46%;
+}
+.day-work {
+  margin-top: 16px;
+  border-radius: 13px;
+  background: #123d42;
+  color: #fff;
+  padding: 16px;
+}
+.day-work .detail-line {
+  font-size: 12px;
+  color: #cae9e4;
+}
+.day-work strong {
+  display: block;
+  font:
+    600 26px/1.4 Arial,
+    sans-serif;
+  margin-top: 6px;
+}
+.day-work .no-hours {
+  font-size: 18px;
+}
+.day-work .unconfirmed {
+  color: #ffdc95;
+  font-size: 12px;
+  margin-bottom: 0;
+}
+.work-track {
+  display: flex;
+  height: 10px;
+  margin-top: 12px;
+  position: relative;
+}
+.work-track span:first-child {
+  border-start-start-radius: 6px;
+  border-end-start-radius: 6px;
+}
+.work-track span:last-child {
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
+}
+.work-track span {
+  flex-basis: 0;
+  background: #82d8c9;
+}
+.work-track .away {
+  background: #ffb463;
+  min-width: 2px;
+}
+.work-summary {
+  border-top: 1px solid #ffffff35;
+  margin-top: 13px;
+  padding-top: 10px;
+}
+.work-summary b {
+  color: white;
+}
+#detail .plan {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 9px 2px 0;
+}
+.timeline-heading {
+  margin-top: 22px;
+}
+.day-timeline {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
 }
 .entry {
-  display: flex;
-  gap: 12px;
-  padding: 8px 0;
+  display: grid;
+  grid-template-columns: 82px 12px minmax(0, 1fr);
+  gap: 9px;
+  line-height: 22px;
+  color: var(--tap);
 }
-.entry time {
+.entry-time {
+  text-align: right;
+  font:
+    600 13px/22px Arial,
+    sans-serif;
+  white-space: nowrap;
+}
+#detail [data-exact] {
+  cursor: help;
+}
+.day-work strong[data-exact],
+.entry[data-exact] {
+  position: relative;
+}
+#detail [data-exact]:is(:hover, :focus-visible)::after {
+  content: attr(data-exact);
+  position: absolute;
+  z-index: 2;
+  bottom: calc(100% + 5px);
+  left: 0;
+  width: max-content;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: var(--text-strong);
+  color: var(--bg);
+  font:
+    600 13px/1.5 system-ui,
+    sans-serif;
   font-variant-numeric: tabular-nums;
-  flex: 0 0 66px;
-  color: var(--muted);
+  box-shadow: var(--shadow-1);
+  pointer-events: none;
 }
-.entry small {
+#detail [data-exact]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.pin {
+  position: relative;
+  display: flex;
+  justify-content: center;
+}
+.entry:not(:last-child) .pin::before {
+  content: '';
+  position: absolute;
+  top: 11px;
+  bottom: -11px;
+  width: 2px;
+  background: var(--border-strong);
+}
+.pin::after {
+  content: '';
+  z-index: 1;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-top: 6px;
+  background: currentColor;
+  box-shadow: 0 0 0 3px var(--panel);
+}
+.entry:not(:last-child) .entry-text {
+  padding-bottom: 17px;
+}
+.entry-text small {
   display: block;
+  line-height: 1.5;
+  margin-top: 2px;
+}
+.entry.event {
+  color: var(--meeting);
+}
+.entry.event b {
+  color: var(--text);
+  font-weight: 550;
+  white-space: pre-wrap;
+}
+.entry.away {
+  color: var(--away);
+}
+.entry.away b {
+  background: color-mix(in srgb, var(--away) 12%, transparent);
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 13px;
+}
+.gate-note {
+  display: block;
+  margin-top: 15px;
 }
 @media (max-width: 1080px) {
   #layout {
