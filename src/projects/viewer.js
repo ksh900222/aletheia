@@ -33,7 +33,8 @@ router.use((req, res, next) => {
   next();
 });
 router.get(['/', '/index.html'], (req, res) => res.sendFile('viewer.html', { root }));
-router.get('/viewer.js', (req, res) => res.sendFile('viewer.js', { root }));
+for (const file of ['viewer.js', 'ep.html', 'ep.js', 'ep.css', 'theme.js', 'favicon.jpeg'])
+  router.get('/' + file, (req, res) => res.sendFile(file, { root }));
 router.get('/view', (req, res) =>
   res.json({
     name: req.account.name,
@@ -45,6 +46,11 @@ router.param('project', (req, res, next, id) => {
   req.project = req.allowed.find((p) => String(p.id) === id);
   if (!req.project) return res.sendStatus(403);
   next();
+});
+router.get('/view/:project/ep/:month', (req, res) => {
+  const result = require('../ep/source').sharedMonth(req.params.month, req.project.uid);
+  if (result.error) return res.status(404).json({ error: '공개된 EP 근무표가 없습니다.' });
+  res.json(result);
 });
 router.get('/view/:project', (req, res) => {
   const { id, uid } = req.project;

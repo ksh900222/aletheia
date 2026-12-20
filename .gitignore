@@ -59,3 +59,8 @@ output/
 # One-time desktop migration launchers
 /Migrate-Aletheia.cmd
 /Migrate-Aletheia.sh
+
+# EP Personal connection and local sharing preferences
+/data/ep-settings.json*
+/data/ep-path.txt
+/data/ep-cache.db*

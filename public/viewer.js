@@ -132,6 +132,8 @@ function show(view, url) {
 async function load() {
   const run = ++sequence;
   content.replaceChildren();
+  $('#ep').hidden = !projects.value;
+  $('#ep').href = '/ep.html?project=' + encodeURIComponent(projects.value);
   if (!projects.value) return;
   const url = '/view/' + projects.value;
   try {

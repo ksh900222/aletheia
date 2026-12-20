@@ -1,0 +1,317 @@
+'use strict';
+const $ = (id) => document.getElementById(id);
+const project = new URLSearchParams(location.search).get('project');
+const viewer = project !== null;
+const pad = (n) => String(n).padStart(2, '0');
+const today = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+const duration = (s) =>
+  s == null
+    ? '미확정'
+    : [
+        Math.floor(s / 3600) + '시간',
+        Math.floor((s % 3600) / 60) + '분',
+        s % 60 ? (s % 60) + '초' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+const compact = (s) => Math.floor(s / 3600) + ':' + pad(Math.floor((s % 3600) / 60));
+let selected = today(),
+  month = selected.slice(0, 7),
+  data,
+  version = 0;
+$('month').value = month;
+function add(parent, tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (cls) node.className = cls;
+  parent.append(node);
+  return node;
+}
+async function request(url, body) {
+  const res = await fetch(
+    url,
+    body
+      ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }
+      : { cache: 'no-store' }
+  );
+  if (res.status === 401) location.replace('/login.html');
+  if (res.status === 204) return;
+  const result = await res.json().catch(() => null);
+  if (!res.ok || !result) throw Error(result?.error || '접근 권한과 연결을 확인하세요.');
+  return result;
+}
+function showSettings(open) {
+  $('config').hidden = !open;
+  $('settings').setAttribute('aria-expanded', String(open));
+}
+$('settings').onclick = () => showSettings($('config').hidden);
+async function setup(preferLocal = false) {
+  if (viewer) return;
+  const { local, computers, team } = await request('/api/ep');
+  const select = $('source');
+  const last = select.value;
+  select.replaceChildren(new Option('이 PC', 'local'));
+  for (const group of [computers, team])
+    for (const item of group) select.add(new Option(item.label, item.key));
+  select.hidden = select.length === 1;
+  if (!preferLocal && last && [...select.options].some((o) => o.value === last))
+    select.value = last;
+  else if (!local.connected && !preferLocal && computers.length) select.value = computers[0].key;
+  $('settings').hidden = false;
+  $('path').textContent = [local.file || local.candidate, local.error].filter(Boolean).join(' · ');
+  $('manual').textContent =
+    '다른 경로는 파일을 선택하거나 ' +
+    local.manual +
+    ' 파일에 DB 절대 경로를 한 줄로 저장한 뒤 자동 연결하세요.';
+  $('connect').hidden = local.connected && !local.error;
+  $('disconnect').hidden = !local.connected;
+  if (!local.connected && select.value === 'local') showSettings(true);
+}
+async function change(action) {
+  const feedback = $('feedback');
+  if (action === 'disconnect' && !confirm('이 PC의 EP 연결과 근무표 공유를 중단할까요?')) return;
+  for (const btn of $('config').querySelectorAll('button')) btn.disabled = true;
+  feedback.textContent = action === 'choose' ? '이 PC의 파일 선택 창을 확인하세요.' : '저장 중…';
+  try {
+    await request('/api/ep', { action });
+    await setup(true);
+    feedback.textContent =
+      action === 'disconnect' ? '연결을 해제했습니다.' : '읽기 전용으로 연결했습니다.';
+    await refresh();
+  } catch (e) {
+    feedback.textContent = e.message;
+  } finally {
+    for (const btn of $('config').querySelectorAll('button')) btn.disabled = false;
+  }
+}
+for (const action of ['connect', 'disconnect', 'choose']) $(action).onclick = () => change(action);
+
+function detail() {
+  for (const btn of $('grid').querySelectorAll('button'))
+    btn.setAttribute('aria-pressed', String(btn.value === selected));
+  const panel = $('detail');
+  panel.replaceChildren();
+  const d = data.days.find((d) => d.day === selected);
+  const date = new Date(selected + 'T00:00:00Z');
+  add(
+    panel,
+    'h2',
+    +selected.slice(5, 7) +
+      '월 ' +
+      date.getUTCDate() +
+      '일 · ' +
+      '일월화수목금토'[date.getUTCDay()] +
+      '요일'
+  );
+  if (!d) return add(panel, 'small', '이 날짜에 표시할 기록이 없습니다.');
+  if (d.attendance) add(panel, 'p', '근태 · ' + d.attendance);
+  if (d.work.length) {
+    add(
+      panel,
+      'strong',
+      (d.lastKnown ? '이전 기록' : 'EP 등록') + ' · ' + duration(d.minutes * 60),
+      'work'
+    );
+    add(panel, 'p', d.work.join(', '));
+    if (d.lastKnown)
+      add(
+        panel,
+        'small',
+        '현재 등록된 시간이 없어 이전 기록을 표시합니다. 월 합계에서 제외됩니다.'
+      );
+  } else add(panel, 'p', 'EP 등록 시간 없음');
+  const entries = d.events.map((e) => ({
+    time: e.start || '',
+    label: (e.end ? e.end + '까지 · ' : '') + e.title,
+    place: e.place,
+    cls: 'event',
+  }));
+  if (d.taps) {
+    add(panel, 'h3', '출입 기준 근무');
+    if (!d.taps.length) add(panel, 'p', '출입 기록 없음');
+    else {
+      add(
+        panel,
+        'p',
+        d.span === null ? '최종 퇴장 미확인' : '실근무 · ' + duration(d.span),
+        d.span === null ? 'pending' : 'gate'
+      );
+      add(panel, 'p', '외출 ' + d.outings.length + '회 · ' + duration(d.away));
+      for (const o of d.outings)
+        add(panel, 'p', o.start + ' ~ ' + o.end + ' · ' + duration(o.duration), 'note');
+      add(panel, 'p', '외출 제외 · ' + duration(d.net));
+      d.taps.forEach((time, i) =>
+        entries.push({
+          time,
+          label: !i
+            ? '최초 입장'
+            : i % 2 === 0
+              ? '재입장'
+              : i === d.taps.length - 1
+                ? '최종 퇴장'
+                : '외출',
+          cls: 'gate',
+        })
+      );
+      add(panel, 'small', '출입 순서로 입장과 퇴장을 추정합니다.');
+    }
+  }
+  add(panel, 'h3', d.taps ? '출입과 일정' : '일정');
+  if (!entries.length) add(panel, 'small', '표시할 기록이 없습니다.');
+  for (const e of entries.sort((a, b) => a.time.localeCompare(b.time))) {
+    const row = add(panel, 'div', null, 'entry');
+    add(row, 'time', e.time || '종일');
+    const title = add(row, 'div', e.label, e.cls);
+    if (e.place) add(title, 'small', e.place);
+  }
+}
+function render() {
+  $('calendar').hidden = false;
+  const t = data.totals,
+    totals = $('totals');
+  totals.replaceChildren();
+  function metric(label, value) {
+    const line = add(totals, 'div', null, 'metric');
+    add(line, 'small', label);
+    add(line, 'strong', value);
+  }
+  metric(
+    'EP 등록 · ' + t.registeredDays + '일',
+    t.registeredDays ? duration(t.minutes * 60) : '등록 없음'
+  );
+  if ('confirmedDays' in t) {
+    metric(
+      '출입 기준 실근무 · 퇴장 확인 ' + t.confirmedDays + '일',
+      t.confirmedDays ? duration(t.span) : '미확정'
+    );
+    metric(
+      '외출 제외 · 퇴장 확인 ' + t.confirmedDays + '일',
+      t.confirmedDays ? duration(t.net) : '미확정'
+    );
+  }
+  $('stamp').textContent =
+    (data.latest
+      ? '최근 수집 요청 ' +
+        new Date(data.latest).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }) +
+        ' · '
+      : '') + '한국 시간';
+  const grid = $('grid');
+  grid.replaceChildren();
+  const [y, m] = month.split('-').map(Number);
+  const start = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+  const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  for (const wd of '일월화수목금토') add(grid, 'small', wd);
+  for (let i = 0; i < start; i++) add(grid, 'div');
+  for (let i = 1; i <= count; i++) {
+    const key = month + '-' + pad(i);
+    const d = data.days.find((d) => d.day === key);
+    const btn = add(grid, 'button');
+    btn.value = key;
+    btn.onclick = () => {
+      selected = key;
+      detail();
+      if (matchMedia('(max-width:1080px)').matches) $('detail').scrollIntoView({ block: 'start' });
+    };
+    add(btn, 'b', i + (key === today() ? ' · 오늘' : ''));
+    if (!d) continue;
+    if (d.attendance) add(btn, 'span', d.attendance, 'note wide');
+    if (d.work.length) {
+      add(btn, 'span', (d.lastKnown ? '이전 기록 · ' : '') + d.work.join(', '), 'work wide');
+      add(btn, 'span', (d.lastKnown ? '이전 ' : '') + compact(d.minutes * 60), 'work narrow');
+    }
+    if (d.taps?.length)
+      add(
+        btn,
+        'span',
+        d.span === null
+          ? '퇴장 미확인'
+          : '실근무 ' + compact(d.span) + ' · 외출 ' + d.outings.length + '회',
+        d.span === null ? 'pending wide' : 'gate wide'
+      );
+    for (const e of d.events.slice(0, 2))
+      add(btn, 'span', (e.start || '종일') + ' ' + e.title, 'event');
+    if (d.events.length > 2) add(btn, 'span', '외 ' + (d.events.length - 2) + '건', 'note wide');
+  }
+  for (let i = (start + count) % 7; i && i < 7; i++) add(grid, 'div');
+  detail();
+}
+async function refresh(quiet = false) {
+  const id = ++version;
+  const key = $('source').value;
+  const url = viewer
+    ? '/view/' + encodeURIComponent(project) + '/ep/'
+    : '/api/ep/' + encodeURIComponent(key) + '/';
+  if (!quiet) {
+    $('notice').textContent = '근무표를 불러오는 중…';
+    $('calendar').hidden = true;
+  }
+  try {
+    const result = await request(url + month);
+    if (id !== version) return;
+    $('notice').textContent =
+      viewer || key.startsWith('team-') ? '공유된 EP 등록 근무시간과 일정입니다.' : '';
+    if (key.startsWith('personal-') && result.offlineAt)
+      $('notice').textContent =
+        '오프라인 · 마지막으로 받은 근무표 · ' +
+        new Date(result.offlineAt).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }) +
+        ' (한국 시간)';
+    if (result.cacheFailed)
+      $('notice').textContent =
+        '근무표는 조회했지만 이 PC에 저장하지 못했습니다. 저장 공간과 권한을 확인하세요.';
+    if (quiet && !$('calendar').hidden && JSON.stringify(result) === JSON.stringify(data)) return;
+    data = result;
+    render();
+  } catch (e) {
+    if (id !== version) return;
+    data = null;
+    $('calendar').hidden = true;
+    for (const id of ['grid', 'detail', 'totals', 'stamp']) $(id).replaceChildren();
+    $('notice').textContent = e.message;
+  }
+}
+function move(value) {
+  if (!/^(19|20|21)\d\d-(0[1-9]|1[0-2])$/.test(value)) {
+    $('month').value = month;
+    return;
+  }
+  month = $('month').value = value;
+  selected = today().startsWith(month) ? today() : month + '-01';
+  refresh();
+}
+for (const [id, offset] of [
+  ['prev', -1],
+  ['next', 1],
+])
+  $(id).onclick = () =>
+    move(
+      new Date(Date.UTC(+month.slice(0, 4), +month.slice(5) - 1 + offset, 1))
+        .toISOString()
+        .slice(0, 7)
+    );
+$('month').onchange = () => move($('month').value);
+$('today').onclick = () => move(today().slice(0, 7));
+$('source').onchange = () => {
+  showSettings(false);
+  refresh();
+};
+$('reload').onclick = async () => {
+  try {
+    if (!viewer && $('config').hidden) await setup();
+    await refresh();
+  } catch (e) {
+    $('notice').textContent = e.message;
+  }
+};
+setup()
+  .then(() => refresh())
+  .catch((e) => ($('notice').textContent = e.message));
+setInterval(() => {
+  if (!document.hidden) refresh(true);
+}, 30000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refresh(true);
+});

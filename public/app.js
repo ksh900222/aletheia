@@ -261,6 +261,7 @@ const plannerAuth = (async () => {
       setInterval(syncBadge,15000);
     }
     document.querySelector('#work-link').classList.toggle('hidden',!state.isOwner);
+    document.querySelector('#ep-link').classList.toggle('hidden',!state.isOwner);
     state.clientIp = me.ip || null;
     state.commenterName = me.commenterName || '';
     if (!me.canWrite) applyReadOnlyMode(me.ip, { canComment: !!me.canComment });

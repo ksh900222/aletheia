@@ -219,6 +219,7 @@ app.get('/api/admin/freeze-status', (req,res)=>{
   res.json({frozen:teamSettings.isFrozen() || !!frozenAt, frozenAt:frozenAt || teamSettings.get().frozenAt, legacy:teamSettings.isFrozen()});
 });
 
+app.use('/api/ep', require('./ep/routes'));
 app.use('/api/work', require('./work/routes'));
 app.use('/api', require('./projects/home').mount);
 app.use('/api/categories', categoriesRouter);

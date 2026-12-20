@@ -120,6 +120,7 @@ function approve(id, pub) {
 }
 function remove(id) {
   db.prepare('DELETE FROM personal_devices WHERE id=?').run(id);
+  require('../ep/cache').clear(id);
   status.delete(id);
   choices.delete(id);
   alternate.delete(id);
@@ -179,6 +180,10 @@ function handle(d, body, ip, localAddress, keys) {
   const p = profile();
   check(p && (body.gid === p.gid || (!body.gid && d.path === 'child')));
   if (ip !== d.ip && net.lan(ip)) alternate.set(d.id, ip);
+  if (body.part === 'ep') {
+    check(body.gid === p.gid && !group.pending(d.id));
+    return require('../ep/source').personalMonth(body.month);
+  }
   if (body.part !== 'info') return sync.chunk(body, p);
   if (body.gid && !body.accepted && group.pending(d.id)) group.ready(d.id);
   machines.connected(d.id, localAddress);
@@ -188,7 +193,7 @@ function handle(d, body, ip, localAddress, keys) {
   } catch (error) {
     return { error: error.code ? '상대 PC에서 자료를 읽을 수 없습니다.' : error.message };
   }
-  return { ...meta, machine: machines.local(), gid: p.gid, ...group.directory(p, d, keys.pub) };
+  return { ...meta, epSource: require('../ep/source').saved().id || null, machine: machines.local(), gid: p.gid, ...group.directory(p, d, keys.pub) };
 }
 let busy;
 async function pull(keys, d) {
@@ -289,6 +294,7 @@ async function pull(keys, d) {
     if (initial && remote.sender !== undefined)
       await net.request(keys, d, { op: 'personal-ready', gid: p.gid }).catch(() => {});
     if (!get(d.id)) return;
+    require('../ep/cache').observe(keys, d, p.gid, remote.epSource);
     choices.delete(d.id);
     const complete = (repaired) => {
       const now = Date.now();

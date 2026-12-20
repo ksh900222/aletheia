@@ -194,6 +194,12 @@ function handle(d, body) {
     )
     .get(d.id, body.uid);
   if (!g || !require('./team').permitted(g.id)) return { error: 'withdrawn' };
+  if (body.part === 'ep') {
+    const pendingOrDeclined = db.prepare(`SELECT 1 FROM project_invitations WHERE grant_id=?
+      UNION ALL SELECT 1 FROM declined_requests WHERE grant_id=?`).get(g.id, g.id);
+    if (model.frozen(g.project) || pendingOrDeclined) return { error: 'unavailable' };
+    return require('../ep/source').sharedMonth(body.month, g.uid);
+  }
   if (!g.grant_id || model.frozen(g.project)) return { error: 'summary' };
   if (body.part === 'comment' || body.part === 'file') {
     check(Number.isSafeInteger(body.report) && visibleReport(g.project, body.report, true));

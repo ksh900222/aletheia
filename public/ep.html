@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>EP 근무표 · Aletheia</title>
+    <link rel="icon" href="/favicon.jpeg" />
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/work/style.css" />
+    <link rel="stylesheet" href="/ep.css" />
+    <script src="/theme.js"></script>
+  </head>
+  <body>
+    <header class="pair">
+      <a class="app-brand" href="/">Aletheia</a>
+      <a href="/">← 홈으로</a>
+    </header>
+    <main>
+      <div class="pair">
+        <h1>EP 근무표</h1>
+        <div class="controls">
+          <select id="source" aria-label="근무표 선택" hidden></select>
+          <button id="reload">새로고침</button>
+          <button id="settings" aria-expanded="false" aria-controls="config" hidden>
+            DB 연결 설정
+          </button>
+        </div>
+      </div>
+      <section class="box" id="config" hidden>
+        <h2>이 PC의 EP Personal DB</h2>
+        <p id="path"></p>
+        <p class="note" id="manual"></p>
+        <p>
+          이 PC와 승인된 내 컴퓨터에서 전체 근무표를 볼 수 있습니다. 내 컴퓨터는 최근에 받은
+          근무표를 오프라인에서도 보관합니다.
+        </p>
+        <p>
+          <strong
+            >연결하면 공유 중인 모든 프로젝트의 팀원과 웹 열람자에게 EP 등록 시간과 일정
+            제목·시간·장소가 자동 공개됩니다.</strong
+          >
+          개인 일정과 앞으로 공유할 프로젝트도 포함됩니다. 출입·외출·실근무·근태는 본인만 볼 수
+          있습니다.
+        </p>
+        <div class="tools">
+          <button class="main" id="connect">자동 연결</button>
+          <button id="choose">DB 파일 선택</button>
+          <button id="disconnect">연결 해제</button>
+        </div>
+        <p id="feedback" role="status"></p>
+      </section>
+      <p id="notice" role="status"></p>
+      <div id="calendar" hidden>
+        <div class="pair">
+          <div class="controls">
+            <button id="prev" aria-label="이전 달">‹</button>
+            <input type="month" id="month" aria-label="조회 월" min="1900-01" max="2199-12" />
+            <button id="next" aria-label="다음 달">›</button>
+            <button id="today">오늘</button>
+          </div>
+          <small id="stamp"></small>
+        </div>
+        <div id="totals"></div>
+        <div id="layout">
+          <section class="box" id="grid" aria-label="월간 근무표"></section>
+          <aside class="box" id="detail" aria-label="날짜별 상세"></aside>
+        </div>
+      </div>
+    </main>
+    <script src="/ep.js"></script>
+  </body>
+</html>

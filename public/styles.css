@@ -3114,3 +3114,5 @@ body.readonly [data-collab-action] { display: none !important; }
 .category-list li.team-readonly[role=button] { cursor:pointer !important; overflow-wrap:anywhere; }
 #shared-category-records { margin:18px 0; overflow-wrap:anywhere; }
 #collab-project-list > div { display:flex; gap:12px; flex-wrap:wrap; border:1px solid var(--border); border-radius:6px; padding:8px; }
+
+#ep-link { text-decoration:none; }
