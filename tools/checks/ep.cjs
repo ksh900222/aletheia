@@ -85,6 +85,8 @@ const server = app.listen(0, '127.0.0.1');
       await page.screenshot({ path: process.env.EP_DEMO_SCREENSHOT, fullPage: true });
     }
     assert.equal(await page.innerText('#detail .attendance'), '근무');
+    if (process.env.EP_TIMELINE_SCREENSHOT)
+      await page.locator('#detail').screenshot({ path: process.env.EP_TIMELINE_SCREENSHOT });
     assert.equal(await page.innerText('.day-work strong'), '08:00 – 17:30');
     assert.match(await page.innerText('.work-summary'), /외출 제외 8시간 30분/);
     // 08:00–17:30 with a one-hour outing is still 30 minutes over the registered 9h.
@@ -111,13 +113,19 @@ const server = app.listen(0, '127.0.0.1');
       assert.equal(await selectedAlert.count(), Number(warn));
     }
     assert.deepEqual(await page.locator('.entry-time').allTextContents(), [
-      '08:00–17:00',
+      '08:00',
       '08:00',
       '10:00–11:00',
       '12:00–13:00',
+      '17:00',
       '17:30',
     ]);
-    assert.equal(await page.innerText('.entry.shift b'), 'EP 등록 근무시간');
+    assert.deepEqual(await page.locator('.entry.shift b').allTextContents(), [
+      'EP 근무 시작', 'EP 근무 종료',
+    ]);
+    assert.equal(await page.locator('.in-shift.event, .in-shift.away').count(), 2);
+    assert.equal(await page.locator('.entry.gate:last-child.in-shift').count(), 0);
+    assert.equal(await page.locator('.shift-open + .gate.in-shift').count(), 1);
     assert.equal(await page.locator('.entry.shift[data-exact]').count(), 0);
     assert.equal(await page.innerText('.timeline-heading small'), '근무 1구간 · 외출 1회 · 일정 1건');
     async function hoverTime(selector, expected) {
@@ -168,11 +176,14 @@ const server = app.listen(0, '127.0.0.1');
     assert.equal(await selectedAlert.innerText(), '초과');
     assert.equal(await page.innerText('.stay-comparison.stay-warning b'), '30분 초과');
     assert(await page.locator('#detail').evaluate((el) => el.scrollWidth === el.clientWidth));
+    if (process.env.EP_MOBILE_SCREENSHOT)
+      await page.locator('#detail').screenshot({ path: process.env.EP_MOBILE_SCREENSHOT });
     await page.setViewportSize({ width: 1420, height: 960 });
     await page.click('[value="2026-04-11"]');
     assert.match(await page.innerText('#detail'), /이전 기록/);
-    assert.equal(await page.innerText('.entry.shift .entry-time'), '09:00–12:00');
-    assert.match(await page.innerText('.entry.shift b'), /이전 기록/);
+    assert.equal(await page.innerText('.shift-open .entry-time'), '09:00');
+    assert.equal(await page.innerText('.shift-close .entry-time'), '12:00');
+    assert.match(await page.innerText('.shift-open b'), /이전 기록/);
     assert.equal(await page.locator('.stay-comparison').count(), 0);
     const shift = external.prepare(
       "INSERT INTO records (source, day, kind, source_id, start_at, end_at, minutes, recorded_at) " +
@@ -180,6 +191,9 @@ const server = app.listen(0, '127.0.0.1');
     );
     shift.run('pm', '2026-04-13 13:00:00+09:00', '2026-04-13 18:00:00+09:00', 300);
     shift.run('am', '2026-04-13 09:00:00+09:00', '2026-04-13 12:00:00+09:00', 180);
+    external.exec("INSERT INTO records (source,day,kind,source_id,start_at,end_at,title,recorded_at) " +
+      "VALUES ('ep:202604','2026-04-13','event','break','2026-04-13 12:00:00+09:00'," +
+      "'2026-04-13 12:40:00+09:00','점심','2026-04-01')");
     external.exec("UPDATE records SET title='새 시간표' WHERE id=11");
     await page.click('#reload');
     await page
@@ -190,9 +204,10 @@ const server = app.listen(0, '127.0.0.1');
     async function splitShifts() {
       await page.click('[value="2026-04-13"]');
       assert.deepEqual(await page.locator('.entry.shift .entry-time').allTextContents(), [
-        '09:00–12:00', '13:00–18:00',
+        '09:00', '12:00', '13:00', '18:00',
       ]);
-      assert.equal(await page.innerText('.timeline-heading small'), '근무 2구간');
+      assert.equal(await page.innerText('.timeline-heading small'), '근무 2구간 · 일정 1건');
+      assert.equal(await page.locator('.shift-close + .event:not(.in-shift) + .shift-open').count(), 1);
       assert.equal(await page.locator('.entry.gate, .entry.away').count(), 0);
     }
     await splitShifts();
@@ -225,7 +240,8 @@ const server = app.listen(0, '127.0.0.1');
       .getByText(/오프라인 · 마지막으로 받은 근무표/)
       .waitFor();
     assert.match(await page.innerText('#detail'), /최초 입장/);
-    assert.equal(await page.innerText('.entry.shift .entry-time'), '08:00–17:00');
+    assert.equal(await page.innerText('.shift-open .entry-time'), '08:00');
+    assert.equal(await page.innerText('.shift-close .entry-time'), '17:00');
     assert.equal(await page.innerText('.stay-comparison.stay-warning b'), '30분 초과');
     online = true;
     external.exec("UPDATE records SET title='온라인 갱신' WHERE id=11");
@@ -248,8 +264,8 @@ const server = app.listen(0, '127.0.0.1');
     await page.setViewportSize({ width: 380, height: 760 });
     await april();
     assert.equal(await page.innerText('.day-work strong'), '08:00 – 17:00');
-    assert.equal(await page.locator('.day-timeline .entry').count(), 2);
-    assert.equal(await page.innerText('.entry.shift .entry-time'), '08:00–17:00');
+    assert.equal(await page.locator('.day-timeline .entry').count(), 3);
+    assert.equal(await page.locator('.shift-open + .event.in-shift + .shift-close').count(), 1);
     assert.equal(await page.locator('#detail [data-exact]').count(), 0);
     assert.equal(await page.locator('#detail .work-track').count(), 0);
     assert.equal(await page.innerText('#detail .attendance'), '근무');

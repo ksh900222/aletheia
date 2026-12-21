@@ -175,6 +175,12 @@ function workSummary(panel, d) {
   }
   if (d.lastKnown) add(panel, 'p', '이전 기록은 월 합계에서 제외됩니다.', 'plan');
 }
+function timelineOrder(a, b) {
+  const start = (item) => (item.start ? seconds(item.start) : -1);
+  // At a shared boundary, close the old shift and open the next before showing events.
+  const rank = (item) => (item.boundary === 'end' ? 0 : item.boundary === 'start' ? 1 : 2);
+  return start(a) - start(b) || rank(a) - rank(b);
+}
 function timeline(panel, d) {
   const head = add(panel, 'div', null, 'detail-line timeline-heading');
   add(head, 'h3', '하루 일정');
@@ -191,13 +197,13 @@ function timeline(panel, d) {
     kind: 'event',
   }));
   for (const range of d.work) {
-    const [start, end] = range.split('~');
-    items.push({
-      start,
-      end,
-      title: d.lastKnown ? 'EP 근무시간 · 이전 기록' : 'EP 등록 근무시간',
-      kind: 'shift',
-    });
+    const [start, end] = range.split(/\s*[~–-]\s*/);
+    if (!start || !end || !(seconds(end) > seconds(start))) continue;
+    const suffix = d.lastKnown ? ' · 이전 기록' : '';
+    items.push(
+      { start, title: 'EP 근무 시작' + suffix, kind: 'shift', boundary: 'start' },
+      { start: end, title: 'EP 근무 종료' + suffix, kind: 'shift', boundary: 'end' }
+    );
   }
   if (d.taps?.length) {
     items.push({ start: d.taps[0], title: '최초 입장', kind: 'gate' });
@@ -212,8 +218,18 @@ function timeline(panel, d) {
   }
   if (!items.length) return add(panel, 'p', '표시할 기록이 없습니다.', 'note');
   const list = add(panel, 'ol', null, 'day-timeline');
-  for (const item of items.sort((a, b) => (a.start || '').localeCompare(b.start || ''))) {
+  let activeShifts = 0;
+  for (const item of items.sort(timelineOrder)) {
     const row = add(list, 'li', null, 'entry ' + item.kind);
+    if (item.boundary === 'start') {
+      if (!activeShifts) row.classList.add('shift-open');
+      activeShifts++;
+    }
+    if (activeShifts) row.classList.add('in-shift');
+    if (item.boundary === 'end') {
+      activeShifts--;
+      if (!activeShifts) row.classList.add('shift-close');
+    }
     const range = [item.start, item.end].filter(Boolean);
     const time = add(row, 'span', range.map(shortTime).join('–') || '종일', 'entry-time');
     if (item.kind === 'gate' || item.kind === 'away') {
