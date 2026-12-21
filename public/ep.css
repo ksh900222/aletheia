@@ -228,12 +228,18 @@ h1 {
   --stay-red: #b12030;
   --stay-tint: #ffebeb;
 }
-.stay-comparison {
+.stay-target {
   background: var(--panel-2);
   border-radius: 7px;
   margin-top: 10px;
   padding: 9px 11px;
   font-size: 13px;
+}
+.stay-target small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
 }
 .stay-warning {
   color: var(--stay-red);

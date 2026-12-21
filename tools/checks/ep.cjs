@@ -89,11 +89,46 @@ const server = app.listen(0, '127.0.0.1');
       await page.locator('#detail').screenshot({ path: process.env.EP_TIMELINE_SCREENSHOT });
     assert.equal(await page.innerText('.day-work strong'), '08:00 – 17:30');
     assert.match(await page.innerText('.work-summary'), /외출 제외 8시간 30분/);
-    // 08:00–17:30 with a one-hour outing is still 30 minutes over the registered 9h.
+    // The nine-hour registration already includes one hour of rest. Outings count toward the span.
     assert.match(await page.innerText('.day-work'), /사내 체류 · 외출 포함[\s\S]*9시간 30분/);
     assert.equal(await page.innerText('.stay-comparison.stay-warning b'), '30분 초과');
     const selectedAlert = page.locator('#grid [aria-pressed=true] .stay-warning');
     assert.equal(await selectedAlert.innerText(), '30분 초과');
+    assert.match(await selectedAlert.getAttribute('title'), /필요 체류시간 9시간 대비 30분 초과/);
+    async function reloadDay() {
+      const previous = await page.locator('#detail h2').elementHandle();
+      await page.click('#reload');
+      await previous.waitForElementState('hidden');
+      await selected('2026-04-06');
+    }
+    const registration = external.prepare(
+      "UPDATE records SET start_at=?, end_at=?, minutes=? WHERE id=8"
+    );
+    for (const [end, minutes, work, rest, required] of [
+      ['12:29', 239, '3시간 59분', '0분', '3시간 59분'],
+      ['13:00', 270, '4시간', '30분', '4시간 30분'],
+      ['16:30', 480, '7시간 30분', '30분', '8시간'],
+      ['16:59', 509, '7시간 59분', '30분', '8시간 29분'],
+      ['17:30', 480, '8시간', '1시간', '9시간'],
+      ['17:30', 540, '8시간', '1시간', '9시간'],
+      ['21:29', 779, '11시간 59분', '1시간', '12시간 59분'],
+      ['22:00', 810, '12시간', '1시간 30분', '13시간 30분'],
+    ]) {
+      registration.run('2026-04-06 08:30:00+09:00', '2026-04-06 ' + end + ':00+09:00', minutes);
+      await reloadDay();
+      assert.equal(await page.innerText('.stay-target span'), '필요 체류시간 ' + required);
+      assert.equal(await page.innerText('.stay-target small'), '순근무 ' + work + ' + 휴게 ' + rest);
+      if (end === '17:30') {
+        external.exec("UPDATE records SET start_at='2026-04-06 08:30:00+09:00' WHERE id=15");
+        await reloadDay();
+        assert.equal(await page.innerText('.stay-comparison b'), '일치');
+        assert.equal(await selectedAlert.count(), 0);
+        if (process.env.EP_REST_SCREENSHOT)
+          await page.locator('#detail').screenshot({ path: process.env.EP_REST_SCREENSHOT });
+        external.exec("UPDATE records SET start_at='2026-04-06 08:00:00+09:00' WHERE id=15");
+      }
+    }
+    registration.run('2026-04-06 08:00:00+09:00', '2026-04-06 17:00:00+09:00', 540);
     for (const [end, label, warn] of [
       ['16:59:59', '1초 부족', true],
       ['17:00:00', '일치', false],
@@ -104,10 +139,7 @@ const server = app.listen(0, '127.0.0.1');
       external
         .prepare('UPDATE records SET start_at=? WHERE id=18')
         .run('2026-04-06 ' + end + '+09:00');
-      const previous = await page.locator('#detail h2').elementHandle();
-      await page.click('#reload');
-      await previous.waitForElementState('hidden');
-      await selected('2026-04-06');
+      await reloadDay();
       assert.equal(await page.innerText('.stay-comparison b'), label);
       assert.equal(await page.locator('.stay-comparison.stay-warning').count(), Number(warn));
       assert.equal(await selectedAlert.count(), Number(warn));
@@ -149,6 +181,8 @@ const server = app.listen(0, '127.0.0.1');
     );
     await page.click('[value="2026-04-07"]');
     assert.equal(await page.innerText('.stay-comparison.stay-warning b'), '1시간 초과');
+    assert.equal(await selectedAlert.innerText(), '1시간 초과');
+    assert.equal(await page.innerText('.stay-target small'), '순근무 7시간 30분 + 휴게 30분');
     assert.equal(await page.locator('.work-track span').count(), 5);
     assert.equal(await page.locator('.entry.away').count(), 2);
     assert.match(await page.innerText('.work-summary'), /외출 제외 7시간 45분/);
@@ -185,6 +219,7 @@ const server = app.listen(0, '127.0.0.1');
     assert.equal(await page.innerText('.shift-close .entry-time'), '12:00');
     assert.match(await page.innerText('.shift-open b'), /이전 기록/);
     assert.equal(await page.locator('.stay-comparison').count(), 0);
+    assert.equal(await page.locator('.stay-target').count(), 0);
     const shift = external.prepare(
       "INSERT INTO records (source, day, kind, source_id, start_at, end_at, minutes, recorded_at) " +
       "VALUES ('ep:202604','2026-04-13','work',?,?,?,?,'2026-04-01')"
@@ -211,6 +246,8 @@ const server = app.listen(0, '127.0.0.1');
       assert.equal(await page.locator('.entry.gate, .entry.away').count(), 0);
     }
     await splitShifts();
+    assert.equal(await page.innerText('.stay-target span'), '필요 체류시간 9시간');
+    assert.equal(await page.locator('.stay-comparison').count(), 0);
     // Model another approved PC going offline, then returning with fresh records.
     const net = require('../../src/projects/transport');
     const peer = net.identity(path.join(root, 'own-peer.pem'));
@@ -269,7 +306,9 @@ const server = app.listen(0, '127.0.0.1');
     assert.equal(await page.locator('#detail [data-exact]').count(), 0);
     assert.equal(await page.locator('#detail .work-track').count(), 0);
     assert.equal(await page.innerText('#detail .attendance'), '근무');
+    assert.equal(await page.locator('.stay-target').count(), 0);
     await splitShifts();
+    assert.equal(await page.locator('.stay-target').count(), 0);
     await page.click('[value="2026-04-11"]');
     assert.equal(await page.locator('.entry.shift').count(), 0);
     for (const [date, label] of [['10', '휴가'], ['08', '출장']]) {

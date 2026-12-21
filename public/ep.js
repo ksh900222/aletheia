@@ -120,13 +120,28 @@ function workTrack(card, taps) {
     bar.setAttribute('aria-label', label);
   }
 }
+// A continuous EP interval includes its breaks. Split shifts omit the gaps.
+function stayTarget(d) {
+  if (!Array.isArray(d.taps) || d.lastKnown || !d.work.length) return null;
+  if (!Number.isFinite(d.minutes) || d.minutes <= 0) return null;
+  const block = 4 * 60, pause = 30;
+  const [start] = d.work[0].split(/\s*[~–-]\s*/);
+  const [, end] = d.work.at(-1).split(/\s*[~–-]\s*/);
+  const continuous = start && end && seconds(end) - seconds(start) === d.minutes * 60;
+  // In a continuous span, the first break starts after 4h, the next after 8h30, etc.
+  const rest = continuous
+    ? Math.floor((d.minutes + pause) / (block + pause)) * pause
+    : Math.floor(d.minutes / block) * pause;
+  const work = continuous ? d.minutes - rest : d.minutes;
+  return { work: work * 60, rest: rest * 60, required: (work + rest) * 60 };
+}
 // Both live and offline personal views carry span in seconds. It includes all outings.
-function stayComparison(d) {
-  if (!d.taps?.length || d.lastKnown || !Number.isFinite(d.minutes) || !Number.isFinite(d.span))
-    return null;
-  const difference = d.span - d.minutes * 60;
+function stayComparison(d, target = stayTarget(d)) {
+  if (!target || !d.taps.length || !Number.isFinite(d.span)) return null;
+  const difference = d.span - target.required;
   const direction = difference < 0 ? '부족' : '초과';
   return {
+    required: target.required,
     warning: difference < 0 || difference >= 10 * 60,
     direction,
     label: difference === 0 ? '일치' : elapsed(Math.abs(difference)) + ' ' + direction,
@@ -156,15 +171,7 @@ function workSummary(panel, d) {
     const summary = add(card, 'div', null, 'detail-line work-summary');
     add(summary, 'span', '외출 ' + d.outings.length + '회 · ' + elapsed(d.away));
     if (confirmed) add(summary, 'b', '외출 제외 ' + elapsed(d.net));
-    if (hours.length)
-      add(panel, 'p', 'EP 등록  ' + hours.join(', ') + '  ·  ' + registered, 'plan');
-    const comparison = stayComparison(d);
-    if (comparison) {
-      const row = add(panel, 'div', null, 'detail-line stay-comparison');
-      add(row, 'span', 'EP 등록 대비 체류시간');
-      add(row, 'b', comparison.label);
-      if (comparison.warning) row.classList.add('stay-warning');
-    }
+    if (hours.length) add(panel, 'p', 'EP 등록  ' + hours.join(', '), 'plan');
   } else {
     add(caption, 'span', d.lastKnown ? 'EP 등록 근무시간 · 이전 기록' : 'EP 등록 근무시간');
     if (hours.length) {
@@ -174,6 +181,19 @@ function workSummary(panel, d) {
     if (d.taps) add(card, 'p', '출입 기록 없음', 'unconfirmed');
   }
   if (d.lastKnown) add(panel, 'p', '이전 기록은 월 합계에서 제외됩니다.', 'plan');
+  const target = stayTarget(d);
+  if (target) {
+    const box = add(panel, 'div', null, 'stay-target');
+    const row = add(box, 'div', null, 'detail-line');
+    add(row, 'span', '필요 체류시간 ' + elapsed(target.required));
+    const comparison = stayComparison(d, target);
+    if (comparison) {
+      box.classList.add('stay-comparison');
+      add(row, 'b', comparison.label);
+      if (comparison.warning) box.classList.add('stay-warning');
+    }
+    add(box, 'small', '순근무 ' + elapsed(target.work) + ' + 휴게 ' + elapsed(target.rest));
+  }
 }
 function timelineOrder(a, b) {
   const start = (item) => (item.start ? seconds(item.start) : -1);
@@ -280,7 +300,7 @@ function render() {
     add(line, 'strong', value);
   }
   metric(
-    'EP 등록 · ' + t.registeredDays + '일',
+    'EP 등록 구간 합계 · ' + t.registeredDays + '일',
     t.registeredDays ? duration(t.minutes * 60) : '등록 없음'
   );
   if ('confirmedDays' in t) {
@@ -339,7 +359,7 @@ function render() {
     const comparison = stayComparison(d);
     if (comparison?.warning) {
       const badge = add(btn, 'span', null, 'stay-warning');
-      badge.title = 'EP 등록 대비 체류시간 ' + comparison.label;
+      badge.title = '필요 체류시간 ' + elapsed(comparison.required) + ' 대비 ' + comparison.label;
       badge.setAttribute('aria-label', badge.title);
       add(badge, 'span', comparison.label, 'wide');
       add(badge, 'span', comparison.direction, 'narrow');
