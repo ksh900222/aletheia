@@ -87,6 +87,29 @@ const server = app.listen(0, '127.0.0.1');
     assert.equal(await page.innerText('#detail .attendance'), '근무');
     assert.equal(await page.innerText('.day-work strong'), '08:00 – 17:30');
     assert.match(await page.innerText('.work-summary'), /외출 제외 8시간 30분/);
+    // 08:00–17:30 with a one-hour outing is still 30 minutes over the registered 9h.
+    assert.match(await page.innerText('.day-work'), /사내 체류 · 외출 포함[\s\S]*9시간 30분/);
+    assert.equal(await page.innerText('.stay-comparison.stay-warning b'), '30분 초과');
+    const selectedAlert = page.locator('#grid [aria-pressed=true] .stay-warning');
+    assert.equal(await selectedAlert.innerText(), '30분 초과');
+    for (const [end, label, warn] of [
+      ['16:59:59', '1초 부족', true],
+      ['17:00:00', '일치', false],
+      ['17:09:59', '9분 59초 초과', false],
+      ['17:10:00', '10분 초과', true],
+      ['17:30:00', '30분 초과', true],
+    ]) {
+      external
+        .prepare('UPDATE records SET start_at=? WHERE id=18')
+        .run('2026-04-06 ' + end + '+09:00');
+      const previous = await page.locator('#detail h2').elementHandle();
+      await page.click('#reload');
+      await previous.waitForElementState('hidden');
+      await selected('2026-04-06');
+      assert.equal(await page.innerText('.stay-comparison b'), label);
+      assert.equal(await page.locator('.stay-comparison.stay-warning').count(), Number(warn));
+      assert.equal(await selectedAlert.count(), Number(warn));
+    }
     assert.deepEqual(await page.locator('.entry-time').allTextContents(), [
       '08:00',
       '10:00–11:00',
@@ -113,6 +136,7 @@ const server = app.listen(0, '127.0.0.1');
       'none'
     );
     await page.click('[value="2026-04-07"]');
+    assert.equal(await page.innerText('.stay-comparison.stay-warning b'), '1시간 초과');
     assert.equal(await page.locator('.work-track span').count(), 5);
     assert.equal(await page.locator('.entry.away').count(), 2);
     assert.match(await page.innerText('.work-summary'), /외출 제외 7시간 45분/);
@@ -129,16 +153,21 @@ const server = app.listen(0, '127.0.0.1');
     assert.equal(await page.locator('.work-track').count(), 0);
     assert.equal(await page.locator('.entry.away').count(), 1);
     assert.doesNotMatch(await page.innerText('#detail'), /외출 제외/);
+    assert.equal(await page.locator('.stay-comparison').count(), 0);
+    assert.equal(await selectedAlert.count(), 0);
     await page.evaluate(() => (document.documentElement.dataset.theme = 'light'));
     await page.setViewportSize({ width: 360, height: 760 });
     await page.click('[value="2026-04-10"]');
     assert.equal(await page.innerText('.entry-time'), '종일');
     assert.match(await page.innerText('#detail'), /출입 기록 없음/);
     await page.click('[value="2026-04-06"]');
+    assert.equal(await selectedAlert.innerText(), '초과');
+    assert.equal(await page.innerText('.stay-comparison.stay-warning b'), '30분 초과');
     assert(await page.locator('#detail').evaluate((el) => el.scrollWidth === el.clientWidth));
     await page.setViewportSize({ width: 1420, height: 960 });
     await page.click('[value="2026-04-11"]');
     assert.match(await page.innerText('#detail'), /이전 기록/);
+    assert.equal(await page.locator('.stay-comparison').count(), 0);
     external.exec("UPDATE records SET title='새 시간표' WHERE id=11");
     await page.click('#reload');
     await page
@@ -175,6 +204,7 @@ const server = app.listen(0, '127.0.0.1');
       .getByText(/오프라인 · 마지막으로 받은 근무표/)
       .waitFor();
     assert.match(await page.innerText('#detail'), /최초 입장/);
+    assert.equal(await page.innerText('.stay-comparison.stay-warning b'), '30분 초과');
     online = true;
     external.exec("UPDATE records SET title='온라인 갱신' WHERE id=11");
     await page.click('#reload');
@@ -198,7 +228,8 @@ const server = app.listen(0, '127.0.0.1');
     assert.equal(await page.locator('.day-timeline .entry').count(), 1);
     assert.equal(await page.locator('#detail [data-exact]').count(), 0);
     assert.equal(await page.locator('#detail .work-track, #detail .attendance').count(), 0);
-    assert.doesNotMatch(await page.innerText('body'), /출입|외출|실근무|근태|17:30/);
+    assert.equal(await page.locator('.stay-comparison, .stay-warning').count(), 0);
+    assert.doesNotMatch(await page.innerText('body'), /출입|외출|실근무|근태|체류|17:30/);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await require('../../src/ep/source').configure('disconnect');
     await page.click('#reload');

@@ -120,6 +120,18 @@ function workTrack(card, taps) {
     bar.setAttribute('aria-label', label);
   }
 }
+// Both live and offline personal views carry span in seconds. It includes all outings.
+function stayComparison(d) {
+  if (!d.taps?.length || d.lastKnown || !Number.isFinite(d.minutes) || !Number.isFinite(d.span))
+    return null;
+  const difference = d.span - d.minutes * 60;
+  const direction = difference < 0 ? '부족' : '초과';
+  return {
+    warning: difference < 0 || difference >= 10 * 60,
+    direction,
+    label: difference === 0 ? '일치' : elapsed(Math.abs(difference)) + ' ' + direction,
+  };
+}
 function workSummary(panel, d) {
   const card = add(panel, 'div', null, 'day-work');
   const caption = add(card, 'div', null, 'detail-line');
@@ -127,7 +139,7 @@ function workSummary(panel, d) {
   const registered = d.minutes == null ? '' : elapsed(d.minutes * 60);
   if (d.taps?.length) {
     const confirmed = d.span !== null;
-    add(caption, 'span', '실근무 · 출입 기준');
+    add(caption, 'span', '사내 체류 · 외출 포함');
     add(
       caption,
       'b',
@@ -146,6 +158,13 @@ function workSummary(panel, d) {
     if (confirmed) add(summary, 'b', '외출 제외 ' + elapsed(d.net));
     if (hours.length)
       add(panel, 'p', 'EP 등록  ' + hours.join(', ') + '  ·  ' + registered, 'plan');
+    const comparison = stayComparison(d);
+    if (comparison) {
+      const row = add(panel, 'div', null, 'detail-line stay-comparison');
+      add(row, 'span', 'EP 등록 대비 체류시간');
+      add(row, 'b', comparison.label);
+      if (comparison.warning) row.classList.add('stay-warning');
+    }
   } else {
     add(caption, 'span', d.lastKnown ? 'EP 등록 근무시간 · 이전 기록' : 'EP 등록 근무시간');
     if (hours.length) {
@@ -241,7 +260,7 @@ function render() {
   );
   if ('confirmedDays' in t) {
     metric(
-      '출입 기준 실근무 · 퇴장 확인 ' + t.confirmedDays + '일',
+      '사내 체류 · 외출 포함 · ' + t.confirmedDays + '일',
       t.confirmedDays ? duration(t.span) : '미확정'
     );
     metric(
@@ -286,9 +305,17 @@ function render() {
         'span',
         d.span === null
           ? '퇴장 미확인'
-          : '실근무 ' + compact(d.span) + ' · 외출 ' + d.outings.length + '회',
+          : '체류 ' + compact(d.span) + ' · 외출 ' + d.outings.length + '회',
         d.span === null ? 'pending wide' : 'gate wide'
       );
+    const comparison = stayComparison(d);
+    if (comparison?.warning) {
+      const badge = add(btn, 'span', null, 'stay-warning');
+      badge.title = 'EP 등록 대비 체류시간 ' + comparison.label;
+      badge.setAttribute('aria-label', badge.title);
+      add(badge, 'span', comparison.label, 'wide');
+      add(badge, 'span', comparison.direction, 'narrow');
+    }
     for (const e of d.events.slice(0, 2))
       add(btn, 'span', (e.start || '종일') + ' ' + e.title, 'event');
     if (d.events.length > 2) add(btn, 'span', '외 ' + (d.events.length - 2) + '건', 'note wide');
