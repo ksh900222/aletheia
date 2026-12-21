@@ -178,11 +178,11 @@ function workSummary(panel, d) {
 function timeline(panel, d) {
   const head = add(panel, 'div', null, 'detail-line timeline-heading');
   add(head, 'h3', '하루 일정');
-  add(
-    head,
-    'small',
-    (d.taps ? '외출 ' + d.outings.length + '회 · ' : '') + '일정 ' + d.events.length + '건'
-  );
+  const counts = [];
+  if (d.work.length && !d.lastKnown) counts.push('근무 ' + d.work.length + '구간');
+  if (d.outings?.length) counts.push('외출 ' + d.outings.length + '회');
+  if (d.events.length) counts.push('일정 ' + d.events.length + '건');
+  if (counts.length) add(head, 'small', counts.join(' · '));
   const items = d.events.map((e) => ({
     start: e.start,
     end: e.end,
@@ -190,6 +190,15 @@ function timeline(panel, d) {
     place: e.place,
     kind: 'event',
   }));
+  for (const range of d.work) {
+    const [start, end] = range.split('~');
+    items.push({
+      start,
+      end,
+      title: d.lastKnown ? 'EP 근무시간 · 이전 기록' : 'EP 등록 근무시간',
+      kind: 'shift',
+    });
+  }
   if (d.taps?.length) {
     items.push({ start: d.taps[0], title: '최초 입장', kind: 'gate' });
     for (const o of d.outings)
@@ -207,7 +216,7 @@ function timeline(panel, d) {
     const row = add(list, 'li', null, 'entry ' + item.kind);
     const range = [item.start, item.end].filter(Boolean);
     const time = add(row, 'span', range.map(shortTime).join('–') || '종일', 'entry-time');
-    if (item.kind !== 'event') {
+    if (item.kind === 'gate' || item.kind === 'away') {
       const exact = range.join(' – ');
       showSeconds(row, exact);
       time.setAttribute('aria-label', exact);

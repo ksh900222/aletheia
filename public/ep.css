@@ -53,6 +53,7 @@ h1 {
   --tap: #79d9c8;
   --away: #ffb463;
   --meeting: #8bb9ff;
+  --shift: #c7acff;
   font-variant-numeric: tabular-nums;
   margin: 0;
   position: sticky;
@@ -128,6 +129,7 @@ h1 {
   --tap: #086f67;
   --away: #a64d08;
   --meeting: #365eb6;
+  --shift: #6941ab;
 }
 .detail-line {
   display: flex;
@@ -356,11 +358,15 @@ h1 {
   font-weight: 550;
   white-space: pre-wrap;
 }
+.entry.shift {
+  color: var(--shift);
+}
 .entry.away {
   color: var(--away);
 }
+.entry.shift b,
 .entry.away b {
-  background: color-mix(in srgb, var(--away) 12%, transparent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
   padding: 3px 7px;
   border-radius: 5px;
   font-size: 13px;
