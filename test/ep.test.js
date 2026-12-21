@@ -38,15 +38,23 @@ const day = (result, i) =>
   result.days.find((r) => r.day === april + '-' + String(i).padStart(2, '0'));
 function shared(result) {
   assert.equal(result.month, april);
-  assert.equal(result.days.length, 4);
+  assert.equal(result.days.length, 6);
   assert.deepEqual(result.totals, { registeredDays: 2, minutes: 1020 });
   assert.deepEqual(day(result, 6).events, [
     { start: '10:00', end: '11:00', title: '예시 회의 <A>', place: '가상 회의실' },
   ]);
   assert.deepEqual(day(result, 6).work, ['08:00~17:00']);
+  assert.equal(day(result, 6).attendance, '근무');
+  assert.deepEqual(day(result, 8), {
+    day: '2026-04-08', attendance: '출장', work: [], minutes: null, events: [],
+  });
+  assert.equal(day(result, 9), undefined);
+  assert.equal(day(result, 10).attendance, '휴가');
+  assert.equal(day(result, 11).attendance, '주말');
+  assert.deepEqual(day(result, 11).work, []);
   assert.doesNotMatch(
     JSON.stringify(result),
-    /taps|17:30|11:15|span|net|away|outings|latest|attendance|휴가|주말|lastKnown|missingSince|ep_schedule|source_id|account/
+    /taps|17:30|11:15|span|net|away|outings|latest|외출|입장|개인|비공개|해외|lastKnown|missingSince|ep_schedule|source_id|account/
   );
 }
 test('read-only EP discovery, validation, timezone, missing records and collector edits', async () => {
@@ -108,11 +116,16 @@ test('read-only EP discovery, validation, timezone, missing records and collecto
   assert.equal(source.saved().file, fs.realpathSync(other));
   assert.equal(source.month(april).month, april);
 });
-test('encrypted personal link includes gates, project and browser permissions expose only EP hours and events', async (t) => {
+test('personal link includes gates, project and browser share only hours, events and status labels', async (t) => {
   const fixture = new Database(file);
   fixture.exec(sql);
+  fixture.exec("UPDATE records SET title='해외 출장 (비공개 출장지)', place='비공개' WHERE id=3");
+  fixture.exec("UPDATE records SET title='외출 11:15' WHERE id=4");
+  fixture.exec("UPDATE records SET title='휴가 - 개인 사유' WHERE id=5");
+  fixture.exec("UPDATE records SET kind='attendance',title='출장' WHERE id=10");
   fixture.close();
   await source.configure('connect');
+  assert.equal(day(source.month(april), 8).attendance, '해외 출장 (비공개 출장지)');
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());

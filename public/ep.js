@@ -294,7 +294,10 @@ function render() {
     if (key === currentDay) btn.setAttribute('aria-current', 'date');
     add(btn, 'b', i + (key === currentDay ? ' · 오늘' : ''));
     if (!d) continue;
-    if (d.attendance) add(btn, 'span', d.attendance, 'note wide');
+    if (d.attendance) {
+      const routine = ['근무', '정상근무', '주말'].includes(d.attendance);
+      add(btn, 'span', d.attendance, routine ? 'note wide' : 'day-status');
+    }
     if (d.work.length) {
       add(btn, 'span', (d.lastKnown ? '이전 기록 · ' : '') + d.work.join(', '), 'work wide');
       add(btn, 'span', (d.lastKnown ? '이전 ' : '') + compact(d.minutes * 60), 'work narrow');
@@ -337,7 +340,7 @@ async function refresh(quiet = false) {
     const result = await request(url + month);
     if (id !== version) return;
     $('notice').textContent =
-      viewer || key.startsWith('team-') ? '공유된 EP 등록 근무시간과 일정입니다.' : '';
+      viewer || key.startsWith('team-') ? '공유된 EP 근무시간, 근태 구분과 일정입니다.' : '';
     if (key.startsWith('personal-') && result.offlineAt)
       $('notice').textContent =
         '오프라인 · 마지막으로 받은 근무표 · ' +

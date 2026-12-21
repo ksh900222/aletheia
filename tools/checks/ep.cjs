@@ -215,6 +215,7 @@ const server = app.listen(0, '127.0.0.1');
     assert.doesNotMatch(await page.innerText('#notice'), /오프라인/);
     external.exec("UPDATE records SET title='예시 회의 <A>' WHERE id=11");
     net.request = original;
+    external.exec("UPDATE records SET title='출장 (비공개 출장지)' WHERE id=3");
     require('../../src/team/peerWatcher').getLocalIPs = () => new Set();
     await page.goto(base);
     await page.fill('input[name=name]', 'reader');
@@ -227,9 +228,16 @@ const server = app.listen(0, '127.0.0.1');
     assert.equal(await page.innerText('.day-work strong'), '08:00 – 17:00');
     assert.equal(await page.locator('.day-timeline .entry').count(), 1);
     assert.equal(await page.locator('#detail [data-exact]').count(), 0);
-    assert.equal(await page.locator('#detail .work-track, #detail .attendance').count(), 0);
+    assert.equal(await page.locator('#detail .work-track').count(), 0);
+    assert.equal(await page.innerText('#detail .attendance'), '근무');
+    for (const [date, label] of [['10', '휴가'], ['08', '출장']]) {
+      const cell = page.locator('#grid [value="2026-04-' + date + '"]');
+      assert.equal(await cell.locator('.day-status').innerText(), label);
+      await cell.click();
+      assert.equal(await page.innerText('#detail .attendance'), label);
+    }
     assert.equal(await page.locator('.stay-comparison, .stay-warning').count(), 0);
-    assert.doesNotMatch(await page.innerText('body'), /출입|외출|실근무|근태|체류|17:30/);
+    assert.doesNotMatch(await page.innerText('body'), /출입|외출|실근무|비공개|체류|17:30/);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await require('../../src/ep/source').configure('disconnect');
     await page.click('#reload');

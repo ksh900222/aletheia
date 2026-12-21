@@ -68,6 +68,18 @@ function attendance(times) {
   return { taps, outings, away, span, net: span === null ? null : span - away };
 }
 
+// Return only a known status, never the original HR text or its notes.
+function sharedAttendance(title) {
+  if (typeof title !== 'string') return;
+  const label = title.trim().replace(/^(오전|오후|국내|해외|재택|정상)\s+/, '$1');
+  const type = label.match(/^[가-힣]+/)?.[0];
+  if (/^(근무|정상근무|재택근무|외근|교육|주말|휴일|공휴일|휴무|대체휴무)$/.test(type)) return type;
+  if (/^(휴가|연차|반차|반반차|오전반차|오후반차|출장)$/.test(type)) return type;
+  if (/^(국내|해외|장기|단기)출장$/.test(type)) return '출장';
+  if (/^(연차휴가|특별휴가|경조휴가|공가|병가|보상휴가|정기휴가|대체휴가|출산휴가)$/.test(type))
+    return '휴가';
+}
+
 function read(db, month, privateView) {
   if (!validMonth(month)) throw Error('month');
   const start = month + '-01';
@@ -98,11 +110,16 @@ function read(db, month, privateView) {
     latest = db.prepare('SELECT MAX(last_sync) FROM imports').pluck().get();
     Object.assign(totals, { confirmedDays: 0, span: 0, net: 0 });
   }
-  // The shared query never reads a gate, an HR row, a retired record or a daily summary.
-  const kinds = privateView ? "('event','gate')" : "('event','work')";
+  // Shared views exclude gates, retired records and the private daily summary.
+  const kinds = privateView ? "('event','gate')" : "('event','work','attendance')";
   const rows = db.prepare(`SELECT day,kind,start_at,end_at,title,place,all_day,minutes
     FROM current_records WHERE day>=? AND day<? AND kind IN ${kinds} ORDER BY day,start_at,id`);
   for (const row of rows.iterate(start, end)) {
+    if (row.kind === 'attendance') {
+      const status = sharedAttendance(row.title);
+      if (status) day(row.day).attendance = status;
+      continue;
+    }
     const d = day(row.day);
     if (row.kind === 'gate') d.taps.push(kst(row.start_at).slice(11, 19));
     else if (row.kind === 'work') {

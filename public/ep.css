@@ -108,6 +108,10 @@ h1 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#grid .day-status {
+  color: var(--info);
+  font-weight: 650;
+}
 .work {
   color: var(--primary-hover);
 }
