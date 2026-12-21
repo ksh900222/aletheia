@@ -41,10 +41,37 @@ const server = app.listen(0, '127.0.0.1');
     assert.equal(await page.innerText('#ep-link'), '내 근무표');
     if (process.env.EP_HOME_SCREENSHOT)
       await page.locator('.topbar').screenshot({ path: process.env.EP_HOME_SCREENSHOT });
+    // 15:00 UTC is already the next day in Korea, regardless of the browser timezone.
+    await page.clock.setFixedTime(new Date('2026-04-05T15:01:00Z'));
+    async function selected(day) {
+      await page.locator('#grid button[aria-pressed="true"][value="' + day + '"]').waitFor();
+      assert.equal(await page.locator('#grid button[aria-pressed="true"]').count(), 1);
+      assert.equal(await page.inputValue('#month'), day.slice(0, 7));
+      const [, m, d] = day.split('-').map(Number);
+      assert.ok((await page.innerText('#detail h2')).startsWith(m + '월 ' + d + '일 '));
+    }
     await page.click('#ep-link');
     await page.click('#connect');
     await page.getByText('읽기 전용으로 연결했습니다.').waitFor();
     await page.click('#settings');
+    await selected('2026-04-06');
+    await page.click('#prev');
+    await selected('2026-03-01');
+    await page.evaluate(() =>
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    );
+    await selected('2026-04-06');
+    await page.click('[value="2026-04-07"]');
+    await page.click('#reload');
+    await selected('2026-04-07');
+    await page.clock.setFixedTime(new Date('2026-04-30T15:01:00Z'));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await selected('2026-05-01');
+    await page.click('.app-brand');
+    await page.clock.setFixedTime(new Date('2026-04-11T15:01:00Z'));
+    await page.click('#ep-link');
+    await selected('2026-04-12');
+    assert.match(await page.innerText('#detail'), /표시할 기록이 없습니다/);
     async function april() {
       await page.fill('#month', '2026-04');
       await page.click('[value="2026-04-06"]');
@@ -135,7 +162,11 @@ const server = app.listen(0, '127.0.0.1');
       return require('../../src/ep/source').personalMonth(body.month);
     };
     await page.reload();
+    await selected('2026-04-12');
+    await page.click('#next');
+    await selected('2026-05-01');
     await page.selectOption('#source', 'personal-' + ownId);
+    await selected('2026-04-12');
     await april();
     online = false;
     await page.click('#reload');
@@ -160,6 +191,7 @@ const server = app.listen(0, '127.0.0.1');
     await page.fill('input[name=password]', 'pass-reader-ep-1234');
     await page.click('form button');
     await page.click('#ep');
+    await selected('2026-04-12');
     await page.setViewportSize({ width: 380, height: 760 });
     await april();
     assert.equal(await page.innerText('.day-work strong'), '08:00 – 17:00');

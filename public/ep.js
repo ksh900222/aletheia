@@ -19,7 +19,8 @@ function duration(s, brief = false) {
 }
 const elapsed = (s) => duration(s, true);
 const compact = (s) => Math.floor(s / 3600) + ':' + pad(Math.floor((s % 3600) / 60));
-let selected = today(),
+let currentDay = today(),
+  selected = currentDay,
   month = selected.slice(0, 7),
   data,
   version = 0;
@@ -85,7 +86,7 @@ async function change(action) {
     await setup(true);
     feedback.textContent =
       action === 'disconnect' ? '연결을 해제했습니다.' : '읽기 전용으로 연결했습니다.';
-    await refresh();
+    await openToday();
   } catch (e) {
     feedback.textContent = e.message;
   } finally {
@@ -224,6 +225,7 @@ function detail() {
   timeline(panel, d);
 }
 function render() {
+  $('month').value = month;
   $('calendar').hidden = false;
   const t = data.totals,
     totals = $('totals');
@@ -270,7 +272,8 @@ function render() {
       detail();
       if (matchMedia('(max-width:1080px)').matches) $('detail').scrollIntoView({ block: 'start' });
     };
-    add(btn, 'b', i + (key === today() ? ' · 오늘' : ''));
+    if (key === currentDay) btn.setAttribute('aria-current', 'date');
+    add(btn, 'b', i + (key === currentDay ? ' · 오늘' : ''));
     if (!d) continue;
     if (d.attendance) add(btn, 'span', d.attendance, 'note wide');
     if (d.work.length) {
@@ -327,13 +330,20 @@ async function refresh(quiet = false) {
     $('notice').textContent = e.message;
   }
 }
+function openToday() {
+  currentDay = today();
+  selected = currentDay;
+  month = $('month').value = selected.slice(0, 7);
+  return refresh();
+}
 function move(value) {
   if (!/^(19|20|21)\d\d-(0[1-9]|1[0-2])$/.test(value)) {
     $('month').value = month;
     return;
   }
   month = $('month').value = value;
-  selected = today().startsWith(month) ? today() : month + '-01';
+  currentDay = today();
+  selected = currentDay.startsWith(month) ? currentDay : month + '-01';
   refresh();
 }
 for (const [id, offset] of [
@@ -347,10 +357,10 @@ for (const [id, offset] of [
         .slice(0, 7)
     );
 $('month').onchange = () => move($('month').value);
-$('today').onclick = () => move(today().slice(0, 7));
+$('today').onclick = openToday;
 $('source').onchange = () => {
   showSettings(false);
-  refresh();
+  openToday();
 };
 $('reload').onclick = async () => {
   try {
@@ -361,11 +371,16 @@ $('reload').onclick = async () => {
   }
 };
 setup()
-  .then(() => refresh())
+  .then(openToday)
   .catch((e) => ($('notice').textContent = e.message));
-setInterval(() => {
-  if (!document.hidden) refresh(true);
-}, 30000);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) refresh(true);
+// Browser history can restore both the old calendar and the month control.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) openToday();
 });
+function refreshVisible() {
+  if (document.hidden) return;
+  if (currentDay !== today()) return openToday();
+  refresh(true);
+}
+setInterval(refreshVisible, 30000);
+document.addEventListener('visibilitychange', refreshVisible);
