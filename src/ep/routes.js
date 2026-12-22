@@ -53,6 +53,9 @@ async function remote(key, month) {
   if (peers.all().some((s) => s.id === peer.id && s.code === peer.code && s.uid === peer.uid))
     return result;
 }
+router.get('/reminders', (req, res) => {
+  res.json(require('./reminders').list());
+});
 router.get('/:key/:month', async (req, res) => {
   const { key, month } = req.params;
   if (!validMonth(month)) return res.sendStatus(400);

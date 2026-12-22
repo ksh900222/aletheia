@@ -10,6 +10,7 @@ const { validMonth } = require('./reader');
 const file = path.join(require('../storageRoot'), 'data', 'ep-cache.db');
 const sources = new Map();
 const inflight = new Map();
+const denied = new Set();
 
 function use(create, callback) {
   if (!fs.existsSync(file)) {
@@ -27,6 +28,7 @@ function use(create, callback) {
   }
 }
 function clear(id) {
+  denied.delete(id);
   sources.delete(id);
   try {
     use(false, (db) => db.prepare('DELETE FROM months WHERE device=?').run(id));
@@ -78,8 +80,10 @@ async function receive(keys, d, gid, month, prior) {
   } catch (e) {
     // Only a transport outage allows offline reads. A denied request, failed
     // authentication or explicit withdrawal must not fall back to old data.
-    if (active(d, gid) && (e.name === 'TimeoutError' || (e instanceof TypeError && e.cause?.code)))
-      return cached(d, gid, month);
+    if (!active(d, gid)) return;
+    if (e.name === 'TimeoutError' || (e instanceof TypeError && e.cause?.code))
+      return reminderSnapshot(d, gid, month);
+    denied.add(d.id);
     return;
   }
   if (!active(d, gid)) return;
@@ -88,6 +92,7 @@ async function receive(keys, d, gid, month, prior) {
   if (prior !== current && current?.source !== epSource) return;
   if (!epSource) {
     if (epSource === null || result.pending) clear(d.id);
+    else denied.add(d.id);
     return;
   }
   if (typeof epSource !== 'string' || epSource.length > 64) return;
@@ -95,6 +100,7 @@ async function receive(keys, d, gid, month, prior) {
   try {
     select(d, gid, epSource);
     if (!valid) return;
+    denied.delete(d.id);
     use(true, (db) =>
       db
         .prepare('INSERT OR REPLACE INTO months VALUES(?,?,?,?,?,?,?)')
@@ -104,6 +110,10 @@ async function receive(keys, d, gid, month, prior) {
   } catch {
     if (valid) return { ...snapshot, cacheFailed: true };
   }
+}
+// Use the existing personal sync, never open team feeds or poll remote PCs from each tab.
+function reminderSnapshot(d, gid, month) {
+  if (active(d, gid) && !denied.has(d.id)) return cached(d, gid, month);
 }
 function fetchMonth(keys, d, gid, month) {
   if (!validMonth(month) || !active(d, gid)) return;
@@ -132,8 +142,10 @@ function observe(keys, d, gid, id) {
     state.next = Date.now() + 60000;
     const month = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 7);
     fetchMonth(keys, d, gid, month)?.catch(() => {});
+    const next = new Date(Date.now() + 9 * 3600000 + 15 * 60000).toISOString().slice(0, 7);
+    if (next !== month) fetchMonth(keys, d, gid, next)?.catch(() => {});
   } catch {
     /* Optional cache; keep the main planner available. */
   }
 }
-module.exports = { fetchMonth, observe, clear };
+module.exports = { fetchMonth, observe, clear, reminderSnapshot };

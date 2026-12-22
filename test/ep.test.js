@@ -28,6 +28,7 @@ const net = require('../src/projects/transport');
 const access = require('../src/work/access');
 const source = require('../src/ep/source');
 const reader = require('../src/ep/reader');
+const reminders = require('../src/ep/reminders');
 const sql = fs.readFileSync(path.join(__dirname, 'fixtures/ep-demo.sql'), 'utf8');
 after(() => {
   db.close();
@@ -46,7 +47,11 @@ function shared(result) {
   assert.deepEqual(day(result, 6).work, ['08:00~17:00']);
   assert.equal(day(result, 6).attendance, '근무');
   assert.deepEqual(day(result, 8), {
-    day: '2026-04-08', attendance: '출장', work: [], minutes: null, events: [],
+    day: '2026-04-08',
+    attendance: '출장',
+    work: [],
+    minutes: null,
+    events: [],
   });
   assert.equal(day(result, 9), undefined);
   assert.equal(day(result, 10).attendance, '휴가');
@@ -115,6 +120,61 @@ test('read-only EP discovery, validation, timezone, missing records and collecto
   fs.unlinkSync(path.join(root, 'data', 'ep-path.txt'));
   assert.equal(source.saved().file, fs.realpathSync(other));
   assert.equal(source.month(april).month, april);
+});
+test('EP reminders use Korean dates, exclude all-day and cancelled events, and cross month boundaries', async () => {
+  const now = Date.parse('2026-04-30T23:54:00+09:00');
+  const overnight = { title: '야간 회의', place: 'A' };
+  const months = {
+    '2026-04': {
+      days: [
+        {
+          day: '2026-04-30',
+          events: [
+            { ...overnight, start: '23:30', end: '24:00' },
+            { start: null, end: null, title: '종일' },
+            { start: '23:54', title: '이미 시작' },
+            { start: '23:56', title: '점검' },
+          ],
+        },
+      ],
+    },
+    '2026-05': {
+      days: [
+        {
+          day: '2026-05-01',
+          events: [
+            { ...overnight, start: '00:00', end: '00:30' },
+            { start: '00:00', title: '자정' },
+            { start: '00:04', title: '다음 달' },
+            { start: '00:10', title: '나중' },
+          ],
+        },
+      ],
+    },
+  };
+  const results = reminders.upcoming(now, (month) => months[month]);
+  assert.deepEqual(
+    results.map((e) => e.title),
+    ['점검', '자정', '다음 달']
+  );
+  assert.deepEqual(
+    results.map((e) => (e.at - now) / 60000),
+    [2, 6, 10]
+  );
+  const external = new Database(file);
+  external.exec(sql);
+  await source.configure('connect');
+  const before = Date.parse('2026-04-06T09:50:00+09:00');
+  const [event] = reminders.list(before);
+  assert.equal(event.title, '예시 회의 <A>');
+  assert.deepEqual(Object.keys(event).sort(), ['at', 'end', 'id', 'place', 'start', 'title']);
+  try {
+    external.exec("UPDATE records SET retired_at='2026-04-06' WHERE id=11");
+    assert.deepEqual(reminders.list(before), []);
+  } finally {
+    external.close();
+    fs.unlinkSync(file);
+  }
 });
 test('personal link includes gates, project and browser share only hours, events and status labels', async (t) => {
   const fixture = new Database(file);
@@ -211,6 +271,10 @@ test('personal link includes gates, project and browser share only hours, events
   const ownKey = menu.computers[0].key;
   outage = true;
   const offline = await (await getMonth(ownKey)).json();
+  const due = Date.parse('2026-04-06T09:50:00+09:00');
+  assert.equal(reminders.list(due).length, 1); // Local and personal copies.
+  const local = t.mock.method(source, 'month', () => ({ days: [] }));
+  assert.equal(reminders.list(due)[0].title, '예시 회의 <A>');
   assert.ok(offline.offlineAt);
   assert.equal(day(offline, 6).taps.length, 4);
   assert.equal((await fetch(base + '/api/ep/' + ownKey + '/2026-03')).status, 404);
@@ -226,6 +290,8 @@ test('personal link includes gates, project and browser share only hours, events
   outage = false;
   denied = true;
   assert.equal((await getMonth(ownKey)).status, 404);
+  assert.deepEqual(reminders.list(due), []);
+  local.mock.restore();
   denied = false;
   const updated = new Database(file);
   updated.exec("UPDATE records SET start_at='2026-04-06 18:00:00+09:00' WHERE id=18");
@@ -248,7 +314,10 @@ test('personal link includes gates, project and browser share only hours, events
   await call(mine, ownId, { op: 'personal-forget', leave: false });
   assert.equal((await getMonth(ownKey)).status, 404);
   const savedMonths = new Database(path.join(root, 'data', 'ep-cache.db'), { readonly: true });
-  assert.equal(savedMonths.prepare('SELECT count(*) FROM months WHERE device=?').pluck().get(ownId), 0);
+  assert.equal(
+    savedMonths.prepare('SELECT count(*) FROM months WHERE device=?').pluck().get(ownId),
+    0
+  );
   savedMonths.close();
   await assert.rejects(call(mine, ownId, own));
   t.mock.method(require('../src/team/peerWatcher'), 'getLocalIPs', () => new Set());
@@ -259,7 +328,12 @@ test('personal link includes gates, project and browser share only hours, events
   const response = await post('/session/login', login);
   const headers = { Cookie: response.headers.get('set-cookie').split(';')[0] };
   shared(await (await fetch(url + '?privateView=true', { headers })).json());
-  for (const route of ['/api/ep', '/api/ep/local/' + april, '/view/' + other + '/ep/' + april])
+  for (const route of [
+    '/api/ep',
+    '/api/ep/reminders',
+    '/api/ep/local/' + april,
+    '/view/' + other + '/ep/' + april,
+  ])
     assert.equal((await fetch(base + route, { headers })).status, 403);
   model.share({ id: other, device: teamId, rev: model.project(other).rev, collaboration: false });
   shared(await call(peer, teamId, { ...team, uid: model.project(other).uid }));

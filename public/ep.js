@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const project = new URLSearchParams(location.search).get('project');
 const viewer = project !== null;
+if (!viewer) import('/ep-reminders.js');
 const pad = (n) => String(n).padStart(2, '0');
 const today = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
 function duration(s, brief = false) {
@@ -83,6 +84,7 @@ async function change(action) {
   feedback.textContent = action === 'choose' ? '이 PC의 파일 선택 창을 확인하세요.' : '저장 중…';
   try {
     await request('/api/ep', { action });
+    window.dispatchEvent(new Event('ep-source-changed'));
     await setup(true);
     feedback.textContent =
       action === 'disconnect' ? '연결을 해제했습니다.' : '읽기 전용으로 연결했습니다.';

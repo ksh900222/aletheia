@@ -53,6 +53,7 @@ const server = app.listen(0, '127.0.0.1');
     await page.click('#ep-link');
     await page.click('#connect');
     await page.getByText('읽기 전용으로 연결했습니다.').waitFor();
+    await require('./ep-reminders.cjs')(browser,base);
     await page.click('#settings');
     await selected('2026-04-06');
     await page.click('#prev');
