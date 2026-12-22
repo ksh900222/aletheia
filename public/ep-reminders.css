@@ -70,7 +70,7 @@
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  animation: pulse 1.5s ease-in-out calc(0.5s + var(--delay)) 3 both;
+  animation: pulse 1.5s ease-in-out calc(0.5s + var(--delay)) infinite both;
 }
 .urgent::before {
   content: '';

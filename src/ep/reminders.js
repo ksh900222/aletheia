@@ -3,11 +3,13 @@ const { createHash } = require('node:crypto');
 const cache = require('./cache');
 
 const minute = 60000;
+const afterStart = 5 * minute;
 const korea = (at) => new Date(at + 9 * 60 * minute).toISOString().slice(0, 10);
 
 // EP splits events at Korean midnight. A continuation isn't a second meeting.
 function upcoming(now, readMonth) {
-  const first = korea(now);
+  // The alert can still be live after midnight, including on the first of a month.
+  const first = korea(now - afterStart);
   const last = korea(now + 12 * minute);
   const days = new Map();
   for (const month of new Set([first.slice(0, 7), last.slice(0, 7)])) {
@@ -21,7 +23,7 @@ function upcoming(now, readMonth) {
       const { start, end, title, place } = event;
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start)) continue;
       const at = Date.parse(date + 'T' + start + ':00+09:00');
-      if (at <= now || at > now + 12 * minute) continue;
+      if (at + afterStart <= now || at > now + 12 * minute) continue;
       if (
         start === '00:00' &&
         days.get(first)?.some((e) => e.end === '24:00' && e.title === title && e.place === place)

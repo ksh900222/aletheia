@@ -7,6 +7,10 @@
   const seenKey = 'aletheia.ep.alert.times';
   const token = Math.random().toString(36).slice(2);
   const cards = new Map();
+  const minute = 60000;
+  const urgentLead = 2;
+  const afterStart = 5 * minute;
+  const earlyDuration = 12000;
   let memory = {},
     timer,
     controller,
@@ -74,12 +78,24 @@
       host = stack = null;
     }
   }
-  function show(key, event, lead, until, now) {
-    if (cards.has(key)) return;
+  function show(key, event, urgent, until, now) {
+    const minutes = Math.ceil((event.at - now) / minute);
+    const label =
+      minutes > 0
+        ? '회의 시작 ' + minutes + '분 전'
+        : minutes === 0
+          ? '회의 시작'
+          : '회의 시작 ' + -minutes + '분 경과';
+    const existing = cards.get(key);
+    if (existing) {
+      const when = existing.node.querySelector('.when');
+      if (when.textContent !== label) when.textContent = label;
+      return;
+    }
     layer();
     const node = document.createElement('div');
-    node.className = lead === 2 ? 'notice urgent' : 'notice';
-    node.setAttribute('role', lead === 2 ? 'alert' : 'status');
+    node.className = urgent ? 'notice urgent' : 'notice';
+    node.setAttribute('role', urgent ? 'alert' : 'status');
     node.innerHTML = `
 <div class="shine"></div>
 <div class="summary"><span class="bell"><svg viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8ZM10 20q2 2.5 4 0M12 2v1M3.4 4.5l-1.6 3M20.6 4.5l1.6 3"/></svg></span><strong class="when"></strong>
@@ -89,7 +105,7 @@
 <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span>
 <span><svg viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/></svg></span>
 </div><div class="bar"></div>`;
-    node.querySelector('.when').textContent = '회의 시작 ' + lead + '분 전';
+    node.querySelector('.when').textContent = label;
     node.querySelector('h3').textContent = event.title || '제목 없는 일정';
     const [time, place] = node.querySelectorAll('.details span');
     time.append(event.start + (event.end ? '–' + event.end : ''));
@@ -100,7 +116,7 @@
       save(seen);
       remove(key);
     };
-    const duration = lead === 2 ? 16000 : 12000;
+    const duration = urgent ? urgentLead * minute + afterStart : earlyDuration;
     node.style.setProperty('--lifetime', duration + 'ms');
     node.style.setProperty('--delay', Math.min(0, until - now - duration) + 'ms');
     stack.append(node);
@@ -112,22 +128,26 @@
       live = new Set();
     let changed = false;
     for (const key of Object.keys(seen)) {
-      if (Number(key.split(':')[0]) <= now) {
+      if (Number(key.split(':')[0]) + afterStart <= now) {
         delete seen[key];
         changed = true;
       }
     }
     for (const event of events) {
-      const lead = Math.ceil((event.at - now) / 60000);
-      const key = event.at + ':' + event.id + ':' + lead;
-      if (lead !== 10 && lead !== 2) continue;
-      if (!(key in seen)) {
-        seen[key] = now + (lead === 2 ? 16000 : 12000);
+      const remaining = event.at - now;
+      const urgent = remaining <= urgentLead * minute && remaining > -afterStart;
+      if (!urgent && Math.ceil(remaining / minute) !== 10) continue;
+      // Keep one dismissal key across every minute of the urgent window.
+      const key = event.at + ':' + event.id + ':' + (urgent ? urgentLead : 10);
+      if (seen[key] === 0) continue;
+      const until = urgent ? event.at + afterStart : (seen[key] ?? now + earlyDuration);
+      if (seen[key] !== until) {
+        seen[key] = until;
         changed = true;
       }
-      if (seen[key] <= now) continue;
+      if (until <= now) continue;
       live.add(key);
-      show(key, event, lead, seen[key], now);
+      show(key, event, urgent, until, now);
     }
     for (const key of cards.keys()) if (!live.has(key)) remove(key);
     if (changed) save(seen);

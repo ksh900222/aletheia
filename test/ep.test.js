@@ -134,6 +134,7 @@ test('EP reminders use Korean dates, exclude all-day and cancelled events, and c
             { start: null, end: null, title: '종일' },
             { start: '23:54', title: '이미 시작' },
             { start: '23:56', title: '점검' },
+            { start: '23:59', title: '월말 회의' },
           ],
         },
       ],
@@ -155,18 +156,27 @@ test('EP reminders use Korean dates, exclude all-day and cancelled events, and c
   const results = reminders.upcoming(now, (month) => months[month]);
   assert.deepEqual(
     results.map((e) => e.title),
-    ['점검', '자정', '다음 달']
+    ['이미 시작', '점검', '월말 회의', '자정', '다음 달']
   );
   assert.deepEqual(
     results.map((e) => (e.at - now) / 60000),
-    [2, 6, 10]
+    [0, 2, 5, 6, 10]
   );
+  const afterMidnight = (time) =>
+    reminders
+      .upcoming(Date.parse('2026-05-01T' + time + '+09:00'), (m) => months[m])
+      .map((e) => e.title);
+  assert.deepEqual(afterMidnight('00:03:59'), ['월말 회의', '자정', '다음 달', '나중']);
+  assert.deepEqual(afterMidnight('00:04:00'), ['자정', '다음 달', '나중']);
+  assert.deepEqual(afterMidnight('00:05:00'), ['다음 달', '나중']);
   const external = new Database(file);
   external.exec(sql);
   await source.configure('connect');
   const before = Date.parse('2026-04-06T09:50:00+09:00');
   const [event] = reminders.list(before);
   assert.equal(event.title, '예시 회의 <A>');
+  assert.deepEqual(reminders.list(event.at + 299999), [event]);
+  assert.deepEqual(reminders.list(event.at + 300000), []);
   assert.deepEqual(Object.keys(event).sort(), ['at', 'end', 'id', 'place', 'start', 'title']);
   try {
     external.exec("UPDATE records SET retired_at='2026-04-06' WHERE id=11");
