@@ -205,6 +205,8 @@ function vault(base = root) {
           restored.exec('DELETE FROM shared_collab_links');
         if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='viewer_projects'").get())
           restored.exec('DELETE FROM viewer_projects');
+        if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='team_groups'").get())
+          restored.exec('DELETE FROM team_members; DELETE FROM team_groups; DELETE FROM team_notices; DELETE FROM team_exits;');
         if (restored.prepare("SELECT 1 FROM sqlite_master WHERE name='devices'").get()) {
           restored.exec(
             "DELETE FROM device_shares; DELETE FROM devices; UPDATE project_sources SET code='';"

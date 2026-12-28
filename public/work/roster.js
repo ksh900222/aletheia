@@ -7,18 +7,19 @@ const summaryText = '프로젝트 전체 일정의 제목, 상태, 계획일과 
 const person = (d) => d.label + ' · ' + d.number;
 const scopeName = (g) => (g.collaboration ? '일정 상세·리포트' : '일정 요약');
 const teamText =
-  '현재와 앞으로 초대를 수락할 팀원 모두와 이 프로젝트의 공유 자료를 주고받습니다. 다른 팀원에게 이미 설정한 개별 공유 범위는 유지됩니다. 직접 연결을 위해 팀원에게 표시 이름, 사설망 주소와 기기 공개키가 전달됩니다.';
+  '팀원 누구나 초대와 제외가 가능합니다. 현재와 앞으로 초대를 수락할 팀원 모두와 이 프로젝트의 공유 자료를 주고받습니다. 다른 팀원에게 이미 설정한 개별 공유 범위는 유지됩니다. 직접 연결을 위해 팀원에게 표시 이름, 사설망 주소와 기기 공개키가 전달됩니다.';
 const candidates = (p) =>
-  p.roster.filter((r) => r.device && !p.grants.some((g) => g.device === r.device && g.team));
+  p.roster.filter((r) => r.device && !r.participating && !r.pending && !r.declined && !r.stopped);
 export function rosterBox(p) {
   return box(
     '프로젝트 구성원 · ' + (p.roster.length + 1) + '명',
     `
     <div class="pair"><span><strong>${esc(p.alias)}</strong> · 나 &nbsp; <small>프로젝트 일정 ${p.rows.length}건</small></span>
-    <div class="pair"><a href="#devices">기기 연결 관리 →</a><button class="main" id="add-member">${p.team === 'member' ? '개별 연결 추가' : '구성원 추가'}</button></div></div>
-    <p class="note">${p.team === 'member' ? '팀에 참여 중입니다. 팀원끼리 자동으로 연결됩니다. 새 팀원은 처음 초대한 사람이 추가할 수 있습니다.' : '구성원 추가 시 팀 전체 공유가 기본입니다. 각자 한 번 수락하면 팀원끼리 자동으로 연결됩니다.'} 팀 전체 공유에는 모두 0.2.8 이상이 필요합니다.</p>
-    <button type="button" id="share-roster" ${p.team === 'member' || !candidates(p).length ? 'hidden' : ''}>기존 구성원 팀 초대 (${candidates(p).length}명)</button>
-    <p class="note">초대자 앱과 90초간 연결되지 않으면 팀원 간 자동 공유가 일시 중지됩니다. 다시 연결되면 자동으로 재개됩니다.</p>
+    <div class="pair"><a href="#devices">기기 연결 관리 →</a>
+    ${p.team ? '<button id="leave-team">팀 탈퇴</button>' : ''}
+    <button class="main" id="add-member">구성원 추가</button></div></div>
+    <p class="note">팀원 누구나 초대하거나 제외할 수 있습니다. 초대를 수락하면 이 프로젝트의 팀원끼리 직접 연결됩니다.</p>
+    <button type="button" id="share-roster" ${!candidates(p).length ? 'hidden' : ''}>기존 구성원 팀 초대 (${candidates(p).length}명)</button>
     <div id="member-help"></div>
     <form id="member-form" hidden>
       <div class="tools">
@@ -55,14 +56,16 @@ function row(p, r, d, approval) {
       ${d ? `<span class="${d.online ? 'ok' : 'gold'}">${d.online ? '온라인' : '오프라인'}</span>` : ''}</div>
     <div><small>내 자료 공유</small>${
       g
-        ? `<strong>${scopeName(g)}</strong>${g.paused ? ' · 팀 연결 대기' : g.team === 'owner' ? ' · 초대자' : g.team === 'peer' ? ' · 팀 자동 공유' : g.team === 'accepted' ? ' · 팀 참여' : g.team === 'invited' ? ' · 팀 초대 중' : ''}
+        ? g.team === 'invited' && g.paused
+          ? '팀 초대 중 · 수락 후 공유'
+          : `<strong>${scopeName(g)}</strong>${g.paused ? ' · 팀 연결 대기' : g.team === 'peer' ? ' · 팀 자동 공유' : ' · 개별 공유'}
       <div><button data-collaboration="${g.id}">${g.collaboration ? '일정 요약만 공유' : '리포트 공유 켜기'}</button>
       <button data-stop="${g.id}">공유 중지</button></div>`
         : '공유 안 함'
     }</div>
     <div><small>상대 자료 수신</small>${incoming}${r.pending ? '<span class="gold">상대 수락 대기</span> <button data-cancel-request>요청 취소</button>' : r.declined ? '<span class="gold">상대가 거절함</span>' : incoming ? '' : '수신 미설정'}</div>
     <div class="member-actions">${d ? '<button data-configure>공유·수신 설정</button>' : ''}
-      ${g ? approval(g) : ''}<button data-remove-member>구성원 제외</button></div>
+      ${g && !g.paused ? approval(g) : ''}<button data-remove-member>${r.participating ? '팀에서 제외' : '구성원 제외'}</button></div>
   </div>`;
 }
 
@@ -85,6 +88,17 @@ export function setupRoster(p, approval, approve) {
     await api(target + route, body);
     await state.reload();
   }
+  if (p.team)
+    listen('#leave-team', 'click', async () => {
+      if (
+        confirm(
+          '「' +
+            p.name +
+            '」 팀에서 탈퇴할까요? 이 프로젝트의 팀 자동 공유와 받은 팀 자료 연결이 종료됩니다. 내 원본과 개별 공유, 다른 프로젝트는 유지됩니다.'
+        )
+      )
+        await save('leave-team', base);
+    });
   listen('#share-roster', 'click', async () => {
     const names = candidates(p)
       .map((r) => r.label + ' · ' + (deviceById(r.device)?.number || ''))
@@ -95,7 +109,7 @@ export function setupRoster(p, approval, approve) {
           p.name +
           '」 기존 구성원 팀 초대\n' +
           names +
-          '\n\n위 구성원에게 지금부터 일정 상세·리포트를 공유하고 기존 요청을 팀 초대로 바꿉니다. 공유 안 함·요약 설정도 변경됩니다. 연결이 끊긴 기기는 제외합니다.\n' +
+          '\n\n수락 후 팀 공유가 시작됩니다. 기존 개별 공개 범위는 유지하고, 공유를 중지한 사람과 거절·대기 중인 사람은 건너뜁니다.\n' +
           fullText +
           '\n' +
           teamText +
@@ -138,7 +152,7 @@ export function setupRoster(p, approval, approve) {
                 ? '공유 시작'
                 : '명단에만 추가';
     const note = teamSelected()
-      ? fullText + ' ' + teamText + (request ? ' 초대하는 즉시 내 자료를 공개합니다.' : '')
+      ? (existing && !existing.collaboration ? summaryText : fullText) + ' ' + teamText
       : existing && !changing
         ? '내 공유 범위는 그대로 유지됩니다.'
         : !share
@@ -160,7 +174,8 @@ export function setupRoster(p, approval, approve) {
     const feeds = p.members.filter((m) => m.device === device.value);
     const pending = rosterMember(device.value)?.pending;
     const relation = currentGrant()?.team;
-    const canInviteTeam = p.team !== 'member' && scope.value === 'full' && !relation && !pending;
+    const canInviteTeam =
+      scope.value === 'full' && !relation && !pending && !rosterMember(device.value)?.participating;
     const choices = [];
     if (canInviteTeam) choices.push(['team', '팀 전체 공유 요청']);
     if (scope.value !== 'none' && !feeds.length && !pending)
@@ -187,11 +202,7 @@ export function setupRoster(p, approval, approve) {
     }
     // Preserve a deliberate choice while it remains valid for the same device.
     if (!choices.some(([value]) => value === manualSource)) manualSource = undefined;
-    const preferred = canInviteTeam
-      ? 'team'
-      : p.team === 'member' && !rosterMember(device.value) && scope.value === 'full'
-        ? 'invite'
-        : '';
+    const preferred = canInviteTeam ? 'team' : '';
     source.innerHTML = opts(choices, manualSource ?? preferred);
     describe();
   }
@@ -234,7 +245,7 @@ export function setupRoster(p, approval, approve) {
     if (
       (scope.value !== 'none' || o) &&
       !confirm(
-        `「${p.name}」 · ${person(d)}\n내 자료 공유 · ${teamSelected() ? '일정 상세·리포트' : scope.selectedOptions[0].textContent}\n상대 자료 수신 · ${source.selectedOptions[0].textContent}\n\n${$('#member-explain').textContent}\n설정을 적용할까요?`
+        `「${p.name}」 · ${person(d)}\n내 자료 공유 · ${teamSelected() ? (currentGrant() ? scopeName(currentGrant()) : '일정 상세·리포트') : scope.selectedOptions[0].textContent}\n상대 자료 수신 · ${source.selectedOptions[0].textContent}\n\n${$('#member-explain').textContent}\n설정을 적용할까요?`
       )
     )
       return;
@@ -261,19 +272,15 @@ export function setupRoster(p, approval, approve) {
       ' · ' +
       (deviceById(r.device)?.number || '명단 #' + r.id) +
       '\n';
-    const effect =
-      g?.team === 'owner'
-        ? '초대자와의 연결을 해제하면 팀에서 나가고 다른 팀원과의 자동 공유도 종료됩니다.\n'
-        : g?.team === 'accepted'
-          ? '이 팀원은 다음 동기화 때 팀 전체 자동 공유에서 제외됩니다.\n'
-          : '';
+    const effect = r.participating ? '팀 참여는 유지됩니다. ' : '';
     if (b.hasAttribute('data-configure')) return open(r.device);
     if (b.hasAttribute('data-remove-member')) {
       if (
         confirm(
           name +
-            effect +
-            '이 프로젝트에서 제외할까요? 내 공유와 보관 승인을 중지하고 이 팀원의 수신 기록과 업무 관계를 삭제합니다. 다른 프로젝트와 기기 연결은 유지됩니다.'
+            (r.participating
+              ? '이 프로젝트의 팀에서 제외할까요? 모든 팀원에게 전달되며 이 사람과의 팀 자동 공유가 종료됩니다. 기존 개별 공유와 다른 프로젝트는 유지됩니다.'
+              : '이 프로젝트에서 제외할까요? 내 공유와 보관 승인을 중지하고 이 구성원의 수신 기록과 업무 관계를 삭제합니다. 다른 프로젝트와 기기 연결은 유지됩니다.')
         )
       )
         await save('remove-member', { ...base, person: r.id });
@@ -294,7 +301,7 @@ export function setupRoster(p, approval, approve) {
       )
         await save('stop', { id: g.id });
     } else if (b.hasAttribute('data-cancel-request')) {
-      if (confirm(name + '상대 자료 수신 요청을 취소할까요? 내 자료 공유는 유지됩니다.'))
+      if (confirm(name + '요청을 취소할까요? 기존 개별 공유는 유지됩니다.'))
         await save('cancel-request', { ...base, device: r.device });
     } else if (b.dataset.collaboration) {
       const enabled = !g.collaboration;
@@ -364,7 +371,7 @@ export function invitations(select) {
     const scope = p?.grants.find((g) => g.device === d.id);
     const detail = !o.invite
       ? '내 공개 범위를 변경하지 않고 상대 자료만 받습니다.'
-      : !o.team && scope && !scope.collaboration
+      : scope && !scope.collaboration
         ? summaryText
         : fullText;
     const message = [

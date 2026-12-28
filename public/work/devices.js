@@ -96,7 +96,7 @@ function list(network) {
       .filter((p) => p.roster?.some((r) => r.device === d.id))
       .map((p) => p.name);
     const shared = state.network.projects.flatMap((p) =>
-      p.grants.filter((g) => g.device === d.id).map((g) => g.title)
+      p.grants.filter((g) => g.device === d.id && !g.paused).map((g) => g.title)
     );
     return `<div class="net-edge"><div class="pair"><strong>${esc(d.label)}</strong><span class="${d.online ? 'ok' : 'gold'}">${stateText}</span>
  <small>${esc(d.ip)}</small><span>확인 번호 <b>${esc(d.number)}</b></span>
@@ -106,7 +106,7 @@ function list(network) {
    approved
      ? `<p>소속 프로젝트 · ${esc(memberships.join(', ') || '없음')}</p><p class="note">내가 공유 중인 프로젝트 · ${esc(shared.join(', ') || '없음')}</p>
  <p class="note"><a href="/">홈에서 프로젝트 공유·수락하기 →</a> · 온라인 상태만으로는 업무가 공개되지 않습니다.</p>
- <p>상대가 공개한 프로젝트 · ${esc(d.online ? d.offers.map((o) => o.title).join(', ') || '없음' : '연결 후 확인')}</p>`
+ <p>상대가 공유하거나 초대한 프로젝트 · ${esc(d.online ? d.offers.map((o) => o.title).join(', ') || '없음' : '연결 후 확인')}</p>`
      : ''
  }</div>`;
   };
@@ -131,7 +131,7 @@ export function devices() {
   stopDevices();
   const { addresses } = state.network;
   view.innerHTML =
-    `<p>두 기기 중 한쪽에서만 코드를 발급하세요. 상대가 요청하고 내가 승인하면 서로 연결됩니다. 프로젝트에 초대하면 해당 프로젝트의 기존 일정과 새 일정이 공유됩니다.</p>
+    `<p>두 기기 중 한쪽에서만 코드를 발급하세요. 상대가 요청하고 내가 승인하면 서로 연결됩니다. 기기 연결만으로는 업무가 공개되지 않습니다. 프로젝트를 선택하고 팀 초대를 수락하면 그 프로젝트의 자료를 주고받습니다.</p>
  <div id="device-list"></div><div class="split" id="device-actions">` +
     box(
       '일회용 코드 발급',
@@ -318,7 +318,7 @@ export function devices() {
               ? '이 연결 요청을 종료할까요?'
               : (leave ? '이 PC를' : '선택한 PC를') +
                 ' 내 컴퓨터 그룹에서 분리할까요? 기존 자료와 동기화 이력은 각 PC에 남습니다. 다시 연결하려면 새 코드와 승인이 필요합니다.'
-            : '이 기기와 연결된 모든 프로젝트의 공유를 중지할까요? 한 프로젝트에서만 제외하려면 프로젝트 → 구성원 관리에서 변경하세요. 기존 명단과 수신 기록은 남습니다.'
+            : '이 기기와 연결된 모든 프로젝트의 공유를 중지할까요? 팀 탈퇴나 구성원 제외는 프로젝트 → 구성원 관리에서 별도로 진행하세요. 기존 명단과 수신 기록은 남습니다.'
         )
       )
         return;

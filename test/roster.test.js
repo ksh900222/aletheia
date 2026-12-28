@@ -103,7 +103,7 @@ test('a mutual response is tied to its inviter and cannot revive cancelled or re
 });
 test('accepting an invitation creates the named project once and cannot merge another project by accident', async (t) => {
   const deviceId = device(),
-    remote = feed(),
+    remote = { ...feed(), admission: { gid: net.hex(16), seat: net.hex(16), sponsor: '' } },
     title = 'abc',
     reply = net.hex(16);
   const existing = create('xyz');
@@ -129,7 +129,7 @@ test('accepting an invitation creates the named project once and cannot merge an
   await assert.rejects(roster.acceptInvite(input));
   assert.equal(model.list().filter((p) => p.name === title).length, 1);
 });
-test('confirming team defaults upgrades a summary grant in place and rejects stale settings', async () => {
+test('confirming team defaults preserves a narrower direct grant and rejects stale settings', async () => {
   const id = create('기본 공유'),
     d = device();
   await roster.configure({ ...args(id, d), scope: 'summary' });
@@ -140,7 +140,7 @@ test('confirming team defaults upgrades a summary grant in place and rejects sta
   const project = view(id);
   assert.equal(project.grants.length, 1);
   assert.equal(project.grants[0].id, before.id);
-  assert.equal(project.grants[0].collaboration, 1);
+  assert.equal(project.grants[0].collaboration, 0);
   assert.equal(project.roster[0].pending, 1);
   assert.equal(model.offers(d)[0].team, true);
 });
@@ -149,6 +149,7 @@ test('a refusal resolves only the pending request to that device, preserving exi
   const id = create('거절 검증'),
     d = device(),
     other = device();
+  await roster.configure({ ...args(id, d), scope: 'summary' });
   await roster.configure({ ...args(id, d), scope: 'full', invite: true, team: true });
   const [offer] = model.offers(d);
   const refusal = { source: offer.source, token: offer.invite };
@@ -163,7 +164,7 @@ test('a refusal resolves only the pending request to that device, preserving exi
   assert.equal(after.team, '');
   assert.equal(after.members.length, 0);
   assert.equal(after.grants[0].id, before.grants[0].id);
-  assert.equal(after.grants[0].collaboration, 1);
+  assert.equal(after.grants[0].collaboration, 0);
   await roster.configure({ ...args(id, d), scope: 'keep', invite: true });
   roster.collectDeclines(d, [refusal]);
   assert.equal(view(id).roster[0].declined, 0);
@@ -201,4 +202,88 @@ test('declining during an acceptance prevents creating a project or sharing anyt
     db.prepare('SELECT COUNT(*) FROM project_declines WHERE device=?').pluck().get(d),
     0
   );
+});
+
+test('pending team invitation alone grants no read or attachment access and cancelling leaves no share', async () => {
+  const id = create('대기'),
+    d = device();
+  await roster.configure(args(id, d));
+  const offer = model.offers(d)[0];
+  assert.ok(offer.invite && offer.team);
+  assert.equal(model.publish(d, offer.source), null);
+  const row = devices.rows().find((x) => x.id === d);
+  assert.equal(
+    devices.handle(d, row.public_key, row.ip, {
+      op: 'collaboration',
+      part: 'view',
+      uid: offer.source,
+    }).error,
+    'withdrawn'
+  );
+  roster.cancelRequest(args(id, d));
+  assert.deepEqual(model.offers(d), []);
+  assert.equal(view(id).grants.length, 0);
+  assert.equal(view(id).team, '');
+  assert.throws(() =>
+    devices.handle(d, row.public_key, row.ip, {
+      op: 'read',
+      mesh: true,
+      joinTeam: true,
+      uid: offer.source,
+      reply: offer.invite,
+    })
+  );
+});
+
+test('a 0.2.37 member migrates without host contact, preserving summary, manual stop, direct rights and sources', async () => {
+  const id = create('기존 팀');
+  const host = device(),
+    auto = device(),
+    direct = device(),
+    stopped = device();
+  const token = net.hex(16);
+  const grants = new Map();
+  for (const d of [host, auto, direct, stopped]) {
+    const record = feed();
+    await roster.configure({ ...args(id, d), scope: d === stopped ? 'none' : 'summary' });
+    const source = model.connect(id, d, record);
+    const grant = view(id).grants.find((g) => g.device === d)?.id;
+    grants.set(d, grant);
+
+    if (d === host) {
+      db.prepare('INSERT INTO project_replies VALUES(?,?,?)').run(grant, source, token);
+      db.prepare('INSERT INTO team_join VALUES(?,?,?)').run(id, token, grant);
+    } else {
+      const person = model.roster(id).find((r) => r.device === d).id;
+      const pub = devices.rows().find((r) => r.id === d).public_key;
+      db.prepare('INSERT INTO team_links VALUES(?,?,?,?,?,?,?,1,0,1)').run(
+        id,
+        pub,
+        record.source,
+        d,
+        person,
+        d === auto ? grant : null,
+        source
+      );
+    }
+  }
+  const migrate = require('../src/projects/teamMigration');
+  migrate(db, devices.keys);
+  const state = view(id);
+  assert.equal(state.team, 'member');
+  assert.equal(state.members.length, 4);
+  assert.ok(state.roster.every((r) => r.participating));
+  assert.equal(state.grants.length, 3);
+  assert.ok(
+    state.grants.every((g) => !g.paused && !g.collaboration && g.id === grants.get(g.device))
+  );
+  assert.equal(model.publish(stopped, model.project(id).uid), null);
+  migrate(db, devices.keys);
+  assert.deepEqual(view(id), state);
+  await roster.leave(args(id));
+  assert.deepEqual(
+    view(id).grants.map((g) => g.device),
+    [direct]
+  );
+  assert.deepEqual(db.pragma('foreign_key_check'), []);
 });

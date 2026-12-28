@@ -106,7 +106,7 @@ function setCollaboration({ grant, enabled, rev }) {
     db.prepare('UPDATE projects SET rev=rev+1 WHERE id=?').run(id);
   })();
 }
-function offers(device) {
+function offers(device, legacy = false) {
   const offers = db
     .prepare(
       `SELECT g.project,p.uid source,p.name title,g.id,i.token invite
@@ -118,13 +118,13 @@ function offers(device) {
   const replies = db.prepare('SELECT token FROM project_replies WHERE grant_id=?').pluck();
   const team = require('./team');
   return offers
-    .filter((g) => team.permitted(g.id))
+    .filter((g) => g.invite || team.permitted(g.id))
     .map(({ project, id, source, title, invite }) => {
       const tokens = replies.all(id);
       return {
         source,
         title,
-        ...team.metadata(project, id),
+        ...team.metadata(project, id, legacy),
         ...(invite ? { invite } : {}),
         ...(tokens.length ? { replies: tokens } : {}),
       };
@@ -134,20 +134,25 @@ function roster(project) {
   return db
     .prepare(
       `SELECT r.id,r.label,r.device,i.token IS NOT NULL AS pending,
-    d.grant_id IS NOT NULL AS declined
+    (d.grant_id IS NOT NULL OR x.person IS NOT NULL) AS declined, m.pub IS NOT NULL AS participating,
+    b.pub IS NOT NULL AS stopped
     FROM project_roster r LEFT JOIN device_shares g ON g.project=r.project AND g.device=r.device
     LEFT JOIN project_invitations i ON i.grant_id=g.id
+    LEFT JOIN team_members m ON m.project=r.project AND m.device=r.device
+    LEFT JOIN team_declined x ON x.person=r.id
+    LEFT JOIN devices v ON v.id=r.device
+    LEFT JOIN team_stops b ON b.project=r.project AND b.pub=v.public_key
     LEFT JOIN declined_requests d ON d.grant_id=g.id WHERE r.project=? ORDER BY r.id`
     )
     .all(project);
 }
-function publish(device, uid) {
+function publish(device, uid, acceptingGrant) {
   const grant = db
     .prepare(
       'SELECT g.id,g.project FROM device_shares g JOIN projects p ON g.project=p.id WHERE g.device=? AND p.uid=?'
     )
     .get(device, uid);
-  if (!grant || !require('./team').permitted(grant.id)) return null;
+  if (!grant || (grant.id !== acceptingGrant && !require('./team').permitted(grant.id))) return null;
   const saved = overview(grant.project);
   return saved ? { source: uid, alias: saved.alias, rows: saved.rows } : own(grant.project);
 }

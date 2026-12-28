@@ -25,28 +25,33 @@ function add(id, device) {
   ).run(id, device);
   check(personFor.get(id, device), '연결한 기기를 확인하세요.');
 }
-function cancelRequest({ id, device, rev }) {
+const cancelRequest = db.transaction(({ id, device, rev }) => {
   current(id, rev);
   check(
     validId(device) && cancel.run(grantFor.get(id, device) || '').changes,
     '진행 중인 요청이 없습니다.'
   );
-  teams.confirm(grantFor.get(id, device), null, null);
+  teams.cancel(grantFor.get(id, device));
   bump.run(id);
-}
+});
 const clearDeclined = db.prepare('DELETE FROM declined_requests WHERE grant_id=?');
+const existingSource = db.prepare(
+  'SELECT 1 FROM project_sources WHERE project=? AND code=? AND uid=?'
+);
 function received(id, device, data, joined) {
+  const prior = existingSource.get(id, device, data.source);
   const source = model.connect(id, device, data);
   const grant = grantFor.get(id, device) || '';
   clearDeclined.run(grant);
   db.prepare('DELETE FROM project_declines WHERE device=? AND source=?').run(device, data.source);
-  teams.confirm(grant, source, joined);
+  teams.confirm(grant, source, joined, !prior);
   cancel.run(grant);
   return source;
 }
-function request(id, device, grant, team) {
+function request(id, device, grant, team, automatic) {
+  db.prepare('DELETE FROM team_declined WHERE person=?').run(personFor.get(id, device));
   const token = hex(16);
-  if (team) teams.invite(id, grant, token);
+  if (team) teams.invite(id, grant, token, automatic);
   else
     check(
       !db.prepare('SELECT 1 FROM project_sources WHERE project=? AND code=?').get(id, device),
@@ -61,18 +66,12 @@ function shareAll({ id, rev }) {
     current(id, rev);
     const members = model
       .roster(id)
-      .filter((r) => r.device && !teams.host.get(grantFor.get(id, r.device) || ''));
+      .filter((r) => r.device && !r.participating && !r.pending && !r.declined && !r.stopped);
     check(members.length, '초대할 구성원이 없습니다.');
     for (const { device } of members) {
-      let grant = grantFor.get(id, device);
-      if (!grant) {
-        model.share({ id, device, rev: model.project(id).rev, collaboration: true });
-        grant = grantFor.get(id, device);
-      } else {
-        model.setCollaboration({ grant, enabled: true, rev: model.project(id).rev });
-        cancel.run(grant);
-      }
-      request(id, device, grant, true);
+      const existing = grantFor.get(id, device);
+      if (!existing) model.share({ id, device, rev: model.project(id).rev, collaboration: true });
+      request(id, device, grantFor.get(id, device), true, !existing);
     }
   })();
 }
@@ -103,8 +102,10 @@ const collectDeclines = db.transaction((device, decisions) => {
     if (!id || model.frozen(id) || model.project(id).uid !== decision.source) continue;
     const grant = grantFor.get(id, device);
     cancel.run(grant);
-    teams.confirm(grant, null, null);
-    db.prepare('INSERT OR IGNORE INTO declined_requests VALUES(?)').run(grant);
+    teams.cancel(grant);
+    if (grantFor.get(id, device))
+      db.prepare('INSERT OR IGNORE INTO declined_requests VALUES(?)').run(grant);
+    else db.prepare('INSERT OR IGNORE INTO team_declined VALUES(?)').run(personFor.get(id, device));
     bump.run(id);
   }
 });
@@ -126,8 +127,8 @@ async function acceptInvite({ id, rev, device, source, reply, title, alias }) {
     check(model.project(id).name === title, '초대받은 프로젝트와 이름이 다릅니다.');
   }
   const team = !!offer.team;
-  const data = await devices.read(device, source, reply, undefined, team, title);
-  return db.transaction(() => {
+  const data = await devices.read(device, source, reply, team, title);
+  const result = db.transaction(() => {
     if (id == null) {
       check(
         !db.prepare('SELECT 1 FROM projects WHERE name=?').get(title),
@@ -141,6 +142,8 @@ async function acceptInvite({ id, rev, device, source, reply, title, alias }) {
     apply({ id, rev, device, scope, reply, team, data });
     return { id };
   })();
+  if (team) await devices.accepted(device, source, reply);
+  return result;
 }
 async function configure({ id, rev, device, scope, source, invite, reply, team }) {
   current(id, rev);
@@ -160,9 +163,11 @@ async function configure({ id, rev, device, scope, source, invite, reply, team }
   if (source) {
     check(validId(source));
     const expectedTitle = reply ? model.project(id).name : undefined;
-    data = await devices.read(device, source, reply, undefined, team, expectedTitle);
+    data = await devices.read(device, source, reply, team, expectedTitle);
   }
-  return apply({ id, rev, device, scope, invite, reply, team, data });
+  const result = apply({ id, rev, device, scope, invite, reply, team, data });
+  if (team && reply) await devices.accepted(device, source, reply);
+  return result;
 }
 function apply({ id, rev, device, scope, invite, reply, team, data }) {
   return db.transaction(() => {
@@ -184,14 +189,15 @@ function apply({ id, rev, device, scope, invite, reply, team, data }) {
     const grant = previous || grantFor.get(id, device);
     if (scope !== 'none') check(grant, '공유 설정을 다시 확인하세요.');
     // Reuse the existing grant so changing scope cannot orphan team links or replies.
-    if (previous && (scope === 'summary' || scope === 'full' || (team && scope === 'keep'))) {
+    if (previous && !team && (scope === 'summary' || scope === 'full')) {
       const enabled = scope !== 'summary';
       const current = db.prepare('SELECT 1 FROM project_collaboration WHERE grant_id=?').get(grant);
       if (!!current !== enabled)
         model.setCollaboration({ grant, enabled, rev: model.project(id).rev });
     }
-    if (invite) request(id, device, grant, team);
+    if (invite) request(id, device, grant, team, !previous);
     if (data) {
+      const prior = existingSource.get(id, device, data.source);
       const peer = received(id, device, data);
       if (reply) {
         check(
@@ -202,14 +208,22 @@ function apply({ id, rev, device, scope, invite, reply, team, data }) {
           `INSERT INTO project_replies(grant_id,source,token) VALUES(?,?,?)
           ON CONFLICT(source) DO UPDATE SET grant_id=excluded.grant_id,token=excluded.token`
         ).run(grant, peer, reply);
-        if (team) teams.accept(id, grant, reply, !previous && scope === 'full');
+        if (team) teams.accept(id, device, grant, reply, peer, !previous, !prior, data.admission);
         bump.run(id);
       }
     }
     return { ok: true };
   })();
 }
+function leave({ id, rev }) {
+  const outgoing = db.transaction(() => {
+    current(id, rev);
+    return teams.depart(id);
+  })();
+  return teams.notify(outgoing);
+}
 function remove({ id, person, rev }) {
+  let outgoing;
   const grant = db.transaction(() => {
     current(id, rev);
     check(Number.isSafeInteger(person));
@@ -217,8 +231,16 @@ function remove({ id, person, rev }) {
       .prepare('SELECT device FROM project_roster WHERE project=? AND id=?')
       .get(id, person);
     check(row, '프로젝트 구성원을 확인하세요.');
+    const member = row.device && teams.active(id, row.device);
+    if (member) {
+      outgoing = teams.depart(id, member);
+      return;
+    }
     const grant = grantFor.get(id, row.device);
-    if (grant) db.prepare('DELETE FROM device_shares WHERE id=?').run(grant);
+    if (grant) {
+      teams.cancel(grant);
+      db.prepare('DELETE FROM device_shares WHERE id=?').run(grant);
+    }
     for (const s of db
       .prepare('SELECT id FROM project_sources WHERE project=? AND (person=? OR code=?)')
       .all(id, person, row.device))
@@ -226,6 +248,7 @@ function remove({ id, person, rev }) {
     db.prepare('DELETE FROM project_roster WHERE id=? AND project=?').run(person, id);
     return grant;
   })();
+  if (outgoing) return teams.notify(outgoing);
   if (grant) require('./handoff').revoke(grant);
 }
 function confirms(device, uid, token) {
@@ -245,6 +268,12 @@ async function collectReplies(device, offers) {
       const id = pending.get(token, device);
       if (!id || model.frozen(id)) continue;
       try {
+        const grant = grantFor.get(id, device);
+        if (
+          teams.host.get(grant) &&
+          (offer.joined !== token || offer.group !== teams.admission(grant).gid)
+        )
+          continue;
         const data = await require('./devices').read(device, offer.source);
         if (pending.get(token, device) !== id || model.frozen(id)) continue;
         db.transaction(received)(id, device, data, offer.joined === token ? token : undefined);
@@ -261,6 +290,7 @@ module.exports = {
   shareAll,
   configure,
   remove,
+  leave,
   cancelRequest,
   collectReplies,
   confirms,

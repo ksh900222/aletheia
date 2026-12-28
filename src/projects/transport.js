@@ -130,7 +130,7 @@ function serve(keys, lookup, handle) {
       const key = keys.derive(id, other);
       const body = unseal(key, 'request' + req.url, packet);
       const localAddress = req.socket.localAddress?.replace(/^::ffff:/, '') || '';
-      const data = handle(id, other, ip, body, localAddress);
+      const data = await handle(id, other, ip, body, localAddress);
       const result = seal(key, 'response' + req.url, data);
       if (result.length > maxBytes) throw Error();
       res

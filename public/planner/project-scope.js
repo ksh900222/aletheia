@@ -520,7 +520,7 @@ function homeOffers(data, projects) {
           const message = o.invite
             ? '현재와 앞으로 공유할 일정, 카테고리 설명, 리포트, 첨부, 댓글과 직접 선택한 공동작업 링크를 ' +
               (o.team
-                ? '초대를 수락하는 모든 팀원과 공유합니다. 팀원끼리 표시 이름과 사설망 주소, 기기 공개키를 교환합니다.'
+                ? '초대를 수락하는 모든 팀원과 공유합니다. 팀원 누구나 초대와 제외가 가능합니다. 기존 개별 공유 설정은 유지됩니다. 팀원끼리 표시 이름과 사설망 주소, 기기 공개키를 교환합니다.'
                 : '상대에게 공유합니다.')
             : '상대 자료만 받습니다. 내 자료는 공개하지 않습니다.';
           if (
@@ -607,39 +607,39 @@ function homeOffers(data, projects) {
       settings.onclick = () => localStorage.setItem('project-id', String(project.id));
       root.append(settings);
     }
-    if (project.team !== 'member')
-      for (const d of devices) {
+    for (const d of devices) {
+      if (
+        project.roster.some((r) => r.device === d.id && (r.participating || r.stopped)) ||
+        project.grants.some((g) => g.device === d.id) ||
+        d.offers.some((o) => o.title === project.name)
+      )
+        continue;
+      action(d.label + '에게 ' + project.name + ' 공유', async () => {
         if (
-          project.grants.some((g) => g.device === d.id) ||
-          d.offers.some((o) => o.title === project.name)
-        )
-          continue;
-        action(d.label + '에게 ' + project.name + ' 공유', async () => {
-          if (
-            !confirm(
-              d.label +
-                ' · ' +
-                d.number +
-                '\n「' +
-                project.name +
-                '」 공유 일정 ' +
-                project.rows.length +
-                '건\n공유 일정과 카테고리 설명, 리포트, 첨부, 댓글 및 선택한 링크를 공개합니다. 수락한 팀원끼리 표시 이름, 사설망 주소, 기기 공개키를 교환하고 자동 연결됩니다. 팀 초대를 보낼까요?'
-            )
+          !confirm(
+            d.label +
+              ' · ' +
+              d.number +
+              '\n「' +
+              project.name +
+              '」 공유 일정 ' +
+              project.rows.length +
+              '건\n상대가 수락하면 공유 일정과 카테고리 설명, 리포트, 첨부, 댓글 및 선택한 링크를 공개합니다. 수락한 팀원끼리 표시 이름, 사설망 주소, 기기 공개키를 교환하고 자동 연결됩니다. 팀 초대를 보낼까요?'
           )
-            return;
-          await api('POST', '/api/work/projects/roster', {
-            id: project.id,
-            rev: project.rev,
-            device: d.id,
-            scope: 'full',
-            invite: true,
-            team: true,
-          });
-          await state.refreshMembers();
-          showToast('상대 PC의 홈에서 ⋯ → 지금 동기화를 누르고 초대를 수락하세요.');
+        )
+          return;
+        await api('POST', '/api/work/projects/roster', {
+          id: project.id,
+          rev: project.rev,
+          device: d.id,
+          scope: 'full',
+          invite: true,
+          team: true,
         });
-      }
+        await state.refreshMembers();
+        showToast('상대 PC의 홈에서 ⋯ → 지금 동기화를 누르고 초대를 수락하세요.');
+      });
+    }
   }
   const tools = $('#home-tools');
   tools.classList.toggle('pending', incoming > 0);

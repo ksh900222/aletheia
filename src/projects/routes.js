@@ -147,6 +147,7 @@ post('accept-invite', roster.acceptInvite);
 post('decline-invite', roster.declineInvite);
 post('share-roster', roster.shareAll);
 post('remove-member', roster.remove);
+post('leave-team', roster.leave);
 post('cancel-request', roster.cancelRequest);
 post('share', model.share);
 post('collaboration', model.setCollaboration);
@@ -155,7 +156,10 @@ post('company-consent', (body) => require('./handoff').approve(body));
 post('stop', ({ id }) => {
   require('./handoff').revoke(id);
   check(net.validId(id));
-  db.prepare('DELETE FROM device_shares WHERE id=?').run(id);
+  db.transaction(() => {
+    require('./team').cancel(id);
+    db.prepare('DELETE FROM device_shares WHERE id=?').run(id);
+  })();
 });
 post('receive', async ({ id, device, uid }) => {
   const rev = model.editable(id).rev;
@@ -173,11 +177,15 @@ post('disconnect', ({ id }) => {
 });
 post('remove', ({ id }) => {
   model.editable(id);
+  const teams = require('./team');
+  let outgoing;
   db.transaction(() => {
+    if (teams.role(id)) outgoing = teams.depart(id);
     for (const peer of model.peers()) if (peer.project === id) model.disconnect(peer.id);
     db.prepare('DELETE FROM projects WHERE id=?').run(id);
   })();
   closeUnused();
+  if (outgoing) return teams.notify(outgoing);
 });
 post('link', model.link);
 post('unlink', ({ id }) => {

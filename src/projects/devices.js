@@ -206,10 +206,19 @@ function handle(id, public_key, ip, body, localAddress) {
   }
   if (body.op === 'approved' && d.state === 'waiting') approve(id, 'waiting');
   if (get(id).state !== 'approved') return { pending: true };
+  if (body.op === 'team-exit') return require('./team').receiveExit(d, body);
+  if (body.op === 'team-accepted') {
+    check(require('./roster').confirms(id, body.uid, body.reply));
+    return poll(d).then(() => ({ ok: true }));
+  }
   if (body.op === 'probe') return { confirmed: true };
   if (body.op === 'approved') void verifyAddress(d, ip);
   if (body.op === 'list' || body.op === 'approved')
-    return { offers: model.offers(id), declines: declines.all(id) };
+    return {
+      offers: model.offers(id, body.mesh !== true),
+      declines: declines.all(id),
+      ...(body.mesh === true ? { mesh: require('./team').directory(id) } : {}),
+    };
   if (body.op === 'collaboration') return require('./collaboration').handle(d, body);
   if (body.op === 'company') return require('./handoff').handle(id, body);
   check(body.op === 'read' && net.validId(body.uid));
@@ -217,16 +226,22 @@ function handle(id, public_key, ip, body, localAddress) {
   const team = require('./team');
   if (body.expectedTitle !== undefined)
     check(model.offers(id).some((o) => o.source === body.uid && o.title === body.expectedTitle));
-  if (body.joinTeam)
-    check(
-      body.reply &&
-        model.offers(id).some((o) => o.source === body.uid && o.invite === body.reply && o.team)
-    );
-  if (body.membership) check(team.matches(id, body.uid, body.membership));
+  let grant;
+  if (body.joinTeam) {
+    check(body.reply && body.mesh === true);
+    grant = db
+      .prepare(
+        `SELECT g.id FROM project_invitations i JOIN device_shares g ON g.id=i.grant_id
+      JOIN team_hosts h ON h.grant_id=g.id AND h.token=i.token
+      WHERE g.device=? AND i.token=?`
+      )
+      .pluck()
+      .get(id, body.reply);
+    check(grant);
+  }
   return {
-    project: model.publish(id, body.uid),
-    ...(body.joinTeam ? { team: true } : {}),
-    ...(body.membership ? { matched: true } : {}),
+    project: model.publish(id, body.uid, grant),
+    ...(grant ? { team: true, admission: team.admission(grant) } : {}),
   };
 }
 async function join({ code, name }) {
@@ -297,6 +312,7 @@ async function pollOnce(d) {
   try {
     const result = await net.request(keys(), d, {
       op: d.state === 'approved' ? 'approved' : 'list',
+      mesh: true,
     });
     if (result.pending || get(d.id)?.public_key !== d.public_key) return;
     const offers = result.offers.map((x) => {
@@ -305,7 +321,7 @@ async function pollOnce(d) {
       if (net.validId(x.invite)) offer.invite = x.invite;
       if (x.team === true) offer.team = true;
       if (net.validId(x.joined)) offer.joined = x.joined;
-      if (net.validId(x.directory?.token)) offer.directory = x.directory;
+      if (net.validId(x.group)) offer.group = x.group;
       if (Array.isArray(x.replies)) offer.replies = x.replies.filter(net.validId);
       return offer;
     });
@@ -314,29 +330,30 @@ async function pollOnce(d) {
     const roster = require('./roster');
     if (Array.isArray(result.declines)) roster.collectDeclines(d.id, result.declines);
     await roster.collectReplies(d.id, offers);
-    if (get(d.id)?.public_key === d.public_key)
-      await require('./team').refresh(d.id, offers, keys());
+    if (get(d.id)?.public_key === d.public_key) await require('./team').refresh(d.id, result.mesh);
   } catch {
     status.delete(d.id);
   }
 }
-async function read(device, uid, reply, membership, joinTeam = false, expectedTitle) {
+async function read(device, uid, reply, joinTeam = false, expectedTitle) {
   const d = get(device);
   check(d?.state === 'approved' && net.validId(uid), '승인한 기기를 확인하세요.');
   const data = await net.request(keys(), d, {
     op: 'read',
     uid,
     reply,
-    membership,
+    mesh: true,
     joinTeam,
     expectedTitle,
   });
-  if (joinTeam) check(data.team === true, '팀 초대를 다시 확인하세요.');
+  if (joinTeam)
+    check(data.team === true && data.admission, '양쪽 앱을 0.2.38 이상으로 업데이트하세요.');
   check(get(device)?.state === 'approved' && get(device).public_key === d.public_key);
-  if (data.project === null && membership && data.matched === true) return null;
+
   if (data.project === null) throw Error('withdrawn');
   const result = net.validate(data.project);
   check(result.source === uid);
+  if (joinTeam) result.admission = data.admission;
   return result;
 }
 async function exchange(device, uid, options, op) {
@@ -351,6 +368,9 @@ async function exchange(device, uid, options, op) {
   return data;
 }
 module.exports = {
+  // Wake the inviter immediately. A lost notification is retried by the normal poll.
+  accepted: (device, uid, reply) =>
+    exchange(device, uid, { reply }, 'team-accepted').catch(() => {}),
   company: (device, uid, options) => exchange(device, uid, options, 'company'),
   collaboration: (device, uid, options) => exchange(device, uid, options, 'collaboration'),
   personalPoll: () => (personal.needed() ? personal.poll(keys()) : Promise.resolve()),

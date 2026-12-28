@@ -1271,6 +1271,14 @@ if (process.argv[2] === 'member') {
     assert.equal(await invitePage.isVisible('#project-request'), false);
     assert.equal((await inspect(b)).length, joined.length);
     await invitePage.close();
+    assert.equal(await p.innerText('#add-member'), '구성원 추가');
+    await p.click('#leave-team');
+    await p.waitForSelector('#leave-team', { state: 'detached' });
+    const afterLeave = await inspect(b);
+    assert.equal(afterLeave[2].team, '');
+    assert.equal(afterLeave[2].grants.length + afterLeave[2].members.length, 0);
+    assert.deepEqual(afterLeave[1], independent);
+    assert.equal((await inspect(a)).find((item) => item.name === 'abc').grants.length, 0);
     await a.p.click('[data-key=devices]');
     await a.p.click('[data-forget]');
     await a.p.waitForFunction(() =>

@@ -174,8 +174,7 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
   CREATE TRIGGER IF NOT EXISTS roster_unpaired AFTER UPDATE OF device ON project_roster BEGIN
     UPDATE projects SET rev=rev+1 WHERE id=NEW.project;
   END;`);
-  // Only a host may introduce members. Its one-use invitation is retained as
-  // the membership identity after acceptance. Never infer a team from a name.
+  // Compatibility tables for importing pre-0.2.38 team directories.
   db.exec(`CREATE TABLE IF NOT EXISTS team_hosts(
     grant_id TEXT PRIMARY KEY REFERENCES device_shares(id) ON DELETE CASCADE,
     token TEXT UNIQUE NOT NULL, source INTEGER REFERENCES project_sources ON DELETE CASCADE);
@@ -210,6 +209,7 @@ UPDATE project_sources SET code='' WHERE code LIKE 'AL1:%';`);
     DELETE FROM device_shares WHERE id=OLD.owned;
     UPDATE projects SET rev=rev+1 WHERE id=OLD.project;
   END;`);
+  require('./teamSchema')(db);
   // Personal replicas are never eligible for project grants or team introductions.
   db.exec(`CREATE TABLE IF NOT EXISTS personal_profile(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), gid TEXT NOT NULL, name TEXT NOT NULL,
